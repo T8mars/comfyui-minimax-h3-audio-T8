@@ -1,0 +1,19 @@
+{
+  "schema": "t8.motion_qnorm.source.v1",
+  "previous_files": {
+    "__init__.py": "d03a40e56db228a77b5201a82ee0a61c54de2b199f3c378a849cca1903560221",
+    "tools/audit_modular_new_sampling.py": "d9f0724b90c833b4916dbbb6223ad77ea42adcdb2f5a4db054f55831881ad432",
+    "tests/test_h21_sampling_admission_ci.py": "4ae79d544a386a05907c08ea656ef6d426aec3f17fd3e83f24a673aebedbfca7",
+    "tests/test_h24_sampling_admission_ci.py": "6311452c4f5106c325cee97502e20e08052d9c79ca7dcc1a711f78215de10b8a",
+    "tests/test_h27_sampling_admission_ci.py": "9b8fb972e1fb2b8fe60293b33f17312e0ca1ab1f387da167d8ad353280df8437"
+  },
+  "files": {
+    "__init__.py": "0f2d6120de3e98c27e1910d9b728eb2fc89452d5480053b45195c5a02d7c0946",
+    "tools/audit_modular_new_sampling.py": "96a3cf8645034eaee3b8ff33e92eacab022d8ef10e3de3e7515d6807c99b3a56",
+    "tests/test_h21_sampling_admission_ci.py": "3215be0b57580d1f36ba1a5ce350426aba8f2e557c4805b4c38ee133e471e6c6",
+    "tests/test_h24_sampling_admission_ci.py": "3e4e5109096cafc7d295bd7fe885d9676642145f10479db5213f7e882ed38d7e",
+    "tests/test_h27_sampling_admission_ci.py": "9a62eef9a122a0e5680eb9a8ff857bb31a00f82663f9056999ecbff51fa89fd2",
+    "h3_t8/nodes_motion_qnorm.py": "fe5be286e9a2ea8bbb022e4f639229b47490978a40264c4cde81207f48bdb7b5",
+    "h3_t8/qnorm_motion.py": "e644b59a8f686d2502c823d20f904ac608de5b5e50682b88f870cdb2de16f519"
+  }
+}

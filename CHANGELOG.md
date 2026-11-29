@@ -2,6 +2,8 @@
 
 ## 未发布 / Unreleased
 
+- 新增可选 [H3 动作增强 / Motion Q-Norm](docs/MOTION_QNORM.md)，按当前底模自身 Q-Norm 逐层缩放，支持双采独立接线；不改写底模。
+
 - Corrector 加载节点支持从 `models/loras` 选择模型。旧 `models/h3_correctors` 目录继续可用，同名时优先读取旧目录。[用法](docs/SULPHUR3_CORRECTOR.md)
 
 ## 1.107.0 — 2026-11-26

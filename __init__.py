@@ -396,8 +396,14 @@ class _SulphurCorrectorExtension(_NovemberAudioContinuationExtension):
         return [*(await super().get_node_list()), *NODES]
 
 
+class _MotionQNormExtension(_SulphurCorrectorExtension):
+    async def get_node_list(self):
+        from .nodes_motion_qnorm import NODES
+        return [*(await super().get_node_list()), *NODES]
+
+
 def comfy_entrypoint():
-    return _SulphurCorrectorExtension()
+    return _MotionQNormExtension()
 
 
 WEB_DIRECTORY = "./web"

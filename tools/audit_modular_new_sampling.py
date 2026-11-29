@@ -764,6 +764,23 @@ def _sulphur_paths_review(root, predecessor):
     return {**predecessor, 'files': {**predecessor['files'], **review['files']}}
 
 
+def _motion_qnorm_review(root, predecessor):
+    """An optional weight-only node. No new sampler, graph-builder, or exception."""
+    path = root / 'tests/fixtures/qnorm_motion_source.json'
+    if not path.is_file():
+        return predecessor
+    row = json.loads(path.read_text(encoding='utf8'))
+    updated = {'__init__.py', 'tools/audit_modular_new_sampling.py',
+               'tests/test_h21_sampling_admission_ci.py', 'tests/test_h24_sampling_admission_ci.py',
+               'tests/test_h27_sampling_admission_ci.py'}
+    added = {'h3_t8/qnorm_motion.py', 'h3_t8/nodes_motion_qnorm.py'}
+    if (set(row) != {'schema', 'previous_files', 'files'} or row['schema'] != 't8.motion_qnorm.source.v1'
+            or set(row['previous_files']) != updated or set(row['files']) != updated | added
+            or any(predecessor['files'].get(k) != v for k,v in row['previous_files'].items())):
+        raise ValueError('Invalid bounded motion Q-Norm extension source')
+    return {**predecessor, 'files': {**predecessor['files'], **row['files']}}
+
+
 def _h27_review(root):
     """Two explicitly reviewed builder replacements; historical ledgers stay fixed."""
     root = Path(root).resolve()
@@ -810,6 +827,7 @@ def _h27_review(root):
     review = _release_1106_review(root, review)
     review = _sulphur_review(root, review)
     review = _sulphur_paths_review(root, review)
+    review = _motion_qnorm_review(root, review)
     for relative, expected in review['files'].items():
         target = root / relative
         if (Path(relative).is_absolute() or '..' in Path(relative).parts or target.is_symlink()

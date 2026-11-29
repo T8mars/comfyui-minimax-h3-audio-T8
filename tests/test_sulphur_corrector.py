@@ -361,13 +361,13 @@ def test_dual_resolution_passes_have_independent_schedules_and_audio_masks():
 def test_appended_node_schemas_do_not_reorder_the_804_existing_nodes():
     nodes = asyncio.run(comfy_entrypoint().get_node_list())
     names = [n.define_schema().node_id for n in nodes]
-    assert len(names) == len(set(names)) == 806
+    assert len(names) == len(set(names)) == 807
     root = Path(__file__).resolve().parents[1]
     prefix = json.loads((root / 'features.json').read_text('utf-8'))['nodes']
     for fixture in ['nov12_sampling_source.json', 'nov16_audio_handoff_source.json']:
         prefix += json.loads((root / 'tests/fixtures' / fixture).read_text('utf-8'))['appended_nodes']
     assert len(prefix) == 804 and names[:804] == prefix
-    assert names[-2:] == ['MiniMaxH3CorrectorLoaderT8', 'MiniMaxH3CorrectorApplyT8']
+    assert names[804:806] == ['MiniMaxH3CorrectorLoaderT8', 'MiniMaxH3CorrectorApplyT8']
     assert MiniMaxH3CorrectorApplyT8.define_schema().inputs[0].id == 'model'
 
 
