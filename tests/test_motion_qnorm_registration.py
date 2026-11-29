@@ -67,6 +67,14 @@ def test_workflow_no_dangling_links_or_stale_api_routes(name, nodes):
         assert n["inputs"]["strength"] == graph[int(k)]["widgets_values"][0]
     if nodes == 2:
         assert all(api[k]["inputs"]["task_type"] == "FL2VA" for k in ("8", "22"))
+        # The example accepts arbitrary local endpoints: do not prescribe the old demo's costume.
+        prompts = [api[k]["inputs"]["prompt"] for k in ("8", "22")]
+        assert prompts[0] == prompts[1] and "beige-gold" not in prompts[0].lower()
+        for k, prompt in zip((8, 22), prompts):
+            node = graph[k]
+            assert node["widgets_values"][0] == prompt
+            if "widgets_values_named" in node:
+                assert node["widgets_values_named"]["prompt"] == prompt
         assert [api[k]["inputs"]["model"] for k in ("10", "26")] == [
             ["37", 0],
             ["38", 0],

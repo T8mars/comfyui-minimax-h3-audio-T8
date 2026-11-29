@@ -83,7 +83,7 @@
         "17",
         0
       ],
-      "prompt": "A single continuous cinematic shot in the same spacious worn dance studio. One dancer in the same beige-gold flowing dress begins in the exact opening-frame pose, makes one slow graceful sweep of both arms and a small torso turn, and settles into the supplied ending-frame pose. Preserve the same person, outfit, wooden floor, daylight and camera position. Natural real-time motion, coherent anatomy and hands. Sound: quiet room ambience and soft fabric rustling. No dialogue, music, captions or cuts.",
+      "prompt": "A single uninterrupted locked-off shot. The same person from the opening frame makes one measured arm sweep and a small torso turn, then settles into the supplied final pose. Keep the clothing, face, lighting, floor, and background from the supplied frames unchanged throughout. Natural real-time movement, distinct hands, quiet room ambience and soft clothing rustle. No dialogue, music, captions, cuts or wardrobe changes.",
       "width": 512,
       "height": 288,
       "length": 124,
@@ -293,7 +293,7 @@
         "17",
         0
       ],
-      "prompt": "A single continuous cinematic shot in the same spacious worn dance studio. One dancer in the same beige-gold flowing dress begins in the exact opening-frame pose, makes one slow graceful sweep of both arms and a small torso turn, and settles into the supplied ending-frame pose. Preserve the same person, outfit, wooden floor, daylight and camera position. Natural real-time motion, coherent anatomy and hands. Sound: quiet room ambience and soft fabric rustling. No dialogue, music, captions or cuts.",
+      "prompt": "A single uninterrupted locked-off shot. The same person from the opening frame makes one measured arm sweep and a small torso turn, then settles into the supplied final pose. Keep the clothing, face, lighting, floor, and background from the supplied frames unchanged throughout. Natural real-time movement, distinct hands, quiet room ambience and soft clothing rustle. No dialogue, music, captions, cuts or wardrobe changes.",
       "width": [
         "21",
         1
