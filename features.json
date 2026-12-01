@@ -1,5 +1,5 @@
 {
-  "motion_qnorm_development": {"node": "MiniMaxH3MotionQNormT8", "status": "experimental_local", "preserved_nodes": 806, "registered_nodes": 807, "human_quality_accepted": false},
+  "motion_qnorm_development": {"node": "MiniMaxH3MotionQNormT8", "status": "experimental", "release_version": "1.108.0", "preserved_nodes": 806, "registered_nodes": 807, "human_review_completed": true, "human_review_pairs": 8, "human_quality_accepted": false, "default_enabled": false},
   "nov05_development": {
     "status": "released_original27_finite_scope_and_exact_selected_media_accepted",
     "published": true,
