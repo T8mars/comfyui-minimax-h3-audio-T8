@@ -402,8 +402,116 @@ class _MotionQNormExtension(_SulphurCorrectorExtension):
         return [*(await super().get_node_list()), *NODES]
 
 
+class _FlashCreativeLoRAExtension(_MotionQNormExtension):
+    async def get_node_list(self):
+        from .nodes_hyperflow_flash_lora import NODES
+        return [*(await super().get_node_list()), *NODES]
+
+
+class _ActorPartRepairExtension(_FlashCreativeLoRAExtension):
+    async def get_node_list(self):
+        from .nodes_actor_part_repair import NODES
+        return [*(await super().get_node_list()), *NODES]
+
+
+class _DualClockHeunExtension(_ActorPartRepairExtension):
+    async def get_node_list(self):
+        from .h3_t8.nodes_multirate_exp import MiniMaxH3DualClockHeunEXPT8
+        return [*(await super().get_node_list()), MiniMaxH3DualClockHeunEXPT8]
+
+
+class _LatentSpatialGeometryExtension(_DualClockHeunExtension):
+    async def get_node_list(self):
+        from .h3_t8.nodes_latent_spatial_geometry import NODES
+        return [*(await super().get_node_list()), *NODES]
+
+
+class _PromptEditScopeExtension(_LatentSpatialGeometryExtension):
+    async def get_node_list(self):
+        from .nodes_prompt_edit_guidance import MiniMaxH3PromptEditScopeT8
+        return [*(await super().get_node_list()), MiniMaxH3PromptEditScopeT8]
+
+
+class _RuntimeDiagnosticsExtension(_PromptEditScopeExtension):
+    async def get_node_list(self):
+        from .h3_t8.nodes_runtime_diagnostics import MiniMaxH3RuntimeDiagnosticsT8Advanced
+        return [*(await super().get_node_list()), MiniMaxH3RuntimeDiagnosticsT8Advanced]
+
+
+class _LongVideoRecoveryExtension(_RuntimeDiagnosticsExtension):
+    async def get_node_list(self):
+        from .h3_t8.nodes_long_video_delivery_exp import MiniMaxH3LongVideoRecoveryPlanT8
+        return [*(await super().get_node_list()), MiniMaxH3LongVideoRecoveryPlanT8]
+
+
+class _SpriteAtlasExtension(_LongVideoRecoveryExtension):
+    async def get_node_list(self):
+        from .h3_t8.nodes_sprite_atlas import MiniMaxH3SpriteAtlasExportT8
+        return [*(await super().get_node_list()), MiniMaxH3SpriteAtlasExportT8]
+
+
+class _ReFrameExtension(_SpriteAtlasExtension):
+    async def get_node_list(self):
+        from .h3_t8.nodes_reframe import NODES
+        return [*(await super().get_node_list()), *NODES]
+
+
+class _PerformanceTransferExtension(_ReFrameExtension):
+    async def get_node_list(self):
+        from .h3_t8.nodes_performance_transfer import NODES
+        return [*(await super().get_node_list()), *NODES]
+
+
+class _BlockingCueExtension(_PerformanceTransferExtension):
+    async def get_node_list(self):
+        from .h3_t8.nodes_blocking_cues import NODES
+        return [*(await super().get_node_list()), *NODES]
+
+
+class _ShotStabilityExtension(_BlockingCueExtension):
+    async def get_node_list(self):
+        from .h3_t8.nodes_shot_stability import NODES
+        return [*(await super().get_node_list()), *NODES]
+
+
+class _AnyFlow2Extension(_ShotStabilityExtension):
+    async def get_node_list(self):
+        from .h3_t8.nodes_anyflow2 import NODES
+        return [*(await super().get_node_list()), *NODES]
+
+
+class _PiH3Extension(_AnyFlow2Extension):
+    async def get_node_list(self):
+        from .h3_t8.nodes_pih3 import NODES
+        return [*(await super().get_node_list()), *NODES]
+
+
+class _PiH3AudioDeliveryExtension(_PiH3Extension):
+    async def get_node_list(self):
+        from .h3_t8.nodes_pih3_locked_picture import NODES
+        return [*(await super().get_node_list()), *NODES]
+
+
+class _ProjectedVideoConditionExtension(_PiH3AudioDeliveryExtension):
+    async def get_node_list(self):
+        from .h3_t8.nodes_video_condition_projection import NODES
+        return [*(await super().get_node_list()), *NODES]
+
+
+class _ReferenceIsolationExtension(_ProjectedVideoConditionExtension):
+    async def get_node_list(self):
+        from .h3_t8.nodes_reference_isolation import NODES
+        return [*(await super().get_node_list()), *NODES]
+
+
+class _MotionReferenceSteerExtension(_ReferenceIsolationExtension):
+    async def get_node_list(self):
+        from .h3_t8.nodes_motion_reference_steer import NODES
+        return [*(await super().get_node_list()), *NODES]
+
+
 def comfy_entrypoint():
-    return _MotionQNormExtension()
+    return _MotionReferenceSteerExtension()
 
 
 WEB_DIRECTORY = "./web"

@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>T8 · 精灵图集预览</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#101419;color:#e8ebee}
+body{margin:0 auto;max-width:1100px;padding:1.5rem}
+header small{color:#e3bc82;letter-spacing:.15em}
+h1{margin:.3rem 0 .8rem}p{margin:.6rem 0;line-height:1.5}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:1rem 0}
+button,select,summary{font:inherit;color:inherit;padding:.5rem .7rem;border-radius:7px}
+button,select{background:#232a31;border:1px solid #59616c}
+button:disabled{opacity:.5}button:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid #e3bc82}
+label{display:flex;align-items:center;gap:6px}a{color:#e3bc82}
+#stage{display:grid;place-items:center;min-height:180px;padding:12px;background:#151a20;border:1px solid #444d57;border-radius:10px}
+canvas{display:block;max-width:100%;max-height:68vh;object-fit:contain;background:repeating-conic-gradient(#40484f 0% 25%,#30363d 0% 50%) 0 0 / 22px 22px}
+#facts{color:#bfc9d4}#warnings{color:#ffd18a}#error{color:#ff8c8c}
+</style>
+<header><small>T8 STAR · SPRITE ATLAS</small><h1>精灵图集 · 循环预览</h1>
+<p id="facts">正在读取本地图集…</p></header>
+<div class="bar">
+  <label>动作 / 方向 <select id="clips" aria-label="动作 / 方向"></select></label>
+  <button id="toggle" type="button" disabled>播放</button>
+  <button id="previous" type="button" disabled>上一帧</button>
+  <button id="next" type="button" disabled>下一帧</button>
+  <label><input id="pivot" type="checkbox">显示枢轴</label>
+  <a href="manifest.json" download>下载 JSON</a>
+</div>
+<div id="stage"><canvas id="animation" aria-label="透明动画预览"></canvas></div>
+<p id="frame"></p><p id="warnings"></p><p id="error" role="alert"></p>
+<script id="atlas" type="application/json">__T8_ATLAS_DATA__</script>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+const data = JSON.parse(byId("atlas").textContent);
+const canvas = byId("animation"), ctx = canvas.getContext("2d");
+const [width, height] = data.frame_size;
+canvas.width = width;
+canvas.height = height;
+const selector = byId("clips");
+const controls = ["toggle", "previous", "next"].map(byId);
+let resources = [], selected = 0, at = 0, start = 0, request = 0, playing = false;
+for (const clip of data.clips) {
+  const option = document.createElement("option");
+  option.textContent = clip.name + " / " + clip.direction;
+  selector.appendChild(option);
+}
+function draw() {
+  const clip = data.clips[selected];
+  const tile = data.frames[clip.start_frame + at];
+  const [x,y,w,h] = tile.rect;
+  ctx.clearRect(0, 0, width, height);
+  ctx.drawImage(resources[tile.page], x, y, w, h, 0, 0, width, height);
+  if (byId("pivot").checked) {
+    const px = Math.max(0, Math.min(width - 1, clip.pivot[0]));
+    const py = Math.max(0, Math.min(height - 1, clip.pivot[1]));
+    ctx.beginPath();
+    ctx.moveTo(px-12,py); ctx.lineTo(px+12,py); ctx.moveTo(px,py-12); ctx.lineTo(px,py+12);
+    ctx.strokeStyle = "#000"; ctx.lineWidth = 5; ctx.stroke();
+    ctx.strokeStyle = "#ffd57b"; ctx.lineWidth = 2; ctx.stroke();
+  }
+  byId("frame").textContent = `第 ${at + 1} / ${clip.count} 帧 · 源帧 ${tile.index} · 枢轴 (${clip.pivot.join(", ")})`;
+}
+function tick(now) {
+  if (!playing) return;
+  const clip = data.clips[selected];
+  const frame = Math.floor(Math.max(now - start, 0) * clip.fps.num / (1000 * clip.fps.den)) % clip.count;
+  if (frame !== at) { at = frame; draw(); }
+  request = requestAnimationFrame(tick);
+}
+function pause() {
+  playing = false;
+  cancelAnimationFrame(request);
+  byId("toggle").textContent = "播放";
+}
+function play() {
+  const clip = data.clips[selected];
+  start = performance.now() - at * 1000 * clip.fps.den / clip.fps.num;
+  playing = true;
+  byId("toggle").textContent = "暂停";
+  request = requestAnimationFrame(tick);
+}
+function step(delta) {
+  pause();
+  const count = data.clips[selected].count;
+  at = (at + delta + count) % count; draw();
+}
+function selectClip() {
+  const wasPlaying = playing;
+  pause(); selected = selector.selectedIndex; at = 0;
+  const clip = data.clips[selected], coverage = data.direction_coverage.find(row => row.name === clip.name);
+  byId("facts").textContent = `${width} × ${height} · ${clip.count} 帧 · ${clip.fps.num}/${clip.fps.den} fps · ${(clip.duration.num / clip.duration.den).toFixed(3)} 秒 · ${data.pages.length} 页`;
+  const warnings = [];
+  if (coverage.missing.length) warnings.push("缺失方向：" + coverage.missing.join("、") + "。");
+  const inClip = i => i >= clip.start_frame && i < clip.start_frame + clip.count;
+  for (const [key, label] of [["possible_holes", "有封闭透明区域"], ["wholly_transparent", "完全透明"], ["wholly_opaque", "完全不透明"]]) {
+    const frames = data.alpha_checks[key].filter(inClip);
+    if (frames.length) warnings.push(`${frames.length} 帧${label}。`);
+  }
+  warnings.push("按原始 Alpha 显示，未做抠像、补洞或画质评定。");
+  byId("warnings").textContent = warnings.join(" ");
+  draw();
+  if (wasPlaying) play();
+}
+selector.disabled = true;
+Promise.all(data.pages.map(page => new Promise((resolve, reject) => {
+  const img = new Image();
+  img.onload = () => img.naturalWidth === page.size[0] && img.naturalHeight === page.size[1]
+    ? resolve(img) : reject(new Error("图集尺寸不符：" + page.file));
+  img.onerror = () => reject(new Error("缺少或无法读取图集：" + page.file));
+  img.src = page.file;
+}))).then(images => {
+  resources = images;
+  for (const button of controls) button.disabled = false;
+  selector.disabled = false;
+  selector.onchange = selectClip;
+  byId("toggle").onclick = () => playing ? pause() : play();
+  byId("previous").onclick = () => step(-1);
+  byId("next").onclick = () => step(1);
+  byId("pivot").onchange = draw;
+  selectClip();
+  if (!matchMedia("(prefers-reduced-motion: reduce)").matches) play();
+}).catch(error => {
+  byId("facts").textContent = "无法加载预览";
+  byId("error").textContent = error.message + "。请把 preview.html 和 PNG 图集放在同一目录。";
+});
+</script>
+</html>

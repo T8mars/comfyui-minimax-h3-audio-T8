@@ -46,18 +46,30 @@ def test_task_drawer_polls_without_editing_or_submitting_and_discards_late_respo
             draft_js = "() => JSON.parse(localStorage.getItem(Object.keys(localStorage).find(key=>key.startsWith('t8director.draft:'))))"
             project = page.evaluate(draft_js)
             records.append({'shot_id': project['current'], 'prompt_id': 'task-1', 'submitted_at': 1})
+            page.evaluate("([id,batch])=>localStorage.setItem('t8director.batch:'+id,batch)",
+                          [project['id'], 'd02-isolated'])
+            page.route('**/batches/d02-isolated', lambda route: route.fulfill(json={
+                'id': 'd02-isolated', 'project_id': project['id'], 'complete': False, 'next_index': 0,
+                'items': [{'shot_id': project['current'], 'attempt': 1, 'state': behavior['state'],
+                           'previous_attempts': [{'attempt': 0, 'request_id': 'prior-attempt-request',
+                                                  'state': 'cancelled'}]}],
+            }))
             button = page.locator('[data-service="task-list"]').first
             drawer = page.locator('[data-task-drawer]')
             text = page.locator('[data-field="simplePrompt"]')
             button.click()
             expect(drawer).to_be_visible()
             expect(page.locator('[data-task-content]')).to_contain_text('排队中')
+            prior_take = drawer.locator('[data-task-history]')
+            prior_take.locator('summary').click()
+            expect(prior_take.get_by_text('第 1 次 · 已取消', exact=False)).to_be_visible()
             text.fill('后台查询不应覆盖这段草稿')
             text.evaluate("el=>el.dataset.identity='keep-this-field'")
             before = page.evaluate(draft_js)['doc']
             behavior['state'] = 'success'
             page.clock.fast_forward(5100)
             expect(page.locator('[data-task-content]')).to_contain_text('已完成')
+            expect(prior_take.get_by_text('第 1 次 · 已取消', exact=False)).to_be_visible()
             expect(text).to_be_focused()
             expect(text).to_have_attribute('data-identity', 'keep-this-field')
             assert page.evaluate(draft_js)['doc'] == before

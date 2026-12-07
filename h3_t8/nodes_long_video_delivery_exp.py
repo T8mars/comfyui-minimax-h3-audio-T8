@@ -23,6 +23,7 @@ from .long_video_delivery import (
     save_long_video_candidate,
 )
 from .long_video_orchestration import resolve_long_video_orchestration
+from .long_video_redelivery import inspect_redelivery, redeliver_long_video
 from .sampling import (
     DEFAULT_SAMPLER_NAME,
     DEFAULT_SCHEDULER_NAME,
@@ -414,7 +415,8 @@ class MiniMaxH3LongVideoComposeAcceptedT8(io.ComfyNode):
             display_name="MiniMax H3 Compose Accepted / 合成已接受片段 (EXP/T8)",
             description=(
                 "Verifies every accepted file and streams them into one MP4. Memory is bounded to one "
-                "video frame plus one segment of PCM; cosine_bridge preserves the exact sample count."
+                "video frame plus one segment of PCM; cosine_bridge preserves the exact sample count. "
+                "Use resumable_windows to keep verified per-window assets and redeliver without sampling."
             ),
             category=CATEGORY,
             inputs=[
@@ -430,6 +432,10 @@ class MiniMaxH3LongVideoComposeAcceptedT8(io.ComfyNode):
                     "bridge_ms", default=5.0, min=0.0, max=50.0, step=0.1, advanced=True
                 ),
                 io.Int.Input("crf", default=18, min=0, max=51, advanced=True),
+                io.Combo.Input(
+                    "delivery_mode", options=["stream_reencode", "resumable_windows"],
+                    default="stream_reencode", optional=True, advanced=True,
+                ),
             ],
             outputs=[
                 io.Video.Output("video"),
@@ -449,8 +455,10 @@ class MiniMaxH3LongVideoComposeAcceptedT8(io.ComfyNode):
         audio_seam_policy,
         bridge_ms,
         crf,
+        delivery_mode="stream_reencode",
     ):
-        video_path, report = compose_accepted_long_video(
+        modes = {"stream_reencode": compose_accepted_long_video, "resumable_windows": redeliver_long_video}
+        video_path, report = modes[delivery_mode](
             chain_id,
             filename_prefix,
             require_final_segment,
@@ -460,6 +468,45 @@ class MiniMaxH3LongVideoComposeAcceptedT8(io.ComfyNode):
         )
         video, preview = _preview_video(video_path)
         return io.NodeOutput(video, video_path, report, ui=preview)
+
+    @classmethod
+    def fingerprint_inputs(cls, delivery_mode="stream_reencode", **_kwargs):
+        # External files can disappear without changing graph inputs.
+        return float("nan") if delivery_mode == "resumable_windows" else None
+
+
+class MiniMaxH3LongVideoRecoveryPlanT8(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MiniMaxH3LongVideoRecoveryPlanT8",
+            display_name="MiniMax H3 Delivery Recovery / 长视频交付恢复检查 (EXP/T8)",
+            description=("Read-only: check final MP4, verified window caches and available accepted sources. "
+                         "Match settings to Compose Accepted in resumable_windows mode. Never queues or samples."),
+            category=CATEGORY,
+            inputs=[
+                io.String.Input("chain_id", default="my_h3_long_video"),
+                io.String.Input("filename_prefix", default="H3_Long_Video"),
+                io.Boolean.Input("require_final_segment", default=True),
+                io.Combo.Input("audio_seam_policy", options=["cosine_bridge", "none"], default="cosine_bridge"),
+                io.Float.Input("bridge_ms", default=5., min=0., max=50., step=0.1, advanced=True),
+                io.Int.Input("crf", default=18, min=0, max=51, advanced=True),
+            ],
+            outputs=[io.String.Output("report_json")],
+            is_output_node=True,
+            is_experimental=True,
+        )
+
+    @classmethod
+    def fingerprint_inputs(cls, **_kwargs):
+        return float("nan")
+
+    @classmethod
+    def execute(cls, chain_id, filename_prefix, require_final_segment, audio_seam_policy, bridge_ms, crf):
+        report = json.dumps(inspect_redelivery(
+            chain_id, filename_prefix, require_final_segment, audio_seam_policy, bridge_ms, crf,
+        ), ensure_ascii=False, indent=2)
+        return io.NodeOutput(report, ui=ui.PreviewText(report))
 
 
 class MiniMaxH3LongVideoBackgroundStartT8(io.ComfyNode):

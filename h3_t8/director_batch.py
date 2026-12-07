@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import json
 import math
+from copy import deepcopy
 from pathlib import Path
 import uuid
 
-from .director_project import atomic_json, contained, file_sha, identity, referenced_assets, sha, compile_project
+from .director_project import (
+    atomic_json, contained, file_sha, identity, referenced_assets, sha, compile_project, exact_generation_seed,
+)
 from .director_outcomes import receipt_owner, require_unique_prompt, scan_request_receipts, terminal_payload
 
 
@@ -49,7 +52,7 @@ def batch_selection(project, seed, shot_ids=None, seed_map=None):
             or len(set(shot_ids)) != len(shot_ids) or not set(shot_ids) <= set(all_ids)):
         raise ValueError("请选择项目内 1–200 个不重复的镜头")
     shots = [shot for shot in all_shots if shot["id"] in shot_ids]
-    seed = int(seed)
+    seed = exact_generation_seed(seed)
     if seed_map is None:
         # Legacy clients retain their original base+position seeds, even for a subset.
         seed_map = {sid: seed + all_ids.index(sid) for sid in shot_ids}
@@ -152,7 +155,7 @@ def create_batch(store, batch_id, project, seed, built, resources, *, shot_ids=N
         raise ValueError("每个冻结镜头都需要正式 Core 生成图")
     if explicit_selection and any(plan.get("seed") != seeds[shot["id"]] for shot, plan in zip(shots, built)):
         raise ValueError("编译图种子与镜头种子映射不一致")
-    seed = int(seed)
+    seed = exact_generation_seed(seed)
     if seed < 0 or seed >= 2**64 - len(shots):
         raise ValueError("批次种子超出范围")
     selection = {"shot_ids": [shot["id"] for shot in shots], "seed_map": seeds} if explicit_selection else None
@@ -355,6 +358,85 @@ def _refresh_cached_media(evidence, paths, output_root, expected):
     return refreshed
 
 
+def batch_cursor(batch, index):
+    if index is None:
+        return None
+    item = (batch.get("items") or [])[index]
+    return {"index": index, "shot_id": item["shot_id"], "request_id": item["request_id"],
+            "attempt": item["attempt"], "project_id": batch["project_id"], "batch_id": batch["id"]}
+
+
+def cursor_is_current(expected, current):
+    """Strict JSON boundary: booleans are not equal to numeric attempt IDs."""
+    return (type(expected) is dict and type(current) is dict
+            and set(expected) == set(current)
+            and all(type(expected[k]) is type(value) and expected[k] == value
+                    for k, value in current.items()))
+
+
+def attempt_generation(item, project_id):
+    """Keep every new batch result outside the legacy prefix-only recovery scan.
+
+    The frozen graph is unchanged; the actual queued graph and its receipt
+    stamp the same request-specific destination, including across later retries.
+    """
+    built = deepcopy(item["built"])
+    base = f"T8_Director/{identity(project_id)[:8]}"
+    shot = identity(item["shot_id"])[:8]
+    request = identity(item["request_id"])
+    for node in built["prompt"].values():
+        if node.get("class_type") == "MiniMaxH3SafeAVSaveT8Advanced":
+            inputs = node["inputs"]
+            if inputs.get("filename_prefix") == f"{base}/{shot}":
+                inputs["filename_prefix"] = f"{base}/attempts/{request}/{shot}"
+    return built
+
+
+def validate_attempt_outputs(receipt, project_id, shot_id, request_id, outputs, output_root):
+    base = f"T8_Director/{project_id[:8]}/attempts/{request_id}"
+    shot = shot_id[:8]
+    graph = (receipt.get("snapshot") or {}).get("prompt") or {}
+    owns_destination = any(node.get("class_type") == "MiniMaxH3SafeAVSaveT8Advanced"
+                           and node.get("inputs", {}).get("filename_prefix") == f"{base}/{shot}"
+                           for node in graph.values())
+    if owns_destination:
+        directory = contained(output_root, base)
+        paths = _video_paths(outputs, output_root)
+        if not paths or any(path.parent != directory or not path.stem.startswith(f"{shot}_") for path in paths):
+            raise ValueError("输出不属于当前生成尝试")
+
+
+def _previous_attempts(store, project_id, item, receipts, prompts, expected):
+    """Historical receipts remain read-only and never determine the batch cursor."""
+    history = []
+    for attempt, rid in enumerate(item["previous_request_ids"]):
+        entry = {"attempt": attempt, "request_id": rid, "shot_id": item["shot_id"],
+                 "prompt_id": None, "state": "unknown", "superseded": True}
+        try:
+            receipt = receipts.get(contained(store.root, f"requests/{rid}.json"))
+            if not isinstance(receipt, dict):
+                history.append(entry)
+                continue
+            prompt_id = identity(receipt["prompt_id"])
+            require_unique_prompt(prompts, prompt_id)
+            if (receipt.get("fingerprint") != expected
+                    or receipt_owner(receipt) != (project_id, item["shot_id"])):
+                raise ValueError("上一尝试的回执不属于同一冻结镜头")
+            entry["prompt_id"] = prompt_id
+            saved = receipt.get("terminal")
+            if isinstance(saved, dict) and "prompt_id" in saved and saved["prompt_id"] != prompt_id:
+                raise ValueError("上一尝试的终态身份与回执不符")
+            terminal = terminal_payload(saved)
+            if terminal is not None:
+                entry["state"] = terminal["state"]
+            elif saved is not None:
+                entry["state"] = "needs_review"
+        except (ValueError, KeyError, TypeError):
+            entry["state"] = "needs_review"
+        history.append(entry)
+    return history
+
+
 def batch_status(store, batch_id, status_lookup, output_root, *, core_epoch=None):
     """Reconcile receipts against Core and media, with no queue side effect."""
     batch = load_batch(store, batch_id)
@@ -364,6 +446,10 @@ def batch_status(store, batch_id, status_lookup, output_root, *, core_epoch=None
         receipt_path = contained(store.root, f"requests/{item['request_id']}.json")
         row = {key: value for key, value in item.items() if key != "built"}
         row.update(state="not_submitted", prompt_id=None, retry_available=False)
+        expected = sha({"project": {**batch["project"], "current": item["shot_id"]},
+                        "seed": item["seed"], "shot_id": item["shot_id"]})
+        row["previous_attempts"] = _previous_attempts(
+            store, batch["project_id"], item, receipts, prompts, expected)
         pending_write, prompt_ambiguous = None, False
         if receipt_path in receipts:
             receipt = {}
@@ -375,7 +461,6 @@ def batch_status(store, batch_id, status_lookup, output_root, *, core_epoch=None
                 row["prompt_id"] = prompt_id
                 prompt_ambiguous = prompts.get(prompt_id, 0) != 1
                 require_unique_prompt(prompts, prompt_id)
-                expected = sha({"project": {**batch["project"], "current": item["shot_id"]}, "seed": item["seed"], "shot_id": item["shot_id"]})
                 if receipt.get("fingerprint") != expected:
                     raise ValueError("生成回执与冻结批次不一致")
                 if receipt_owner(receipt) != (batch["project_id"], item["shot_id"]):
@@ -384,8 +469,9 @@ def batch_status(store, batch_id, status_lookup, output_root, *, core_epoch=None
                     raise ValueError("生成回执状态已损坏")
                 terminal = receipt.get("terminal")
                 observed = terminal if terminal is not None else status_lookup(prompt_id)
-                if not isinstance(observed, dict):
-                    raise ValueError("生成回执终态形状已损坏")
+                if (not isinstance(observed, dict)
+                        or ("prompt_id" in observed and observed["prompt_id"] != prompt_id)):
+                    raise ValueError("生成回执终态形状或任务身份已损坏")
                 state = observed.get("state", "unknown")
                 terminal_states = {"success", "error", "cancelled"}
                 if terminal is not None and (not isinstance(state, str) or state not in terminal_states):
@@ -396,6 +482,8 @@ def batch_status(store, batch_id, status_lookup, output_root, *, core_epoch=None
                 if state == "success":
                     expected_delivery = _delivery_contract(item)
                     paths = _video_paths(outputs, output_root)
+                    validate_attempt_outputs(receipt, batch["project_id"], item["shot_id"],
+                                             item["request_id"], outputs, output_root)
                     if not paths or not all(path.is_file() and path.stat().st_size > 0 for path in paths):
                         row["state"] = "needs_review"
                     else:
@@ -447,7 +535,9 @@ def batch_status(store, batch_id, status_lookup, output_root, *, core_epoch=None
                 try:
                     old_id = identity(receipt["prompt_id"])
                     current = status_lookup(old_id)
-                    current_state = current.get("state") if isinstance(current, dict) else "unknown"
+                    current_state = current.get("state", "unknown") if isinstance(current, dict) else "unknown"
+                    if isinstance(current, dict) and "prompt_id" in current and current["prompt_id"] != old_id:
+                        raise ValueError("Core 未返回当前尝试的身份")
                     row["retry_available"] = (
                         current_state not in {"running", "queued"}
                         and (current_state != "unknown" or bool(
@@ -468,5 +558,7 @@ def batch_status(store, batch_id, status_lookup, output_root, *, core_epoch=None
         "fingerprint": batch["fingerprint"],
         "items": records,
         "next_index": next_index,
+        "next_cursor": batch_cursor(batch, next_index),
+        "attempt_protocol": 1,
         "complete": next_index is None,
     }

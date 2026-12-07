@@ -1,24 +1,19 @@
 name: Creation source admission
-
 on: [push, pull_request, workflow_dispatch]
-
 permissions:
   contents: read
-
 jobs:
   creation-source-gate:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - name: Use the reviewed AST fingerprint interpreter
         uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - name: Verify bounded creation sources and reject borrowed media
-        run: python3 tests/test_nov12_sampling_admission_ci.py
-      - name: Verify opt-in audio source ownership and negative mutations
-        run: python3 tests/test_nov16_audio_source_ci.py
-      - name: Verify direct-clock repair admission without new sampling paths
-        run: python3 tests/test_nov17_audio_source_ci.py
-      - name: Verify finite release CI source bindings and negative mutations
-        run: python3 tests/test_release_1106_sampling_admission_ci.py
+      - name: Re-run unchanged tests from the exact v1.108.0 source
+        run: python3 tools/verify_sampling_history.py --suite creation
+      - name: Reject unreviewed current-tree source or sampling changes
+        run: python3 tools/audit_modular_new_sampling.py guard

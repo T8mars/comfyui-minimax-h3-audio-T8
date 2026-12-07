@@ -98,11 +98,11 @@ def _rotate_axes(tensor, sizes):
 
 
 class VideoAttention(nn.Module):
-    def __init__(self, config):
+    def __init__(self, config, operations=nn):
         super().__init__()
         self.heads = config.heads
-        self.qkv = nn.Linear(config.width, config.width * 3, dtype=torch.float32)
-        self.out = nn.Linear(config.width, config.width, dtype=torch.float32)
+        self.qkv = operations.Linear(config.width, config.width * 3, dtype=torch.float32)
+        self.out = operations.Linear(config.width, config.width, dtype=torch.float32)
 
     def forward(self, hidden):
         batch, frames, height, width, dim = hidden.shape
@@ -114,11 +114,11 @@ class VideoAttention(nn.Module):
 
 
 class CaptionAttention(nn.Module):
-    def __init__(self, config):
+    def __init__(self, config, operations=nn):
         super().__init__()
         self.heads = config.heads
         for name in ('q', 'k', 'v', 'out'):
-            setattr(self, name, nn.Linear(config.width, config.width, dtype=torch.float32))
+            setattr(self, name, operations.Linear(config.width, config.width, dtype=torch.float32))
 
     def forward(self, hidden, caption):
         batch, *_, dim = hidden.shape
@@ -130,24 +130,24 @@ class CaptionAttention(nn.Module):
 
 
 class MLP(nn.Module):
-    def __init__(self, config):
+    def __init__(self, config, operations=nn):
         super().__init__()
-        self.fc1 = nn.Linear(config.width, config.width * config.mlp_ratio, dtype=torch.float32)
-        self.fc2 = nn.Linear(config.width * config.mlp_ratio, config.width, dtype=torch.float32)
+        self.fc1 = operations.Linear(config.width, config.width * config.mlp_ratio, dtype=torch.float32)
+        self.fc2 = operations.Linear(config.width * config.mlp_ratio, config.width, dtype=torch.float32)
 
     def forward(self, value):
         return self.fc2(F.gelu(self.fc1(value), approximate='tanh'))
 
 
 class CorrectorBlock(nn.Module):
-    def __init__(self, config):
+    def __init__(self, config, operations=nn):
         super().__init__()
         for name in ('norm_self', 'norm_cross', 'norm_mlp'):
-            setattr(self, name, nn.LayerNorm(config.width, eps=config.norm_eps, dtype=torch.float32))
-        self.self_attention = VideoAttention(config)
-        self.cross_attention = CaptionAttention(config)
-        self.mlp = MLP(config)
-        self.modulation = nn.Linear(config.width, 6 * config.width, dtype=torch.float32)
+            setattr(self, name, operations.LayerNorm(config.width, eps=config.norm_eps, dtype=torch.float32))
+        self.self_attention = VideoAttention(config, operations)
+        self.cross_attention = CaptionAttention(config, operations)
+        self.mlp = MLP(config, operations)
+        self.modulation = operations.Linear(config.width, 6 * config.width, dtype=torch.float32)
 
     def forward(self, hidden, time, caption):
         modulation = self.modulation(time).reshape(time.shape[0], 1, 1, 1, -1)
@@ -158,19 +158,19 @@ class CorrectorBlock(nn.Module):
 
 
 class H3Corrector(nn.Module):
-    def __init__(self, config):
+    def __init__(self, config, operations=nn):
         super().__init__()
         self.config = config
-        self.patch_in = nn.Conv3d(2 * config.video_channels, config.width,
+        self.patch_in = operations.Conv3d(2 * config.video_channels, config.width,
                                   config.patch, stride=config.patch, dtype=torch.float32)
-        self.text_norm = nn.LayerNorm(config.text_dim, eps=config.norm_eps, dtype=torch.float32)
-        self.text_projection = nn.Linear(config.text_dim, config.width, dtype=torch.float32)
-        self.time_mlp = nn.Sequential(nn.Linear(3 * config.time_embed_dim, config.width, dtype=torch.float32),
-                                      nn.SiLU(), nn.Linear(config.width, config.width, dtype=torch.float32))
-        self.blocks = nn.ModuleList(CorrectorBlock(config) for _ in range(config.depth))
-        self.final_norm = nn.LayerNorm(config.width, eps=config.norm_eps, dtype=torch.float32)
-        self.final_modulation = nn.Linear(config.width, 2 * config.width, dtype=torch.float32)
-        self.patch_out = nn.Linear(config.width, config.video_channels * math.prod(config.patch), dtype=torch.float32)
+        self.text_norm = operations.LayerNorm(config.text_dim, eps=config.norm_eps, dtype=torch.float32)
+        self.text_projection = operations.Linear(config.text_dim, config.width, dtype=torch.float32)
+        self.time_mlp = nn.Sequential(operations.Linear(3 * config.time_embed_dim, config.width, dtype=torch.float32),
+                                      nn.SiLU(), operations.Linear(config.width, config.width, dtype=torch.float32))
+        self.blocks = nn.ModuleList(CorrectorBlock(config, operations) for _ in range(config.depth))
+        self.final_norm = operations.LayerNorm(config.width, eps=config.norm_eps, dtype=torch.float32)
+        self.final_modulation = operations.Linear(config.width, 2 * config.width, dtype=torch.float32)
+        self.patch_out = operations.Linear(config.width, config.video_channels * math.prod(config.patch), dtype=torch.float32)
 
     def forward(self, video, velocity, sigma, sigma_next, caption):
         if video.ndim != 5 or velocity.shape != video.shape:

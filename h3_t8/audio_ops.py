@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+from functools import partial
 
 import torch
 import torch.nn.functional as torch_functional
@@ -9,6 +10,8 @@ import torchaudio
 
 from comfy_extras.nodes_audio import vae_decode_audio
 
+from .audio_duck import duck_parameters
+from .av_failure import error_hint, failure_boundary, vae_file
 from .core import encode_audio_once, nested_av_parts, replace_audio_latent, validate_audio
 
 
@@ -24,31 +27,41 @@ def inject_audio_latent(av_latent: dict, source_audio: dict, audio_vae, mode: st
 
 
 def decode_av_latent(av_latent: dict, video_vae, audio_vae):
-    video, audio = nested_av_parts(av_latent)
-    images = video_vae.decode(video)
-    if not isinstance(images, torch.Tensor) or images.ndim not in (4, 5):
-        raise ValueError("Video VAE returned invalid IMAGE geometry")
-    if images.ndim == 5:
-        images = images.reshape(-1, *images.shape[-3:])
-    if min(images.shape) < 1 or images.shape[-1] not in (3, 4):
-        raise ValueError("Video VAE returned invalid IMAGE geometry")
-    # Validate before any downstream saver can clamp/cast NaN to uint8. Bound
-    # the temporary boolean storage to one frame, not the entire decoded clip.
-    if any(not bool(torch.isfinite(frame).all()) for frame in images):
-        raise ValueError("Video VAE returned nonfinite IMAGE values")
-    decoded_audio = vae_decode_audio(audio_vae, {"samples": audio})
-    waveform, rate = validate_audio(decoded_audio, "decoded_audio")
-    if rate <= 0 or not bool(torch.isfinite(waveform).all()):
-        raise ValueError("Audio VAE returned invalid or nonfinite AUDIO values")
-    video_latent = {key: value for key, value in av_latent.items() if key not in {"samples", "noise_mask"}}
-    audio_latent = video_latent.copy()
-    video_latent["samples"] = video
-    audio_latent["samples"] = audio
-    masks = av_latent.get("noise_mask")
-    if getattr(masks, "is_nested", False):
-        video_mask, audio_mask = masks.unbind()
-        video_latent["noise_mask"] = video_mask
-        audio_latent["noise_mask"] = audio_mask
+    with failure_boundary("latent_input", "invalid_latent", component="AV LATENT"):
+        video, audio = nested_av_parts(av_latent)
+    video_file, audio_file = partial(vae_file, video_vae), partial(vae_file, audio_vae)
+    with failure_boundary("video_vae", "component_missing" if video_vae is None else "vae_decode_failed",
+                          component="video VAE", file=video_file):
+        images = video_vae.decode(video)
+    with failure_boundary("video_vae_output", "invalid_vae_output", component="video VAE", file=video_file):
+        if not isinstance(images, torch.Tensor) or images.ndim not in (4, 5):
+            raise ValueError("Video VAE returned invalid IMAGE geometry")
+        if images.ndim == 5:
+            images = images.reshape(-1, *images.shape[-3:])
+        if min(images.shape) < 1 or images.shape[-1] not in (3, 4):
+            raise ValueError("Video VAE returned invalid IMAGE geometry")
+        # Bound the temporary boolean storage to one frame.
+        if any(not bool(torch.isfinite(frame).all()) for frame in images):
+            raise error_hint(ValueError("Video VAE returned nonfinite IMAGE values"), "vae_nonfinite_output")
+    with failure_boundary("audio_vae", "component_missing" if audio_vae is None else "vae_decode_failed",
+                          component="audio VAE", file=audio_file):
+        decoded_audio = vae_decode_audio(audio_vae, {"samples": audio})
+    with failure_boundary("audio_vae_output", "invalid_vae_output", component="audio VAE", file=audio_file):
+        waveform, rate = validate_audio(decoded_audio, "decoded_audio")
+        if rate <= 0:
+            raise ValueError("Audio VAE returned invalid or nonfinite AUDIO values")
+        if not bool(torch.isfinite(waveform).all()):
+            raise error_hint(ValueError("Audio VAE returned invalid or nonfinite AUDIO values"), "vae_nonfinite_output")
+    with failure_boundary("latent_input", "invalid_latent", component="AV LATENT"):
+        video_latent = {key: value for key, value in av_latent.items() if key not in {"samples", "noise_mask"}}
+        audio_latent = video_latent.copy()
+        video_latent["samples"] = video
+        audio_latent["samples"] = audio
+        masks = av_latent.get("noise_mask")
+        if getattr(masks, "is_nested", False):
+            video_mask, audio_mask = masks.unbind()
+            video_latent["noise_mask"] = video_mask
+            audio_latent["noise_mask"] = audio_mask
     return images, decoded_audio, video_latent, audio_latent
 
 
@@ -102,10 +115,10 @@ def mix_audio(
     generated = generated * (10.0 ** (generated_gain_db / 20.0))
     if duck_generated > 0:
         envelope = source.abs().mean(dim=1, keepdim=True)
-        window = max(1, round(target_rate * 0.02))
+        window, threshold = duck_parameters(target_rate)
         envelope = torch_functional.avg_pool1d(envelope, window, stride=1, padding=window // 2)
         envelope = envelope[..., :target_samples]
-        activity = (envelope / 0.05).clamp(0.0, 1.0)
+        activity = (envelope / threshold).clamp(0.0, 1.0)
         generated = generated * (1.0 - float(duck_generated) * activity)
 
     mixed = source + generated

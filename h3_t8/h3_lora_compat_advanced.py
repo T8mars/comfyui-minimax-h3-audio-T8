@@ -474,7 +474,7 @@ def _file_alpha_target(module, state, key_map, weights):
     return (target, weight, split) if isinstance(weight, torch.Tensor) and weight.ndim == 2 else None
 
 
-def interpret_file_alpha(state, metadata, policy, model, key_map):
+def interpret_file_alpha(state, metadata, policy, model, key_map, *, extra_linear_shapes=None):
     """Explicit literal alpha/rank fallback, before any QKV rank fusion.
 
     Metadata can describe a configured rather than effective training alpha.
@@ -492,6 +492,11 @@ def interpret_file_alpha(state, metadata, policy, model, key_map):
         report["status"] = "legacy_tensor_only" if policy == "legacy_tensor_only" else "no_file_alpha"
         return result, report
     weights = model.state_dict()
+    if extra_linear_shapes:
+        # Use shape-only metadata for callable projections with no dense
+        # weight. The extra entries do not participate in weight loading.
+        weights = {**weights, **{key: torch.empty(shape, device="meta")
+                                 for key, shape in extra_linear_shapes.items() if key not in weights}}
     formats = LINEAR_LORA_FORMATS
     native_patches = comfy.lora.load_lora(state, key_map, log_missing=False)
     modules = {key[:-len(down)] for key in state for down, _ in formats if key.endswith(down)}

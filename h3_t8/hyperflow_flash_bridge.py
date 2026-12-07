@@ -5,8 +5,12 @@ implementation. This bridge never treats Flash as an ordinary LoRA.
 """
 import json
 
+import folder_paths
 import nodes as core_nodes
+from safetensors import SafetensorError
 import torch
+
+from .hyperflow_flash_layout import ATTACHMENT, checkpoint_layout, live_blocks
 
 
 def load_flash(model_name, weights_in="auto"):
@@ -28,11 +32,24 @@ def load_flash(model_name, weights_in="auto"):
     model = result[0]
     diffusion = getattr(getattr(model, "model", None), "diffusion_model", None)
     schedule = getattr(diffusion, "hyperflow_sigmas", None)
+    # Read the same selected file; never route from a guessed name or count.
+    layout, layout_note = None, None
+    setter = getattr(model, "set_attachments", None)
+    if callable(setter):
+        try:
+            descriptor = checkpoint_layout(folder_paths.get_full_path("diffusion_models", model_name))
+            if descriptor is not None and isinstance(schedule, torch.Tensor) and len(live_blocks(model)) == len(descriptor.source_indices):
+                layout = descriptor
+                setter(ATTACHMENT, layout)
+        except (OSError, ValueError, RuntimeError, SafetensorError) as error:
+            layout_note = str(error)  # The selected provider has already loaded the MODEL.
     report = {"schema": "t8.h3.flash_bridge.v1", "file": model_name,
               "provider": f"{provider.__module__}.{provider.__name__}",
               "weights_in": weights_in, "provider_MODEL_preserved": True,
               "has_checkpoint_schedule": isinstance(schedule, torch.Tensor),
               "checkpoint_schedule": schedule.detach().cpu().tolist() if isinstance(schedule, torch.Tensor) else None,
+              "creative_lora_block_layout": layout.report() if layout else None,
+              "creative_lora_layout_note": layout_note,
               "quality_validated": False,
               "note": "Loading is delegated; no ordinary LoRA conversion or extra time shift is applied"}
     return model, json.dumps(report)

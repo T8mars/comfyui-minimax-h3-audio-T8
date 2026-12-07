@@ -21,8 +21,8 @@ def _read(path):
     return json.loads(path.read_text(encoding='utf-8'))
 
 
-def _write_receipt(path, body):
-    if path.exists():
+def _write_receipt(path, body, *, replace_final=False):
+    if path.exists() and not (replace_final and path.name == 'assembled.json'):
         raise FileExistsError('Progressive delivery receipt is immutable')
     delivery._atomic_write_json(path, dict(body=body, sha256=digest(body)))
 
@@ -235,15 +235,24 @@ class ProgressiveChainDelivery:
             self._check()
             final_contract = dict(delivery_sha256=self.contract_sha, manifest_sha256=digest(manifest))
             final_receipt = self._inside('progressive_delivery', 'assembled.json')
-            reused_final = final_receipt.exists()
-            if reused_final:
+            reused_final = False
+            redelivery_reason = None
+            replacing_final = final_receipt.exists()
+            if replacing_final:
                 final = _read_receipt(final_receipt)
                 if final['contract'] != final_contract:
                     raise ValueError('Progressive assembly contract changed')
                 output = delivery._resolve_inside(self.root, final['output_path'])
-                if delivery._sha256_file(output) != final['output_sha256']:
-                    raise ValueError('Progressive assembled media checksum failed')
-            else:
+                if not isinstance(final['assembly'], dict):
+                    raise ValueError('Progressive assembly report is malformed')
+                try:
+                    reused_final = delivery._sha256_file(output) == final['output_sha256']
+                except FileNotFoundError:
+                    redelivery_reason = 'final_missing'
+                else:
+                    if not reused_final:
+                        raise ValueError('Progressive assembled media checksum failed')
+            if not reused_final:
                 # Unique path avoids overwriting an unreceipted encode attempt.
                 options = {**self.settings, 'filename_prefix': self.settings['filename_prefix'] + '_' + uuid.uuid4().hex[:12]}
                 output, assembly = delivery.compose_accepted_long_video(self.chain_id, **options)
@@ -253,8 +262,12 @@ class ProgressiveChainDelivery:
                     raise ValueError('Progressive manifest changed during assembly')
                 final = dict(contract=final_contract, output_path=output.relative_to(self.root).as_posix(),
                     output_sha256=delivery._sha256_file(output), assembly=json.loads(assembly), human_qualified=False)
-                _write_receipt(final_receipt, final)
+                if replacing_final:
+                    _write_receipt(final_receipt, final, replace_final=True)
+                else:
+                    _write_receipt(final_receipt, final)
             self._check()
             return str(output), json.dumps(dict(status='assembled_mechanical_only_quality_unverified',
                 job_sha256=self.job.sha256, delivery_sha256=self.contract_sha, current_segments=current,
-                reused_final=reused_final, assembly=final['assembly'], human_qualified=False))
+                reused_final=reused_final, redelivery_reason=redelivery_reason,
+                assembly=final['assembly'], human_qualified=False))

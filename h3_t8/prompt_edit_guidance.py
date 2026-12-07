@@ -8,6 +8,8 @@ import torch
 import comfy.samplers
 import comfy.model_patcher
 
+from .prompt_edit_scope import PreparedPromptEdit, PromptEditScope, stream_shapes
+
 
 def _same_media(a, b):
     if a is b:
@@ -64,16 +66,22 @@ def sampling_step(timestep, options):
 
 
 class PromptEditGuider(comfy.samplers.CFGGuider):
-    def __init__(self, model, original, edited, edit_strength=1.1, first_step=0):
+    def __init__(self, model, original, edited, edit_strength=1.1, first_step=0, edit_scope=None):
         if not math.isfinite(edit_strength):
             raise ValueError("edit_strength must be finite")
         if not isinstance(first_step, int) or isinstance(first_step, bool) or first_step < 0:
             raise ValueError("first_step must be a nonnegative integer")
+        if edit_scope is not None and not isinstance(edit_scope, PromptEditScope):
+            raise TypeError("Connect an H3 Prompt Edit Scope")
         self.text_lengths = validate_text_only_edit(original, edited)
         super().__init__(model)
         self.inner_set_conds({"negative": original, "positive": edited})
         self.edit_strength = float(edit_strength)
         self.first_step = first_step
+        self.edit_scope = edit_scope
+        self.scope_layout = None
+        self._source_shapes = None
+        self._prepared_scope = None
         self.calls = []
         self.physical_model_forwards = 0
         self.model_options = comfy.model_patcher.create_model_options_clone(model.model_options)
@@ -91,12 +99,19 @@ class PromptEditGuider(comfy.samplers.CFGGuider):
             raise TypeError("Existing model_function_wrapper must be callable")
         self.model_options["model_function_wrapper"] = count_forward
 
-    def sample(self, *args, **kwargs):
+    def sample(self, noise, latent_image, *args, **kwargs):
         # Comfy may reuse a cached GUIDER object for a later queue submission.
         # Reports describe this invocation, not a sum of all previous renders.
         self.calls = []
         self.physical_model_forwards = 0
-        return super().sample(*args, **kwargs)
+        self.scope_layout = None
+        try:
+            if self.edit_scope is not None:
+                self._source_shapes = stream_shapes(latent_image)
+            return super().sample(noise, latent_image, *args, **kwargs)
+        finally:
+            self._source_shapes = None
+            self._prepared_scope = None
 
     def predict_noise(self, x, timestep, model_options=None, seed=None):
         options = dict(model_options or self.model_options)
@@ -113,7 +128,24 @@ class PromptEditGuider(comfy.samplers.CFGGuider):
             branches.append(label)
             return comfy.samplers.calc_cond_batch(self.inner_model, [conds], x, timestep, branch_options)[0]
 
-        if strength == 0.0:
+        if self.edit_scope is not None:
+            prepared = self._prepared_scope
+            if prepared is None:
+                shapes = self._source_shapes
+                if shapes is None and getattr(x, "ndim", None) == 3:
+                    shapes = getattr(self.inner_model, "latent_shapes", None)
+                prepared = PreparedPromptEdit(self.edit_scope, x, shapes)
+                if self._source_shapes is not None:
+                    self._prepared_scope = prepared
+                self.scope_layout = prepared.report
+            branch = "original" if step < self.first_step else prepared.branch
+            if branch == "original":
+                prediction = evaluate(original, "original")
+            elif branch == "edited":
+                prediction = evaluate(edited, "edited")
+            else:
+                prediction = prepared.blend(evaluate(original, "original"), evaluate(edited, "edited"))
+        elif strength == 0.0:
             prediction = evaluate(original, "original")
         elif strength == 1.0:
             prediction = evaluate(edited, "edited")
@@ -121,14 +153,23 @@ class PromptEditGuider(comfy.samplers.CFGGuider):
             a = evaluate(original, "original")
             b = evaluate(edited, "edited")
             prediction = a + strength * (b - a)
-        self.calls.append({"step": step, "sigma": float(torch.as_tensor(timestep).flatten()[0]),
-                           "strength": strength, "branches": branches})
+        row = {"step": step, "sigma": float(torch.as_tensor(timestep).flatten()[0])}
+        if self.edit_scope is None:
+            row["strength"] = strength
+        else:
+            row["scope_active"] = step >= self.first_step
+        row["branches"] = branches
+        self.calls.append(row)
         return prediction
 
     def report(self):
-        return json.dumps({"schema": "t8.h3.prompt_edit.v1", "text_token_lengths": self.text_lengths,
-                           "first_step": self.first_step, "edit_strength": self.edit_strength,
-                           "actual_predict_calls": self.calls,
-                           "physical_model_forwards": self.physical_model_forwards,
-                           "media_position_policy": "native_independent_text_lengths",
-                           "quality_validated": False})
+        row = {"schema": "t8.h3.prompt_edit.v1", "text_token_lengths": self.text_lengths,
+               "first_step": self.first_step, "edit_strength": self.edit_strength,
+               "actual_predict_calls": self.calls,
+               "physical_model_forwards": self.physical_model_forwards,
+               "media_position_policy": "native_independent_text_lengths",
+               "quality_validated": False}
+        if self.edit_scope is not None:
+            row.update(schema="t8.h3.prompt_edit.v2", edit_strength=None,
+                       scope=self.edit_scope.settings(), observed_streams=self.scope_layout)
+        return json.dumps(row)

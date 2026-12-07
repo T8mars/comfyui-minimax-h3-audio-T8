@@ -94,6 +94,24 @@ def _kwargs(plan: dict) -> dict:
     }
 
 
+def test_native_loop_keeps_version_counters_inside_core_inference_mode(monkeypatch):
+    plan = _relay_plan()
+
+    def assert_safe_lifecycle(_plan):
+        assert not torch.is_inference_mode_enabled()
+        assert not torch.is_grad_enabled()
+        assert torch.ones(1)._version == 0
+        raise ValueError("lifecycle probe before model loading")
+
+    monkeypatch.setattr(effects, "validate_long_video_sampling_plan", assert_safe_lifecycle)
+    with torch.inference_mode():
+        with pytest.raises(ValueError, match="lifecycle probe before model loading"):
+            effects.run_long_video_in_node_loop_effects(
+                object(), object(), object(), object(), **_kwargs(plan)
+            )
+        assert torch.is_inference_mode_enabled()
+
+
 def test_new_node_is_append_only_and_old_node_schema_is_untouched():
     assert LONG_VIDEO_IN_NODE_LOOP_ADVANCED_NODE_CLASSES == [
         MiniMaxH3LongVideoInNodeLoopT8Advanced

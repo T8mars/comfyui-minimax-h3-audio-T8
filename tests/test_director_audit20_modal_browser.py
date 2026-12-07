@@ -29,7 +29,7 @@ def audit_page(tmp_path):
     server = ThreadingHTTPServer(('127.0.0.1', 0), partial(Quiet, directory=str(ROOT/'web/director')))
     Thread(target=server.serve_forever, daemon=True).start()
     media = tmp_path/'two-seconds.mp4'
-    video(media, frames=48, audio=False, width=128, height=72)
+    video(media, frames=48, audio=False, width=896, height=512)
     try:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(headless=True)
@@ -63,6 +63,7 @@ def audit_page(tmp_path):
 @pytest.mark.parametrize(('opener', 'dialog', 'close', 'title'), [
     ('[data-storyboard-open]', '[data-storyboard-dialog]', '[data-storyboard-close]', '导入文本分镜'),
     ('[data-bundle-open]', '[data-bundle-dialog]', '[data-bundle-close]', '工程包 ZIP'),
+    ('[data-prompt-batch-open]', '[data-prompt-batch-dialog]', '[data-prompt-batch-close]', '批改镜头提示词'),
 ])
 def test_menu_modal_name_escape_and_explicit_close_return_visible_focus(audit_page, opener, dialog, close, title):
     page = audit_page
@@ -138,11 +139,12 @@ def open_test_film(page, start=0, count=1):
     page.evaluate("""async({start,count})=>{
         const {createFilmViewer}=await import('./film_ui.mjs');
         const root=document.createElement('section');root.id='audit-film';document.body.append(root);
-        const entries=Array.from({length:count},(_,i)=>({name:'clip '+i,in_frame:start,out_frame:start+12,seconds:.5,media:{fps:24,width:128,height:72},media_url:'/audit-media.mp4'}));
-        const film=createFilmViewer({root,prepare:async()=>({ready:true,duration:.5*count,manifest_url:'/unused',entries}),escape:String,notify:()=>{},locate:()=>{}});
+        const entries=Array.from({length:count},(_,i)=>({shot_id:'audit-shot-'+i,version_id:'audit-version-'+i,media_sha256:'a'.repeat(64),name:'clip '+i,in_frame:start,out_frame:start+12,seconds:.5,media:{fps:24,width:896,height:512},media_url:'/audit-media.mp4'}));
+        const film=createFilmViewer({root,prepare:async()=>({ready:true,sha256:'b'.repeat(64),duration:.5*count,manifest_url:'/unused',entries}),escape:String,notify:()=>{},locate:()=>{}});
         await film.open();
     }""", {'start': start, 'count': count})
     page.wait_for_function("document.querySelector('#audit-film video').readyState>=2")
+    assert page.locator('#audit-film video').evaluate('video=>video.videoWidth*video.videoHeight') >= 400_000
     return page.locator('#audit-film video')
 
 

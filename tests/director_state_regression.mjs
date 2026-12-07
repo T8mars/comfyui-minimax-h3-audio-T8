@@ -514,6 +514,93 @@ test('restored frozen batch only reads state until explicit continue and skips v
     assert.equal(persistent.local.getItem('t8director.batch:project-a'),'batch-owned');
 });
 
+const strictBatch = (rowState='not_submitted', attempt=0) => {
+    const cursor={batch_id:'batch-attempt',project_id:'project-a',index:1,shot_id:'shot-2',
+        request_id:'attempt-'+attempt,attempt};
+    return {id:cursor.batch_id,project_id:cursor.project_id,attempt_protocol:1,next_index:1,
+        next_cursor:cursor,complete:false,items:[
+            {shot_id:'shot-1',state:'success'},
+            {...cursor,state:rowState,prompt_id:null,retry_available:rowState==='cancelled'},
+            {shot_id:'shot-3',state:'not_submitted'},
+        ]};
+};
+
+test('batch continuation rejects reply from a different attempt without binding a take',async()=>{
+    const p=project();p.doc.shots.push({id:'shot-2'},{id:'shot-3'});
+    const h=serviceHarness({local:p,specific:p.id});
+    localStorage.setItem('t8director.batch:project-a','batch-attempt');
+    const batch=strictBatch(), baseFetch=fetch;
+    let sent;
+    globalThis.fetch=(url,opts)=>{
+        const path=new URL(url).pathname;
+        if(path.endsWith('/batches/batch-attempt'))return Promise.resolve(response(batch));
+        if(path.endsWith('/batches/batch-attempt/continue')){
+            sent=JSON.parse(opts.body);
+            return Promise.resolve(response({prompt_id:'wrong',shot_id:'shot-2',recipe:'director',
+                cursor:{...batch.next_cursor,attempt:1,request_id:'attempt-1'}}));
+        }
+        return baseFetch(url,opts);
+    };
+    await h.service.restore();
+    await h.click({service:'resume-batch'});
+    assert.deepEqual(sent.expected_cursor,batch.next_cursor);
+    assert.equal(h.records.length,0);
+    assert.equal(h.intervals.size,0);
+    assert.equal(sessionStorage.getItem('t8director.activeJob:test'),null);
+    assert.ok(h.notices.some(note=>note.includes('提交回执与当前尝试不符')));
+});
+
+test('confirmed retry cannot continue a different cursor after reconnect',async()=>{
+    const p=project();p.doc.shots.push({id:'shot-2'},{id:'shot-3'});
+    const h=serviceHarness({local:p,specific:p.id});
+    localStorage.setItem('t8director.batch:project-a','batch-attempt');
+    const original=strictBatch('cancelled'), baseFetch=fetch;
+    let batch=original, sent;
+    globalThis.confirm=()=>true;
+    globalThis.fetch=(url,opts)=>{
+        const path=new URL(url).pathname;
+        if(path.endsWith('/batches/batch-attempt'))return Promise.resolve(response(batch));
+        if(path.endsWith('/batches/batch-attempt/retry')){
+            sent=JSON.parse(opts.body);
+            batch=strictBatch('not_submitted',2); // A different tab moved the cursor.
+            return Promise.resolve(response({cursor:strictBatch('not_submitted',1).next_cursor,
+                previous_request_ids:['attempt-0']}));
+        }
+        return baseFetch(url,opts);
+    };
+    await h.service.restore();
+    await h.click({service:'retry-batch'});
+    assert.deepEqual(sent.expected_cursor,original.next_cursor);
+    assert.equal(h.requests.filter(r=>r.path.endsWith('/continue')).length,0);
+    assert.ok(h.notices.some(note=>note.includes('确认后的尝试已变化')));
+});
+
+test('running cancel and wrong prompt status are not treated as batch terminal states',async()=>{
+    const h=serviceHarness({local:project(),specific:'project-a'});await h.service.restore();
+    sessionStorage.setItem('t8director.activeJob:test',JSON.stringify({prompt_id:'original',project_id:'project-a',shot_id:'shot-1'}));
+    const originalFetch=fetch;
+    let reply={prompt_id:'original',state:'running'};
+    globalThis.fetch=(url,opts)=>{
+        const path=new URL(url).pathname;
+        if(path.endsWith('/jobs/original'))return Promise.resolve(response(reply));
+        if(path.endsWith('/jobs/original/cancel'))return Promise.resolve(response({interrupted:true}));
+        return originalFetch(url,opts);
+    };
+    await h.service.restore();
+    const observing=h.timers.shift()();await flush();
+    await h.click({service:'cancel-job'});
+    assert.equal(h.intervals.size,1);
+    assert.notEqual(sessionStorage.getItem('t8director.activeJob:test'),null);
+    reply={prompt_id:'another',state:'success',outputs:{}};
+    await [...h.intervals.values()][0]();
+    assert.equal(h.records.length,0);
+    assert.equal(h.intervals.size,1);
+    reply={prompt_id:'original',state:'cancelled'};
+    await [...h.intervals.values()][0]();await observing;
+    assert.equal(h.records.at(-1).state,'cancelled');
+    assert.equal(h.intervals.size,0);
+});
+
 test('unknown batch receipt blocks all resubmission and preserves frozen identity',async()=>{
     const persistent={local:storage(),session:storage()};
     persistent.local.setItem('t8director.batch:project-a','batch-unknown');

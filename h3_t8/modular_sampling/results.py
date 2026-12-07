@@ -19,7 +19,8 @@ import comfy.samplers
 from comfy_extras.nodes_custom_sampler import Guider_Basic, SamplerCustomAdvanced
 
 from .. import fast_h3_v2_advanced as v2
-from ..long_video_dual_identity import stage_model_identity, _original_state, _v2_sampling_identity
+from ..long_video_dual_identity import (stage_model_identity, _original_state, _v2_sampling_identity,
+                                        project_dormant_sampling)
 from ..patch_stack_policy import (UnverifiedModelStack, model_identity_matches,
                                   nonportable_model_identity, _execution_selection, warn_patch_stack)
 from ..progressive_continuation_runtime import _input_identity as _native_input_identity
@@ -143,11 +144,10 @@ def _selected_base_identity(model):
     except UnverifiedModelStack:
         return stage_model_identity(model)
     view = model.clone()
-    view.model = copy(model.model)
-    view.model._modules = dict(model.model._modules)
-    view.model._modules["model_sampling"] = previous
-    view.object_patches_backup = dict(model.object_patches_backup)
-    view.object_patches_backup.pop("model_sampling")
+    try:
+        project_dormant_sampling(model, view, previous)
+    except UnverifiedModelStack as error:
+        return nonportable_model_identity(model, str(error), schema="t8.modular-sampling.unverified-model.v1")
     return stage_model_identity(view)
 
 

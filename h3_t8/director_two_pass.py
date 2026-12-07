@@ -222,5 +222,8 @@ def apply_two_pass_graph(
         "high": {"width": plan["width"], "height": plan["height"],
                  "loras": [row for row in sampling["high_loras"] if row["enabled"]]},
         "upscaler": upscaler_name, "high_output_node": high_sampler,
+        "low_preview": {"denoised": upscaler_inputs["av_latent"],
+                        "audio": [low_condition, 3 if returns_model else 2]
+                        if shot["delivery_audio"] == "original_selected_recording" else None},
         "lora_loaders": lora_loaders,
     }

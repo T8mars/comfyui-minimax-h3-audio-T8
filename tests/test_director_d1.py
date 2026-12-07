@@ -9,6 +9,7 @@ from h3_audio_t8_pkg.director_project import (
     ProjectConflict,
     ProjectStore,
     compile_project,
+    inspect_reconnection,
     new_project,
     validate_project,
 )
@@ -20,11 +21,11 @@ def store(tmp_path):
     return ProjectStore(tmp_path / "user", tmp_path / "input")
 
 
-def asset(store, kind="image", name="same.png", **values):
+def asset(store, kind="image", name="same.png", *, rgb=(20, 100, 60), **values):
     aid = str(uuid.uuid4())
     path = store.input_root / "t8_director" / aid / "source.png"
     path.parent.mkdir(parents=True)
-    Image.new("RGB", (512, 768), (20, 100, 60)).save(path)
+    Image.new("RGB", (512, 768), rgb).save(path)
     result = store.register_asset(path, aid, name)
     return {**result, "kind": kind, **values}
 
@@ -46,6 +47,83 @@ def test_actual_same_name_assets_persist_restart_and_cas(store):
     updated["title"] = "new"
     assert store.save(updated, 1)["revision"] == 2
     assert restarted.asset(a["id"], verify=True)["sha256"] == a["sha256"]
+
+
+def test_portable_binding_compares_actual_file_and_preserves_digest_only_for_exact_bytes(store):
+    first, renamed, foreign = asset(store), asset(store, name="renamed.png"), asset(store, rgb=(90, 20, 10))
+    p = new_project()
+    p["assets"] = [first]
+    shot = p["doc"]["shots"][0]
+    shot.update(mode="first", first=first["id"], tray=[first["id"]], simplePrompt="@image1 enters the room")
+    shot_id = shot["id"]
+
+    def preview(project):
+        report = compile_project(project, store, shot_id=shot_id)
+        assert report["ready"], report["errors"]
+        return report["shots"][0]["reference_submission"]
+
+    source = preview(p)
+    assert source["slots"][0]["source_sha256"] == first["sha256"]
+    assert source["slots"][0]["input_sha256"] != first["sha256"]
+    assert source["prompt"].startswith("<Picture 1>")
+    assert inspect_reconnection(p, first["id"], renamed, store)["relation"] == "exact"
+    other = inspect_reconnection(p, first["id"], foreign, store)
+    assert other["relation"] == "different" and other["matching_name"]
+    with pytest.raises(ValueError, match="本项目"):
+        inspect_reconnection(new_project(), first["id"], renamed, store)
+
+    def remapped(new):
+        changed = deepcopy(p)
+        changed["assets"] = [new]
+        changed["doc"]["shots"][0].update(first=new["id"], tray=[new["id"]])
+        return changed
+
+    assert preview(remapped(renamed))["content_sha256"] == source["content_sha256"]
+    assert preview(remapped(foreign))["content_sha256"] != source["content_sha256"]
+    wrong = remapped({**foreign, "sha256": first["sha256"]})
+    blocked = compile_project(wrong, store, shot_id=shot_id)
+    assert not blocked["ready"]
+    assert blocked["shots"][0]["reference_submission"]["slots"][0]["path"] is None
+    assert blocked["shots"][0]["reference_submission"]["content_sha256"] is None
+    with pytest.raises(ValueError, match="内容不一致"):
+        store.save(wrong, 0)
+    legacy = remapped({k: v for k, v in first.items() if k not in ("sha256", "size")})
+    assert preview(legacy)["content_sha256"] == source["content_sha256"]
+    assert inspect_reconnection(legacy, first["id"], renamed, store)["relation"] == "legacy_unverified"
+
+
+def test_per_shot_submitted_order_keeps_reference_voice_role_and_range(store):
+    import wave
+
+    a = asset(store, name="A.png")
+    b = asset(store, name="B.png", rgb=(110, 0, 70))
+    voice_id = str(uuid.uuid4())
+    audio_path = store.input_root / "t8_director" / voice_id / "source.wav"
+    audio_path.parent.mkdir(parents=True)
+    with wave.open(str(audio_path), "wb") as wav:
+        wav.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+        wav.writeframes(b"\x01\x02" * 48000)
+    voice = store.register_asset(audio_path, voice_id, "voice.wav")
+    p = new_project()
+    p["assets"] = [a, b, voice]
+    s = p["doc"]["shots"][0]
+    s.update(mode="refs", tray=[a["id"], b["id"], voice_id], sound="voice",
+             audio=voice_id, start=.25, end=1.75, refs=[b["id"], a["id"]],
+             simplePrompt="@image1 and @image2 alternate. Voice: @audio1.")
+    p["aliasMaps"] = {s["id"]: {"@image1": a["id"], "@image2": b["id"], "@audio1": voice_id}}
+    report = compile_project(p, store, shot_id=s["id"])
+    assert report["ready"], report["errors"]
+    actual = report["shots"][0]["reference_submission"]
+    assert actual["prompt"] == "<Picture 2> and <Picture 1> alternate. Voice: <Audio 1>."
+    assert [(item["native"], item["role"], item["input_sha256"]) for item in actual["slots"]] == [
+        ("<Picture 1>", "ref_image", b["sha256"]), ("<Picture 2>", "ref_image", a["sha256"]),
+        ("<Audio 1>", "ref_audio", voice["sha256"]),
+    ]
+    assert actual["audio_selection"] == {"asset_id": voice_id, "start": .25, "end": 1.75}
+    assert report["shots"][0]["delivery_audio"] == "generated"
+    s["start"] = .5
+    other = compile_project(p, store, shot_id=s["id"])["shots"][0]["reference_submission"]
+    assert other["content_sha256"] != actual["content_sha256"]
 
 
 def test_hyperflow_global_and_local_sampling_survive_save_reload_and_project_json(store):

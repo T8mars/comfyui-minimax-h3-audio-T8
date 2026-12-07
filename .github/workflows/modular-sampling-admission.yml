@@ -1,32 +1,21 @@
 name: Modular sampling admission
-
 on: [push, pull_request, workflow_dispatch]
-
 permissions:
   contents: read
-
 jobs:
   source-gate:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - name: Use the reviewed AST fingerprint interpreter
         uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - name: Verify the bounded reviewed INT8 delta and unknown-call rejection
-        run: python3 tests/test_h09_sampling_admission_ci.py
-      - name: Verify the reviewed H21 source delta and reject changed or future calls
-        run: python3 tests/test_h21_sampling_admission_ci.py
-      - name: Verify the explicit H24 successor and retain negative source checks
-        run: python3 tests/test_h24_sampling_admission_ci.py
-      - name: Verify reviewed Director and complete 2K successor without relabeling history
-        run: python3 tests/test_h27_sampling_admission_ci.py
-      - name: Reject unreviewed sampling or Director graph-builder changes
+      - name: Re-run unchanged tests from the exact v1.108.0 source
+        run: python3 tools/verify_sampling_history.py --suite modular
+      - name: Reject unreviewed current-tree source or sampling changes
         run: python3 tools/audit_modular_new_sampling.py guard
-      - name: Verify bounded Core compatibility without recapturing prior ledgers
-        run: python3 tests/test_core_compat_admission_ci.py
-      - name: Verify reviewed November scope and reject altered calls or borrowed media
-        run: python3 tests/test_nov05_sampling_admission_ci.py
-      - name: Verify optional Sulphur corrector source and preserved historical bindings
-        run: python3 tests/test_sulphur_sampling_admission_ci.py
+      - name: Verify the bounded successor and reject actual mutated calls and history
+        run: python3 tests/test_community_sampling_admission_ci.py

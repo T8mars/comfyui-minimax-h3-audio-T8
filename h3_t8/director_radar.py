@@ -974,6 +974,20 @@ def apply_operation(project, shot_id, operation, value):
     shot = next((row for row in result["doc"]["shots"] if row["id"] == shot_id), None)
     if shot is None:
         raise ValueError("请选择项目内有效镜头")
+    if operation in ('continuity_update','continuity_review'):
+        from .director_scene_continuity import FIELD, confirm, empty, validate_ledger
+
+        if operation=='continuity_update':
+            ledger = deepcopy(validate_ledger(value))
+            previous = result['doc'].get(FIELD,empty())
+            for key,row in ledger['shots'].items():
+                row['reviewed'] = {prop:digest for prop,digest in previous['shots'].get(key,{}).get('reviewed',{}).items()
+                                   if prop in ledger['props']}
+        else:
+            _object(value,{'review_shot_id','prop','input_sha256'},{'review_shot_id','prop','input_sha256'})
+            ledger = confirm(result,identity(value['review_shot_id']),value['prop'],value['input_sha256'])
+        result['doc'][FIELD]=ledger
+        return validate_project(result)  # Advisory ledger: no author text/shot revision change.
     if operation == "evidence_import":
         packet = seal_packet(value)
         assets = {row["id"]: row for row in result["assets"]}

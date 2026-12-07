@@ -7,17 +7,25 @@ export function comparisonWindow(entries) {
     return {times,duration:Math.min(...times.map(time=>time.duration))};
 }
 
+export function comparisonTransport(entries, offsetFrames=0) {
+    const {times}=comparisonWindow(entries);
+    if(!Number.isSafeInteger(offsetFrames))throw Error('偏移需要整数 A 帧');
+    const offset=offsetFrames/entries[0].media.fps;
+    return {times,duration:times[0].duration,overlapStart:Math.max(0,-offset),
+        overlapEnd:Math.min(times[0].duration,times[1].duration-offset), offset};
+}
+
 // A is the transport master. B follows time, never playback rate or audio mix.
 export function createVersionComparison({root,versions,resultKey,videos,prepare,escape:esc}) {
     const dialog=document.createElement('dialog');dialog.className='w-compare-dialog';dialog.dataset.compareDialog='';
-    dialog.innerHTML='<div class="o-row o-between"><h3>本镜 A/B 对比</h3><button type="button" data-compare-close>关闭</button></div><p>使用固定媒体副本，不修改采用版本。按相同播放时间比较共同长度，不保证动作逐帧对应；声音只听一路。</p><div class="w-compare-selectors"><label>A 版本<select data-compare-a></select></label><label>B 版本<select data-compare-b></select></label><button type="button" data-compare-prepare>准备对比</button><label>监听声音<select data-compare-audio><option value="a">仅 A</option><option value="b">仅 B</option></select></label></div><p data-compare-status role="status"></p><div class="w-compare-videos"><figure><figcaption>A · 主控播放</figcaption><video data-compare-video-a controls playsinline preload="metadata"></video></figure><figure><figcaption>B · 同步跟随</figcaption><video data-compare-video-b playsinline preload="metadata"></video></figure></div>';
+    dialog.innerHTML='<div class="o-row o-between"><h3>本镜 A/B 对比</h3><button type="button" data-compare-close>关闭</button></div><p>固定成片原件的副本，不是低清代理。A 播完整范围，B 只跟随有对应帧的区间；声音只听一路。</p><div class="w-compare-selectors"><label>A 版本<select data-compare-a></select></label><label>B 版本<select data-compare-b></select></label><button type="button" data-compare-prepare>准备对比</button><label>监听声音<select data-compare-audio><option value="a">仅 A</option><option value="b">仅 B</option></select></label></div><div class="o-row"><button type="button" data-compare-step="-1">上一帧</button><button type="button" data-compare-step="1">下一帧</button><label>B 偏移（A 帧；正数让 B 提前） <input type="number" step="1" value="0" data-compare-offset></label><label>查看局部 <select data-compare-zoom><option value="1">适配</option><option value="1.5">中央 150%</option><option value="2">中央 200%</option></select></label></div><p data-compare-status role="status"></p><p data-compare-frames></p><div class="w-compare-videos"><figure><figcaption>A · 主控播放</figcaption><div style="overflow:hidden"><video data-compare-video-a controls playsinline preload="metadata"></video></div></figure><figure><figcaption>B · 同步跟随</figcaption><div style="overflow:hidden"><video data-compare-video-b playsinline preload="metadata"></video></div></figure></div>';
     root.append(dialog);
     const modal=createModalAccess(dialog,{root});
     const $=selector=>dialog.querySelector(selector),a=$('[data-compare-video-a]'),b=$('[data-compare-video-b]'),status=$('[data-compare-status]');
-    let sequence=0,window=null,timer=null,ready=false;
+    let sequence=0,window=null,timer=null,ready=false,entries=null,bOutOfRange=false,bPlayPending=false,bPlayBlocked=false;
     const pause=()=>{a.pause();b.pause();};
     function audio(){const listen=$('[data-compare-audio]').value;a.muted=listen!=='a';b.muted=listen!=='b';}
-    function clear(){sequence++;ready=false;window=null;pause();if(timer)clearInterval(timer);timer=null;}
+    function clear(){sequence++;ready=false;window=null;entries=null;bOutOfRange=false;bPlayPending=false;bPlayBlocked=false;pause();if(timer)clearInterval(timer);timer=null;}
     function close(){clear();dialog.close();}
     $('[data-compare-close]').addEventListener('click',close);
     dialog.addEventListener('cancel',clear);
@@ -30,21 +38,58 @@ export function createVersionComparison({root,versions,resultKey,videos,prepare,
     function sync(force=false){
         if(!ready||!window)return;
         const elapsed=Math.max(0,Math.min(window.duration,a.currentTime-window.times[0].start));
-        const target=window.times[1].start+elapsed;
-        if(force||Math.abs(b.currentTime-target)>0.08)b.currentTime=target;
+        const fps=entries[0].media.fps, fpsB=entries[1].media.fps;
+        // Chromium represents media time at microsecond precision; avoid
+        // reporting the previous frame for an exact 24 fps seek such as 7/24.
+        const frameA=Math.min(entries[0].out_frame-1,entries[0].in_frame+Math.floor((elapsed+1e-6)*fps));
+        const bTime=elapsed+window.offset;
+        const frameB=Math.min(entries[1].out_frame-1,entries[1].in_frame+Math.floor((bTime+1e-6)*fpsB));
+        bOutOfRange=bTime<0||bTime>=window.times[1].duration;
+        b.style.visibility=bOutOfRange?'hidden':'visible';
+        if(bOutOfRange)b.pause();
+        else{
+            const target=window.times[1].start+(a.paused?(frameB-entries[1].in_frame)/fpsB:bTime);
+            if((force||Math.abs(b.currentTime-target)>Math.max(1/fpsB,0.04))&&Math.abs(b.currentTime-target)>1e-6)b.currentTime=target;
+            if(!a.paused&&b.paused&&!bPlayPending&&!bPlayBlocked){
+                const ticket=sequence;bPlayPending=true;
+                b.play().catch(error=>{
+                    if(ticket===sequence&&ready&&!bOutOfRange&&!a.paused&&error.name!=='AbortError'){
+                        bPlayBlocked=true;status.textContent='B 播放被浏览器阻止；仍可逐帧比较，或暂停后再播放。';
+                    }
+                }).finally(()=>{if(ticket===sequence)bPlayPending=false;});
+            }
+        }
+        $('[data-compare-frames]').textContent=`定位的源帧：A #${frameA} · B ${bOutOfRange?'无对应帧':'#'+frameB}`;
         if(a.currentTime<window.times[0].start)a.currentTime=window.times[0].start;
-        if(elapsed>=window.duration-0.005){pause();status.textContent='共同区间播放结束；可拖动 A 进度条重新查看。';}
+        if(elapsed>=window.duration-0.005){pause();status.textContent='A 播放范围结束；不会按 B 的较短长度截断。';}
     }
     a.addEventListener('play',()=>{
         if(!ready){pause();return;}
         if(a.currentTime-window.times[0].start>=window.duration-0.01)a.currentTime=window.times[0].start;
-        sync(true);audio();const ticket=sequence;
-        b.play().catch(()=>{if(ticket===sequence){pause();status.textContent='B 播放被阻止，请重新点击 A 播放。';}});
+        bPlayBlocked=false;
+        audio();sync(true);
     });
     a.addEventListener('pause',()=>b.pause());
     a.addEventListener('seeking',()=>sync(true));
     a.addEventListener('ratechange',()=>{a.playbackRate=1;b.playbackRate=1;});
-    a.addEventListener('ended',pause);b.addEventListener('ended',pause);
+    a.addEventListener('ended',pause);
+    b.addEventListener('ended',()=>{if(ready)sync();});
+    $('[data-compare-offset]').addEventListener('change',()=>{
+        if(!ready)return;
+        try{window=comparisonTransport(entries,$('[data-compare-offset]').valueAsNumber);sync(true);}
+        catch(error){status.textContent=error.message;}
+    });
+    for(const button of dialog.querySelectorAll('[data-compare-step]'))button.addEventListener('click',()=>{
+        if(!ready)return;
+        pause();
+        const fps=entries[0].media.fps;
+        const frame=Math.floor((a.currentTime-window.times[0].start+1e-6)*fps)+Number(button.dataset.compareStep);
+        a.currentTime=window.times[0].start+Math.max(0,Math.min(entries[0].out_frame-entries[0].in_frame-1,frame))/fps;
+        sync(true);
+    });
+    $('[data-compare-zoom]').addEventListener('change',event=>{
+        for(const video of [a,b])video.style.transform=`scale(${event.target.value})`;
+    });
     for(const video of [a,b])video.addEventListener('error',()=>{if(dialog.open&&window){ready=false;pause();status.textContent='固定媒体无法播放；不会自动替换版本，请重新准备或检查原片。';}});
     for(const selector of ['[data-compare-a]','[data-compare-b]'])$(selector).addEventListener('change',()=>{clear();status.textContent='选择已更改，请点击“准备对比”。';});
     async function preparePair(){
@@ -52,15 +97,15 @@ export function createVersionComparison({root,versions,resultKey,videos,prepare,
         const keys=[$('[data-compare-a]').value,$('[data-compare-b]').value];
         try{
             if(keys[0]===keys[1])throw Error('请选择两个不同的版本');
-            const entries=await prepare(keys);
+            const result=await prepare(keys);
             if(ticket!==sequence||!dialog.open)return;
-            if(!entries){status.textContent='工程或镜头已变化，请关闭后重新对比。';return;}
-            window=comparisonWindow(entries);audio();let loaded=0;
+            if(!result){status.textContent='工程或镜头已变化，请关闭后重新对比。';return;}
+            entries=result;window=comparisonTransport(entries,Number($('[data-compare-offset]').value));audio();let loaded=0;
             [a,b].forEach((video,index)=>{
                 video.onloadedmetadata=()=>{
                     if(ticket!==sequence||!dialog.open)return;
                     video.currentTime=window.times[index].start;
-                    if(++loaded===2){ready=true;status.textContent=`已固定两版 · 共同区间 ${window.duration.toFixed(2)} 秒 · 点击 A 播放`;timer=setInterval(()=>sync(),50);}
+                    if(++loaded===2){ready=true;status.textContent=`已固定两版 · A ${window.duration.toFixed(2)} 秒 · B ${window.times[1].duration.toFixed(2)} 秒 · 点击 A 播放`;sync(true);timer=setInterval(()=>sync(),50);}
                 };
                 video.src=entries[index].media_url;
             });

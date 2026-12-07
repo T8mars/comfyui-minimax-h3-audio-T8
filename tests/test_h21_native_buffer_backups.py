@@ -45,11 +45,25 @@ def dynamic(encoder):
     return patcher
 
 
+def saved_buffer(patcher, key):
+    value = patcher.backup_buffers[key]
+    if type(value) is tuple:
+        owner, value = value
+        assert owner is patcher.model  # The fixtures below deliberately use a root buffer.
+    return value
+
+
 @contextmanager
 def loaded(patcher):
     try:
         patcher.load(torch.device("cpu"))
-        yield patcher
+        actual = dict(patcher.backup_buffers)
+        try:
+            yield patcher
+        finally:
+            # Corruption fixtures probe the reader, not Core's unloader.
+            patcher.backup_buffers.clear()
+            patcher.backup_buffers.update(actual)
     finally:
         patcher.restore_loaded_backups()
         patcher.model.dynamic_patchers.discard(id(patcher))
@@ -61,7 +75,7 @@ def test_real_dynamic_load_nonpersistent_backups_are_not_a_malformed_state():
     before = identity.content_identity(patcher.model_state_dict())
     source = encoder.first_stage_model.pixel_mean
     with loaded(patcher):
-        assert patcher.backup_buffers["pixel_mean"] is source
+        assert saved_buffer(patcher, "pixel_mean") is source
         assert "pixel_mean" in patcher.model._non_persistent_buffers_set
         assert "pixel_mean" not in patcher.model_state_dict()
         live = patcher.model.pixel_mean
@@ -70,7 +84,7 @@ def test_real_dynamic_load_nonpersistent_backups_are_not_a_malformed_state():
         assert identity.content_identity(actual) == before
         assert "pixel_mean" not in actual  # Do not forge a persistent key.
         assert patcher.model.pixel_mean is live
-        assert patcher.backup_buffers["pixel_mean"] is source
+        assert saved_buffer(patcher, "pixel_mean") is source
 
 
 @pytest.mark.parametrize('corrupt_export', [False, True])
@@ -93,7 +107,7 @@ def test_registered_nonpersistent_buffer_exported_by_native_state_hook(corrupt_e
             else:
                 restored = identity._original_state(patcher, state)
                 assert identity.content_identity(restored) == before
-                assert restored['pixel_mean'] is patcher.backup_buffers['pixel_mean']
+                assert restored['pixel_mean'] is saved_buffer(patcher, 'pixel_mean')
                 assert patcher.model.pixel_mean is live
     finally:
         hook.remove()
@@ -114,7 +128,7 @@ def test_real_native_producer_binds_original_buffers_across_dynamic_cast_and_sou
     with loaded(patcher):
         assert native_producer_identity(encoder, "video_vae") == before
         live = patcher.model.pixel_mean
-        original = patcher.backup_buffers["pixel_mean"]
+        original = saved_buffer(patcher, "pixel_mean")
         original.add_(0.125)
         assert patcher.model.pixel_mean is live
         assert native_producer_identity(encoder, "video_vae") != before
@@ -130,7 +144,7 @@ def test_actual_official_control_lazy_encoder_snapshot_uses_original_buffer_cont
     before = integrity_snapshot(owner)
     with loaded(patcher):
         assert integrity_snapshot(owner) == before
-        original = patcher.backup_buffers["pixel_mean"]
+        original = saved_buffer(patcher, "pixel_mean")
         saved = original.clone()
         try:
             original.add_(0.125)
@@ -146,7 +160,7 @@ def test_true_corrupt_backup_is_not_hidden_as_a_native_nonpersistent_buffer(dama
     with loaded(patcher):
         if damage == "nan":
             patcher.backup_buffers["pixel_mean"] = torch.full_like(
-                patcher.backup_buffers["pixel_mean"], float("nan")
+                saved_buffer(patcher, "pixel_mean"), float("nan")
             )
         elif damage == "unregistered":
             patcher.backup_buffers["not_a_registered_buffer"] = torch.ones(1)
@@ -227,3 +241,10 @@ def test_unknown_backup_record_does_not_hide_known_nonfinite_neighbor(target):
     with pytest.raises(ValueError) as error:
         native_producer_identity(encoder, "video_vae")
     assert not isinstance(error.value, UnverifiedModelStack)
+
+def test_tuple_from_wrong_owner_cannot_be_certified():
+    encoder = real_native_encoder()
+    patcher = encoder.patcher
+    patcher.backup_buffers["pixel_mean"] = (torch.nn.Module(), patcher.model.pixel_mean)
+    with pytest.raises(UnverifiedModelStack, match="unknown original-storage schema"):
+        identity._original_state(patcher, patcher.model_state_dict())

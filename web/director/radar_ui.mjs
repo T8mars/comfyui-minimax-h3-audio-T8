@@ -3,6 +3,7 @@ import { directorUUID } from './session.mjs';
 import { sha256UTF8 } from './content_hash.mjs';
 import { fillContinuityRecipeForm } from './continuity_recipes.mjs';
 import { candidateDiagnosticText } from './candidate_diagnostics.mjs';
+import { createSceneContinuityPanel } from './scene_continuity_ui.mjs';
 
 // Draft-only requests. No provider, uploads, queue, generation or automatic Save.
 export function createRadarDialog(root, ctx) {
@@ -29,6 +30,7 @@ export function createRadarDialog(root, ctx) {
         <label>依赖 JSON<textarea data-radar-dependencies rows="2" placeholder='[{"shot_id":"…","evidence_sha256":"…"}]'></textarea></label>
         <button type="button" data-radar-intent-save>记录创作修订</button>
       </details>
+      <details class="w-scene-continuity" data-radar-scene-continuity></details>
       <details open><summary>3 · 声明式 Prompt 规则（全片 → 本镜顺序）</summary>
         <label><input type="checkbox" data-radar-inherit checked>继承全片规则（可逐条在本镜禁用）</label><div data-radar-bindings></div>
         <div class="o-row"><button type="button" data-radar-recipe="continuity">填写角色道具连续账本</button><button type="button" data-radar-recipe="offscreen">填写画内/画外对话</button><button type="button" data-radar-recipe="ending_beats">填写明确结局与局部节拍</button></div>
@@ -54,6 +56,7 @@ export function createRadarDialog(root, ctx) {
     const modal = createModalAccess(dialog, {root});
     const $ = selector => dialog.querySelector(selector);
     let origin = null, sequence = 0, busy = false, timeMap = null;
+    const scenePanel=createSceneContinuityPanel($('[data-radar-scene-continuity]'),{snapshot:ctx.snapshot,submit:operate,inspect:inspectDraft});
     const current = () => ctx.snapshot().doc.shots.find(row => row.id === ctx.snapshot().current);
     const parse = selector => JSON.parse($(selector).value || '{}');
     function render() {
@@ -98,6 +101,7 @@ export function createRadarDialog(root, ctx) {
                 $('[data-radar-diagnostics-raw]').textContent = JSON.stringify(result.candidate_diagnostics, null, 2);
             }
             $('[data-radar-status]').textContent = `草稿已更新，可撤销；证据 ${result.evidence_status}，候选 ${result.candidate_status}。请保存项目，没有排队。`;
+            return result;
         } catch (error) {
             if (ticket === sequence && dialog.open) $('[data-radar-status]').textContent = '未应用：' + error.message;
         } finally {
@@ -105,8 +109,9 @@ export function createRadarDialog(root, ctx) {
         }
     }
     function close() { sequence++; busy = false; dialog.close(); }
-    $('[data-radar-close]').addEventListener('click', close);
-    $('[data-radar-inspect]').addEventListener('click', async () => {
+    function mayClose(){return !scenePanel.isDirty()||confirm('连续性面板有未应用的编辑。要放弃这些编辑并关闭吗？');}
+    $('[data-radar-close]').addEventListener('click', () => {if(mayClose())close();});
+    async function inspectDraft() {
         if (busy || !dialog.open) return;
         if (origin !== ctx.context()) { close(); ctx.notify('工程已切换，未检查新工程。'); return; }
         const project = ctx.snapshot(), baseJson = JSON.stringify(project), ticket = ++sequence;
@@ -124,13 +129,15 @@ export function createRadarDialog(root, ctx) {
             if (origin !== ctx.context() || baseJson !== JSON.stringify(ctx.snapshot())) throw Error('草稿已变化，旧报告未显示；请重新检查');
             $('[data-radar-diagnostics]').textContent = candidateDiagnosticText(result);
             $('[data-radar-diagnostics-raw]').textContent = JSON.stringify(result, null, 2);
+            return result;
         } catch (error) {
             if (ticket === sequence && dialog.open) $('[data-radar-diagnostics]').textContent = '未检查：' + error.message;
         } finally {
             if (ticket === sequence) { busy = false; dialog.querySelectorAll('button').forEach(button => button.disabled = false); }
         }
-    });
-    dialog.addEventListener('cancel', () => { sequence++; busy = false; });
+    }
+    $('[data-radar-inspect]').addEventListener('click', inspectDraft);
+    dialog.addEventListener('cancel', event => {if(!mayClose()){event.preventDefault();return;}sequence++;busy=false;});
     $('[data-radar-example]').addEventListener('click', async () => {
         const asset = ctx.snapshot().assets.find(row => row.id === $('[data-radar-source]').value);
         if (!asset) { $('[data-radar-status]').textContent = '请先添加一个真实视频素材，再填写其实际PTS/timebase。'; return; }
@@ -201,5 +208,5 @@ export function createRadarDialog(root, ctx) {
             safely('skills_update', () => ({[key]: [...(key === 'shared' ? project.doc.sharedSkills || [] : shot.skillBindings || []), {id: directorUUID(), snapshot, enabled: true, parameters: parse('[data-radar-parameters]')}]}));
         }
     });
-    return {open() { origin = ctx.context(); sequence++; busy = false; timeMap = null; render(); $('[data-radar-status]').textContent = '当前镜头；事实/规则不会自动覆盖原文。'; dialog.querySelectorAll('button').forEach(button => button.disabled = false); modal.show(); }};
+    return {open() { origin = ctx.context(); sequence++; busy = false; timeMap = null; render(); $('[data-radar-scene-continuity]').open=false;scenePanel.reset();$('[data-radar-status]').textContent = '当前镜头；事实/规则不会自动覆盖原文。'; dialog.querySelectorAll('button').forEach(button => button.disabled = false); modal.show(); }};
 }

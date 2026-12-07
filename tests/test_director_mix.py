@@ -1,0 +1,200 @@
+"""Pure PCM and native 896×512 frozen-film mixing, receipts, and both exports."""
+import asyncio
+from copy import deepcopy
+from fractions import Fraction
+import hashlib
+import io
+from uuid import uuid4
+import wave
+from zipfile import ZipFile
+
+from aiohttp.test_utils import TestClient, TestServer
+import av
+import numpy as np
+import pytest
+
+from h3_audio_t8_pkg import director_routes
+from h3_audio_t8_pkg import director_mix_film as mix_film
+from h3_audio_t8_pkg.director_editorial import POLICY as EDL
+from h3_audio_t8_pkg.director_film import prepare_film
+from h3_audio_t8_pkg.director_film_export import POLICY as MP4, _read_status, export_file, reserve_export, run_export
+from h3_audio_t8_pkg.director_media import run_media
+from h3_audio_t8_pkg.director_mix_pcm import defaults, render_wav
+from h3_audio_t8_pkg.director_project import file_sha
+from test_director_caption_routes import routes_for
+from test_director_editorial import fixture as edit_fixture
+
+
+def register_wav(store,pcm,name,rate=48000):
+    uid = str(uuid4())
+    path = store.input_root/'t8_director'/uid/'source.wav'
+    path.parent.mkdir(parents=True)
+    with wave.open(str(path),'wb') as wav:
+        wav.setparams((2,2,rate,0,'NONE','not compressed'))
+        wav.writeframes(pcm.astype('<i2').tobytes())
+    return store.register_asset(path,uid,name)
+
+
+def read_pcm(audio):
+    with wave.open(io.BytesIO(audio),'rb') as wav:
+        assert (wav.getframerate(),wav.getsampwidth(),wav.getnchannels())==(48000,2,2)
+        return np.frombuffer(wav.readframes(wav.getnframes()),dtype='<i2').reshape(-1,2)
+
+
+def test_gain_curve_trim_fades_silence_and_clipping_no_automatic_normalization(tmp_path):
+    tone = np.repeat(np.full((8000,1),10000,np.int16),2,axis=1)
+    setup = defaults({'music':8000},6)
+    track = setup['tracks']['music']
+    track.update(in_frame=1,out_frame=4,place_frame=2,fade_in=1,fade_out=1,
+                 points=[{'frame':3,'gain_db10':0},{'frame':4,'gain_db10':-60}])
+    file = tmp_path/'fade.wav'
+    render_wav({'music':tone},setup,6,file,block=1231)
+    audio = read_pcm(file.read_bytes())
+    assert len(audio)==12000 and np.all(audio[:4000]==0) and np.all(audio[10000:]==0)
+    assert list(audio[[4000,5000,6000,7000,8000,9999],0])==[0,5000,10000,7079,5009,0]
+    track.update(fade_in=0,fade_out=0,points=[{'frame':2,'gain_db10':120}])
+    with pytest.raises(ValueError,match='没有自动压缩'):
+        render_wav({'music':tone},setup,6,tmp_path/'clip.wav')
+    with pytest.raises(ValueError,match='独奏音轨不存在'):
+        render_wav({'music':tone},setup,6,tmp_path/'missing.wav',solo='dialogue')
+
+
+def test_duck_window_across_block_and_cut_no_voice_keeps_music_identical(tmp_path):
+    music = np.full((60000,2),4000,dtype='<i2')
+    speech = np.zeros_like(music)
+    speech[26000:36000]=6000
+    config = defaults({'dialogue':len(speech),'music':len(music)},30)
+    config['tracks']['music']['points'][0]['gain_db10']=0
+    config['duck'].update(enabled=True,amount=50)
+    a,b,c = (tmp_path/f'{k}.wav' for k in ('a','b','c'))
+    inputs = {'dialogue':speech,'music':music}
+    render_wav(inputs,config,30,a,block=30000)
+    render_wav(inputs,config,30,b,block=8192)
+    assert a.read_bytes()==b.read_bytes()
+    mix = read_pcm(a.read_bytes())
+    assert list(mix[[0,20000,30000,50000],0])==[4000,4000,8000,4000]
+    config['duck']['enabled']=False
+    render_wav(inputs,config,30,c)
+    clean = read_pcm(c.read_bytes())
+    assert np.array_equal(clean.astype(np.int32)-speech,music)
+    config['duck']['enabled']=True
+    render_wav({'dialogue':np.zeros_like(speech),'music':music},config,30,tmp_path/'silent.wav')
+    assert np.array_equal(read_pcm((tmp_path/'silent.wav').read_bytes()),music)
+
+
+def fixture(tmp_path, *, browser=False):
+    store, output, project, records, native = edit_fixture(tmp_path,browser=browser)
+    dialogue=np.zeros((92000,2),dtype='<i2')
+    x=np.arange(22000)
+    dialogue[28000:50000] = (6400*np.sin(2*np.pi*x*232/48000)).astype('<i2')[:,None]
+    music=np.full_like(dialogue,3000)
+    project['assets']=[register_wav(store,dialogue,'对白.wav'),register_wav(store,music,'音乐.wav')]
+    return store,output,store.save(project,project['revision']),records,native,dialogue,music
+
+
+def test_native_audio_gap_is_not_flattened_onto_the_mix_timeline(tmp_path):
+    # MOV's PCM muxer coalesces packets and drops arbitrary per-packet gaps.
+    # Matroska preserves two 20ms packets with a 40ms hole between them.
+    source=tmp_path/'gap.mka'
+    with av.open(str(source),'w') as mov:
+        track=mov.add_stream('pcm_s16le',rate=48000)
+        track.layout='stereo'
+        for pts in (0,2880):
+            frame=av.AudioFrame.from_ndarray(np.zeros((1,1920),dtype='<i2'),format='s16',layout='stereo')
+            frame.sample_rate,frame.pts,frame.time_base=48000,pts,Fraction(1,48000)
+            for packet in track.encode(frame):mov.mux(packet)
+        for packet in track.encode():mov.mux(packet)
+    with pytest.raises(ValueError,match='PTS 间隙或重叠'):
+        run_media('mix_pcm_clock',source)
+
+
+def test_export_status_retries_windows_sharing_without_inventing_progress():
+    class Receipt:
+        reads=0
+        def read_text(self, **_):
+            self.reads+=1
+            if self.reads<3:
+                error=PermissionError(13,'receipt busy')
+                error.winerror=32
+                raise error
+            return '{"state":"running","done":1}'
+    source=Receipt()
+    assert _read_status(source)=={'state':'running','done':1} and source.reads==3
+
+
+def test_native_cut_pcm_http_preview_exact_edl_and_aac_uses_same_wave(tmp_path,monkeypatch):
+    store,output,project,records,native,dialogue,music=fixture(tmp_path)
+    film=prepare_film(store,project,records,output)
+    assert film['ready'] and all(x['media']['width']*x['media']['height']>=400000 for x in film['entries'])
+    source_hashes = {path:file_sha(path) for path in output.iterdir()}
+    aid,rid,solo_id=(str(uuid4()) for _ in range(3))
+    app=routes_for(monkeypatch,store)
+    route = director_routes.PREFIX+f"/films/{project['id']}/{film['id']}/mix/{aid}"
+    body = {'project':project,'film_sha256':film['sha256'],'dialogue_asset':project['assets'][0]['id'],
+            'music_asset':project['assets'][1]['id']}
+    async def scenario():
+        async with TestClient(TestServer(app)) as client:
+            response = await client.post(route,json=body)
+            assert response.ok,await response.text()
+            analysis = await response.json()
+            assert analysis['cuts']==[0,20,46]
+            assert analysis['tracks']['dialogue']['rate']==48000 and analysis['tracks']['music']['clock']['sample_rate']==48000
+            assert analysis['tracks']['music']['pcm_sha256']==hashlib.sha256(music.tobytes()).hexdigest()
+            assert analysis['tracks']['dialogue']['pcm_sha256']==hashlib.sha256(dialogue.tobytes()).hexdigest()
+            assert np.array_equal(np.fromfile(mix_film._verified_pcm(store,analysis['tracks']['original']),dtype='<i2').reshape(-1,2)[:40000],
+                                  native[0][10000:50000])
+            assert (await client.post(route,json=body)).ok
+            assert (await client.post(route,json={**body,'music_asset':None})).status==400
+
+            # No decoder is usable during gain/solo/mute edits. The captured
+            # PCM bytes, not even a second decode, must feed both auditions.
+            with monkeypatch.context() as no_decode:
+                no_decode.setattr(mix_film,'resolve_ffmpeg',lambda:pytest.fail('audition tried to initialize FFmpeg'))
+                config=deepcopy(analysis['defaults'])
+                config['tracks']['music']['points'][0]['gain_db10']=0
+                options={'analysis_sha256':analysis['sha256'],'recipe':config,'solo':None}
+                response = await client.post(route+'/renders/'+rid,json=options)
+                assert response.ok,await response.text()
+                base = await response.json()
+                config['duck'].update(enabled=True,amount=65)
+                duck_id = str(uuid4())
+                current = await (await client.post(route+'/renders/'+duck_id,json=options)).json()
+                assert current['samples']==92000,current
+                solo = await (await client.post(route+'/renders/'+solo_id,json={**options,'solo':'music'})).json()
+                files=[]
+                for render in (base, current, solo):
+                    response = await client.get(route+'/renders/'+render['id']+'/wav')
+                    assert response.ok and response.headers['X-T8-PCM-SHA256']==render['pcm_sha256']
+                    files.append(await response.read())
+                return current,solo,files
+
+    current,solo,files=asyncio.run(asyncio.wait_for(scenario(),timeout=60))
+    base,ducked,independent=map(read_pcm,files)
+    assert np.array_equal(independent,music) and np.array_equal(base.astype(np.int32)-dialogue,music)
+    assert np.mean((ducked-dialogue)[38000:43000]) < 0.7*3000
+    assert np.array_equal((ducked-dialogue)[:20000],music[:20000])
+    bind={'analysis_id':aid,'render_id':current['id'],'render_sha256':current['sha256']}
+    options={'policy':MP4,'confirm_encoding':True,'width':896,'height':512,'mix':bind}
+    args=(store,project['id'],film['id'])
+    with pytest.raises(ValueError,match='独奏不会写入'):
+        reserve_export(*args,str(uuid4()),{**options,'mix':{'analysis_id':aid,'render_id':solo['id'],'render_sha256':solo['sha256']}})
+    with pytest.raises(ValueError,match='独奏不会写入'):
+        reserve_export(*args,str(uuid4()),{**options,'mix':{**bind,'render_sha256':'0'*64}})
+    for label,opt in [('movie',options),('editorial',{'policy':EDL,'confirm_encoding':True,'mix':bind})]:
+        task=str(uuid4())
+        reserve_export(*args,task,opt)
+        job=run_export(*args,task)
+        assert job['state']=='success',job
+        assert job['media']['mix_input']['pcm_sha256']==current['pcm_sha256']
+        path=export_file(*args,task)
+        if label=='editorial':
+            with ZipFile(path) as zip:
+                assert zip.read('timeline.wav')==files[1]
+        else:
+            with av.open(str(path)) as container:
+                assert all(f.width*f.height>=400000 for f in container.decode(video=0))
+            with av.open(str(path)) as container:
+                audio=np.concatenate([f.to_ndarray() for f in container.decode(audio=0)],axis=1)
+                valid=min(audio.shape[1],len(ducked))
+                assert np.mean(np.abs(audio[:,:valid].T-ducked[:valid]/32768)) < .008
+    assert {path:file_sha(path) for path in output.iterdir()}==source_hashes and store.load(project['id'])==project

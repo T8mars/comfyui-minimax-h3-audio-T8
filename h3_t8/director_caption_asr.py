@@ -16,6 +16,7 @@ import threading
 import time
 
 from .director_film import film_media, load_film
+from .director_caption_words import new_review, source_snapshot, validate_review
 from .director_project import atomic_json, contained, file_sha, identity, sha
 from .ffmpeg_utils import resolve_ffmpeg
 
@@ -165,8 +166,11 @@ def _workspace(work, job_id, cleanup):
 
 
 def _track(job, raw):
+    from .speech_verification import _uses_character_error_units
+
     request = job['request']
-    cues, notices = [], []
+    samples=job['result']['pcm']['sample_count']
+    cues, notices, reviewed = [], [], []
     for index, word in enumerate(raw['words']):
         start, end = word.get('start'), word.get('end')
         if (type(start) not in (int, float) or type(end) not in (int, float)
@@ -178,20 +182,28 @@ def _track(job, raw):
             notices.append({'index': index, 'reason': 'word_below_sample_resolution', 'word': word})
             continue
         text = str(word.get('word', '')).strip()
+        join_left = bool(text and _uses_character_error_units(text[0]))
         if (cues and left - cues[-1]['end'] <= 10400
                 and right - cues[-1]['start'] <= 80000
                 and len(cues[-1]['text']) + len(text) <= 42
                 and not cues[-1]['text'].endswith(('.', '?', '!', '。', '？', '！', ';', '；'))):
-            from .speech_verification import _uses_character_error_units
-            separator = '' if text and _uses_character_error_units(text[0]) else ' '
+            separator = '' if join_left else ' '
             cues[-1].update(end=right, text=cues[-1]['text'] + separator + text)
         else:
             cues.append({'start': left, 'end': right, 'text': text})
+        if left>=samples:
+            notices.append({'index':index,'reason':'word_outside_decoded_source','word':word})
+        else:
+            if right>samples:
+                notices.append({'index':index,'reason':'word_end_after_decoded_source','word':word})
+            reviewed.append({'id':index,'source':{'start':left,'end':right,'text':text,'group':len(cues)-1,'join_left':join_left},
+                             'start':left,'end':min(right,samples),'text':text,'speaker':''})
     track = {'shot_id': request['shot_id'], 'version_id': request['version_id'],
         'media_sha256': request['media_sha256'], 'clock': {'unit': 'samples', 'rate': 16000},
         'source': {'kind': 'recognized_audio', 'asr_job_id': job['id'],
                    'report_sha256': job['result_sha256'], 'audio_sha256': job['result']['pcm']['pcm_sha256'],
-                   'binding': 'actual_frozen_soundtrack_full_source_zero'}, 'cues': cues}
+                   'binding': 'actual_frozen_soundtrack_full_source_zero'}, 'cues': cues,
+        'word_review':new_review(reviewed,samples)}
     return track, notices
 
 
@@ -266,9 +278,20 @@ def recognized_track(store, project_id, film_id, job_id):
 
 
 def verify_track_source(store, film, track):
-    expected = recognized_track(store, film['project_id'], film['id'], track['source'].get('asr_job_id'))['track']
-    if any(track.get(key) != expected[key] for key in ('shot_id', 'version_id', 'media_sha256', 'clock', 'source')):
+    source = dict(track['source'])
+    original_film = source.pop('source_asr_film_id',film['id'])
+    if original_film!=film['id']:
+        from .director_captions import film_basis
+        earlier=load_film(store,film['project_id'],original_film)
+        if film_basis(earlier)!=film_basis(film):
+            raise ValueError('原识别所属的采用顺序、版本、范围或时钟已变化')
+    expected = recognized_track(store, film['project_id'], original_film, source.get('asr_job_id'))['track']
+    if source!=expected['source'] or any(track.get(key) != expected[key] for key in ('shot_id', 'version_id', 'media_sha256', 'clock')):
         raise ValueError('识别字幕来源、音轨或时钟与原始回执不一致')
+    if 'word_review' in track:
+        validate_review(track['word_review'],track)
+        if source_snapshot(track['word_review'])!=source_snapshot(expected['word_review']):
+            raise ValueError('原始识别词内容、ID 或采样边界已改变；只可编辑校订值')
 
 
 def model_catalog():

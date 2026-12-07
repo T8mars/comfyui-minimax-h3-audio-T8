@@ -88,13 +88,25 @@ def portable_project(value, *, include_radar=False):
     if type(include_radar) is not bool:
         raise ValueError('证据/规则导出开关必须是布尔值')
     from .director_radar import DOC_FIELDS as RADAR_DOC_FIELDS, SHOT_FIELDS as RADAR_SHOT_FIELDS
-    has_radar = any(key in doc for key in RADAR_DOC_FIELDS) or any(
+    from .director_scene_continuity import FIELD as CONTINUITY_FIELD
+    has_radar = CONTINUITY_FIELD in doc or any(key in doc for key in RADAR_DOC_FIELDS) or any(
         any(key in shot for key in RADAR_SHOT_FIELDS) for shot in doc['shots'])
     if include_radar and has_radar:
         target.update(_pick(doc, RADAR_DOC_FIELDS))
         result['radarPortability'] = {'schema': 't8.director.radar_portability.v1', 'include_evidence': True}
     if 'creationLibrary' in doc:
         target['creationLibrary'] = _library(doc['creationLibrary'])
+    if CONTINUITY_FIELD in doc:
+        ledger = deepcopy(doc[CONTINUITY_FIELD])
+        if not include_radar:
+            for entry in ledger['shots'].values():
+                entry['reviewed'] = {}
+        target[CONTINUITY_FIELD] = ledger
+    if 'rhythmCutDraft' in doc:
+        target['rhythmCutDraft']=deepcopy(doc['rhythmCutDraft'])
+    from .director_reference_board import FIELD as BOARD_FIELD, LINKS as BOARD_LINKS, cell_ids
+    if BOARD_FIELD in doc:
+        target[BOARD_FIELD] = deepcopy(doc[BOARD_FIELD])
     if 'generation' in doc:
         target['generation'] = _pick(doc['generation'], ('unet', 'clip', 'video_vae', 'audio_vae', 'lora_mode', 'lora', 'lora_strength', 'resolution_mp'))
         if 'loras' in doc['generation']:
@@ -107,6 +119,8 @@ def portable_project(value, *, include_radar=False):
     target['shots'] = []
     for shot in doc['shots']:
         clean = _pick(shot, SHOT_FIELDS)
+        if BOARD_LINKS in shot:
+            clean[BOARD_LINKS] = deepcopy(shot[BOARD_LINKS])
         if include_radar:
             clean.update(_pick(shot, RADAR_SHOT_FIELDS))
         seed = clean.get('seed')
@@ -131,6 +145,9 @@ def portable_project(value, *, include_radar=False):
                            for evidence in shot.get('evidenceHistory', []) + ([shot['sourceEvidence']] if shot.get('sourceEvidence') else [])
                            for row in _packet_media(evidence['packet'])}
         keep = referenced_assets(result)
+        keep.update(cell_ids(result))
+        keep.update(binding['asset_id'] for binding in target.get('rhythmCutDraft',{}).get('tracks',{}).values()
+                    if binding is not None)
         def library_references(node):
             if isinstance(node, str):
                 if node in evidence_assets:
@@ -548,6 +565,13 @@ def import_bundle(store, output_root, upload_id, new_project_id):
             remap_library(project['doc']['creationLibrary'], asset_map, fresh)
         from .director_radar import remap_project
         remap_project(project, asset_map, shot_map)
+        from .director_scene_continuity import remap_shots
+        remap_shots(project, shot_map)
+        from .director_reference_board import remap as remap_reference_boards
+        remap_reference_boards(project, asset_map)
+        if 'rhythmCutDraft' in project['doc']:
+            from .director_rhythm_film import remap_draft
+            remap_draft(project,asset_map,shot_map,[row for row in plan['manifest']['files'] if row['role']=='result'])
         project.update(id=new_project_id, revision=0, current=shot_map[project['current']], assets=assets,
                        title=project['title'][:180]+' · 导入副本', bundleSource=origin)
         _save_sealed(contained(store.root, f'bundle_results/{new_project_id}.json'),

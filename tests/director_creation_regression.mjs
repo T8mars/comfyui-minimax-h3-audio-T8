@@ -146,7 +146,20 @@ test('unbound imported aliases are reported only in active prompt drafts',()=>{
 import { normalizedLayout } from '../web/director/layout_ui.mjs';
 import { assetMatchesFilter } from '../web/director/assets_ui.mjs';
 import { filmClipTimes } from '../web/director/film_ui.mjs';
-import { comparisonWindow } from '../web/director/compare_ui.mjs';
+import { comparisonWindow, comparisonTransport } from '../web/director/compare_ui.mjs';
+test('compare transport keeps the entire A timeline with signed alignment and no overlap',()=>{
+    const entries=[{media:{fps:24},in_frame:24,out_frame:96},{media:{fps:24},in_frame:0,out_frame:48}];
+    const positive=comparisonTransport(entries,12);
+    assert.equal(positive.duration,3);
+    assert.equal(positive.overlapStart,0);
+    assert.equal(positive.overlapEnd,1.5);
+    const negative=comparisonTransport(entries,-12);
+    assert.equal(negative.duration,3);
+    assert.equal(negative.overlapStart,.5);
+    assert.equal(negative.overlapEnd,2.5);
+    assert.ok(comparisonTransport(entries,96).overlapEnd<0);
+    assert.throws(()=>comparisonTransport(entries,.5));
+});
 
 for(const mode of ['single','two_pass','hyperflow'])test(`effective MP: ${mode}, active scope only`,()=>{
     const global={mode,resolution_mp:'0.4',output_mp:'0.6',single:{resolution_mp:'1'}};

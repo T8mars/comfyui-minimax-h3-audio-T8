@@ -23,6 +23,9 @@ from .director_project import (
     compile_project,
     contained,
     identity,
+    inspect_reconnection,
+    exact_generation_seed,
+    generation_project_intent,
     new_project,
     validate_project,
     referenced_assets,
@@ -43,8 +46,8 @@ from .director_outcomes import (
 from .director_capabilities import inspect_director_capabilities
 from .director_d3 import export_d3_package, handoff_d3_route, inspect_d3_routes
 from .director_batch import (
-    batch_status, capture_resources, create_batch, load_batch,
-    retry_batch_item, verify_resources,
+    attempt_generation, batch_cursor, batch_status, capture_resources, create_batch, cursor_is_current, load_batch,
+    retry_batch_item, validate_attempt_outputs, verify_resources,
     batch_selection, selected_project, compile_batch_selection,
 )
 
@@ -57,13 +60,14 @@ _FILM_EXPORT_TASKS = {}
 _FILM_ASR_TASKS = {}
 _FILM_ASR_LOCK = asyncio.Lock()
 _DIRECTOR_UI_MODULES = frozenset((
-    "assets_ui.mjs", "bundle_ui.mjs", "candidate_diagnostics.mjs", "caption_ui.mjs", "compare_ui.mjs",
+    "assets_ui.mjs", "bundle_ui.mjs", "candidate_diagnostics.mjs", "caption_ui.mjs", "caption_words_ui.mjs", "compare_ui.mjs",
     "content_hash.mjs", "continuity_recipes.mjs", "creation_library.mjs", "creation_ui.mjs",
     "control_state.mjs", "control_ui.mjs", "control_ui.css",
-    "film_ui.mjs", "mask_author_ui.mjs", "frame_ui.mjs", "layout_ui.mjs", "modal_ui.mjs", "preflight_ui.mjs",
+    "dialogue_ui.mjs", "film_ui.mjs", "film_lut_ui.mjs", "mask_author_ui.mjs", "frame_ui.mjs", "layout_ui.mjs", "modal_ui.mjs", "preflight_ui.mjs",
     "keyframes_state.mjs", "keyframes_ui.mjs", "keyframes_ui.css",
-    "radar_state.mjs", "radar_ui.mjs", "references_ui.mjs", "sampling_ui.mjs", "session.mjs",
-    "storyboard_ui.mjs", "tasks_ui.mjs", "trim_ui.mjs", "workbench.mjs", "workbench.css",
+    "prompt_batch.mjs", "prompt_batch_ui.mjs",
+    "mix_ui.mjs", "radar_state.mjs", "radar_ui.mjs", "references_ui.mjs", "reference_board_ui.mjs", "rhythm_ui.mjs", "sampling_ui.mjs", "scene_continuity_ui.mjs", "session.mjs",
+    "storyboard_ui.mjs", "tasks_ui.mjs", "transition_ui.mjs", "trim_ui.mjs", "workbench.mjs", "workbench.css",
 ))
 
 
@@ -96,12 +100,22 @@ def _observe_director_job(store, prompt_id):
         terminal = receipt.get("terminal")
         if terminal is not None:
             payload = terminal_payload(terminal)
-            if payload is None:
+            if payload is None or ("prompt_id" in terminal and terminal["prompt_id"] != prompt_id):
                 return {"prompt_id": prompt_id, "state": "needs_review", "outputs": {},
                         "integrity_error": "已保存终态损坏；没有用当前 Core 状态覆盖原回执。"}
+            try:
+                if payload["state"] == "success":
+                    import folder_paths
+                    validate_attempt_outputs(receipt, *receipt_owner(receipt), path.stem,
+                                             payload["outputs"], folder_paths.get_output_directory())
+            except ValueError as error:
+                return {"prompt_id": prompt_id, "state": "needs_review", "outputs": {}, "integrity_error": str(error)}
             return {"prompt_id": prompt_id, **payload, "progress": None,
                     "recovered_by": "request_receipt"}
     observed = director_job_status(prompt_id)
+    if isinstance(observed, dict) and "prompt_id" in observed and observed["prompt_id"] != prompt_id:
+        return {"prompt_id": prompt_id, "state": "needs_review", "outputs": {},
+                "integrity_error": "Core 返回另一任务的身份；没有将该状态或输出用于原回执。"}
     state = observed.get("state") if isinstance(observed, dict) else None
     if isinstance(state, str) and state in {"success", "error", "cancelled"}:
         payload = terminal_payload(observed)
@@ -109,6 +123,13 @@ def _observe_director_job(store, prompt_id):
             return {"prompt_id": prompt_id, "state": "needs_review", "outputs": {},
                     "integrity_error": "Core 终态输出形状损坏；没有写入完成回执。"}
         if match is not None:
+            try:
+                if state == "success":
+                    import folder_paths
+                    validate_attempt_outputs(receipt, *receipt_owner(receipt), path.stem,
+                                             payload["outputs"], folder_paths.get_output_directory())
+            except ValueError as error:
+                return {"prompt_id": prompt_id, "state": "needs_review", "outputs": {}, "integrity_error": str(error)}
             receipt["terminal"] = payload
             atomic_json(path, receipt)
     return observed
@@ -152,28 +173,121 @@ def _resolve_director_resource(folder, name):
     return path
 
 
-async def _submit_director_request_locked(store, project, shot_id, seed, request_id, client_id=None, *, built=None):
+def _low_take_parent(store, owner, shot_id, request_id):
+    from .director_stage_reuse import is_low_preview, preview_stage, reuse_reports
+
+    request_id = identity(request_id)
+    path = contained(store.root, f"requests/{request_id}.json")
+    receipts, prompts = scan_request_receipts(store)
+    receipt = receipts.get(path)
+    if not isinstance(receipt, dict) or receipt_owner(receipt) != (owner, shot_id):
+        raise ValueError("所选试镜不属于当前项目和镜头")
+    if receipt.get("state") != "queued":
+        raise ValueError("所选试镜还没有可确认的完成回执")
+    prompt_id = identity(receipt["prompt_id"])
+    require_unique_prompt(prompts, prompt_id)
+    snap = receipt.get("snapshot") or {}
+    if not is_low_preview(snap.get("recipe")):
+        raise ValueError("请选择已完成的一采试镜，不用成片 MP4 作为潜空间")
+    terminal = receipt.get("terminal")
+    if terminal is None:
+        terminal = director_job_status(prompt_id)
+    outputs = terminal.get("outputs") if isinstance(terminal, dict) and terminal.get("state") == "success" else None
+    if outputs is not None and not any(row["node_id"] == "9" for row in reuse_reports(outputs)):
+        raise ValueError("该试镜未返回 LOW 阶段报告；不能据此判断文件缺失，也不会自动重采。")
+    parent = preview_stage(outputs)
+    if parent is None:
+        raise ValueError("该试镜没有已验证的 LOW 潜空间；不会改用别的版本或自动重采。")
+    return dict(parent, request_id=request_id, prompt_id=prompt_id, source_shot_rev=receipt.get("shot_rev"),
+                snapshot_sha256=receipt["snapshot_sha256"], seed=snap["seed"])
+
+
+def _request_values(project, shot_id, seed, take_operation):
+    result = {"project": project, "shot_id": shot_id, "seed": seed}
+    if take_operation is not None:
+        result["take_operation"] = take_operation
+    return result
+
+
+def _semantic_request_fingerprint(values):
+    return sha({**values, "project": generation_project_intent(values["project"])})
+
+
+def _same_request_receipt(receipt, values, exact, semantic):
+    if receipt.get("fingerprint") == exact:
+        return True
+    if receipt.get("project_id") != values["project"].get("id") or receipt.get("shot_id") != values["shot_id"]:
+        return False
+    recorded = receipt.get("semantic_fingerprint")
+    if recorded is not None:
+        return recorded == semantic
+    # Backward compatible: only infer a pre-upgrade intent from a sealed
+    # snapshot that reproduces its original exact fingerprint. Promotion
+    # may have replaced the supplied seed; ambiguity keeps exact-only reuse.
+    snap = receipt.get("snapshot")
+    if not isinstance(snap, dict) or sha(snap) != receipt.get("snapshot_sha256"):
+        return False
+    project = snap.get("project")
+    if not isinstance(project, dict) or project.get("id") != receipt["project_id"] or snap.get("shot_id") != values["shot_id"]:
+        return False
+    old = _request_values(project, snap["shot_id"], snap.get("seed"), snap.get("take_operation"))
+    return sha(old) == receipt.get("fingerprint") and _semantic_request_fingerprint(old) == semantic
+
+
+def _preflight_low_artifact(parent):
+    from .modular_sampling import storage
+    from .modular_sampling.nodes import _stage_store_root
+
+    try:
+        storage.probe_completed_stage(_stage_store_root(), parent["artifact_path"], parent["artifact_sha256"], "native_low")
+    except FileNotFoundError as error:
+        raise ValueError("已收到 LOW 阶段报告，但阶段文件已缺失；不会提交升高清或自动重采。") from error
+    except (OSError, ValueError) as error:
+        raise ValueError(f"已收到 LOW 阶段报告，但阶段文件校验未通过；未提交升高清：{error}") from error
+
+
+async def _submit_director_request_locked(store, project, shot_id, seed, request_id, client_id=None, *,
+                                          built=None, take_operation=None):
     """Exactly-once receipt and Core queue submission under _GENERATE_LOCK."""
     request_id = identity(request_id)
     shot_id = identity(shot_id)
-    seed = int(seed)
-    fingerprint = hashlib.sha256(json.dumps(
-        {"project": project, "shot_id": shot_id, "seed": seed},
-        ensure_ascii=False, sort_keys=True, separators=(",", ":"),
-    ).encode("utf-8")).hexdigest()
+    try:
+        seed = exact_generation_seed(seed)
+    except (ValueError, TypeError) as error:
+        return {"error": str(error), "submission_state": "not_submitted"}, 400
+    request_inputs = _request_values(project, shot_id, seed, take_operation)
+    fingerprint = sha(request_inputs)
+    semantic = _semantic_request_fingerprint(request_inputs)
     receipt_path = contained(store.root, f"requests/{request_id}.json")
     if receipt_path.exists():
         receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-        if receipt.get("fingerprint") != fingerprint:
+        if not _same_request_receipt(receipt, request_inputs, fingerprint, semantic):
             raise ValueError("同一个请求 ID 对应不同配置；请新建生成请求")
         if receipt.get("state") == "queued":
             return receipt["result"], 200
         return {"error": "提交状态尚未确认；请先按任务 ID 查询，不会自动重发", "prompt_id": receipt.get("prompt_id")}, 409
     if built is None:
         try:
+            parent = None
+            operation = None
+            if take_operation is not None:
+                from .director_stage_reuse import apply_take_operation
+
+                if not isinstance(take_operation, dict):
+                    raise ValueError("试镜请求格式无效")
+                operation = take_operation.get("kind")
+                if operation == "promote_preview":
+                    parent = await asyncio.to_thread(_low_take_parent, store, identity(project["id"]), shot_id,
+                                                     take_operation.get("request_id"))
+                    await asyncio.to_thread(_preflight_low_artifact, parent)
+                    seed = exact_generation_seed(parent["seed"])
+                elif operation != "low_preview":
+                    raise ValueError("未知试镜操作")
             built = await asyncio.to_thread(
                 build_director_generation_prompt, project, shot_id, store, seed=seed,
             )
+            if operation is not None:
+                apply_take_operation(built, operation, parent)
         except (ValueError, KeyError, TypeError, FileNotFoundError) as error:
             # No receipt/reservation or queue operation exists at this point.
             # The client may release its pending ID only with this explicit proof;
@@ -189,9 +303,11 @@ async def _submit_director_request_locked(store, project, shot_id, seed, request
         "recipe": built.get("recipe"), "sampling": built.get("sampling"),
         "d3_routes": built.get("d3_routes", []),
     }
+    if take_operation is not None:
+        snapshot["take_operation"] = take_operation
     snapshot = deepcopy(snapshot)
     snapshot_fields = {"snapshot": snapshot, "snapshot_sha256": sha(snapshot)}
-    atomic_json(receipt_path, {"state": "submitting", "fingerprint": fingerprint,
+    atomic_json(receipt_path, {"state": "submitting", "fingerprint": fingerprint, "semantic_fingerprint": semantic,
                                "prompt_id": prompt_id, "core_epoch": _CORE_EPOCH,
                                "project_id": project["id"], "shot_id": shot_id,
                                **snapshot_fields})
@@ -209,7 +325,7 @@ async def _submit_director_request_locked(store, project, shot_id, seed, request
     }
     shot_source = next((shot for shot in project.get("doc", {}).get("shots", []) if shot.get("id") == shot_id), {})
     atomic_json(receipt_path, {
-        "state": "queued", "fingerprint": fingerprint, "prompt_id": prompt_id,
+        "state": "queued", "fingerprint": fingerprint, "semantic_fingerprint": semantic, "prompt_id": prompt_id,
         "core_epoch": _CORE_EPOCH,
         "project_id": project["id"], "shot_id": shot_id,
         "shot_rev": shot_source.get("rev"), "submitted_at": time.time(), "result": result,
@@ -320,12 +436,20 @@ def director_project_results(store, project_id, status_lookup=director_job_statu
             observed = None if owner_error else (terminal if terminal is not None else status_lookup(prompt_id))
             state, outputs = "needs_review" if owner_error else "unknown", {}
             terminal_states = {"success", "error", "cancelled"}
-            if isinstance(observed, dict):
+            if isinstance(observed, dict) and "prompt_id" in observed and observed["prompt_id"] != prompt_id:
+                state = "needs_review"
+                owner_error = "Core 返回另一任务的身份；没有将该状态或输出用于原回执。"
+            elif isinstance(observed, dict):
                 observed_state = observed.get("state")
                 if isinstance(observed_state, str) and observed_state in terminal_states:
                     raw_outputs = observed.get("outputs", {})
                     if isinstance(raw_outputs, dict):
-                        state, outputs = observed_state, raw_outputs
+                        try:
+                            if observed_state == "success" and output_root is not None:
+                                validate_attempt_outputs(receipt, project_id, shot_id, path.stem, raw_outputs, output_root)
+                            state, outputs = observed_state, raw_outputs
+                        except ValueError as error:
+                            state, owner_error = "needs_review", str(error)
                     else:
                         state = "needs_review"
                 elif terminal is None and isinstance(observed_state, str) and observed_state in {"queued", "running"}:
@@ -350,6 +474,22 @@ def director_project_results(store, project_id, status_lookup=director_job_statu
                 "seed": result.get("seed"),
                 "snapshot_available": isinstance(receipt.get("snapshot"), dict),
             })
+            from .director_stage_reuse import is_low_preview, preview_stage
+            if is_low_preview(records[-1]["recipe"]):
+                records[-1]["preview_only"] = True
+                records[-1]["low_stage"] = preview_stage(outputs) if state == "success" else None
+            if isinstance(report.get("low_parent"), dict):
+                records[-1]["low_parent"] = report["low_parent"]
+            if not owner_error and isinstance(receipt.get("snapshot"), dict):
+                frozen_report = receipt["snapshot"].get("report")
+                frozen_shots = frozen_report.get("shots") if isinstance(frozen_report, dict) else None
+                if isinstance(frozen_shots, list):
+                    frozen_shot = next((row for row in frozen_shots
+                                        if isinstance(row, dict) and row.get("id") == shot_id), {})
+                    submission = frozen_shot.get("reference_submission")
+                    submitted = submission.get("content_sha256") if isinstance(submission, dict) else None
+                    if isinstance(submitted, str) and len(submitted) == 64:
+                        records[-1]["reference_submission_sha256"] = submitted
             if state == "needs_review":
                 records[-1]["integrity_error"] = owner_error or "生成回执的终态结构需核对；没有自动重发或把它当作可播放的成功片。"
         except (ValueError, KeyError, TypeError, json.JSONDecodeError):
@@ -496,6 +636,26 @@ def register_director_routes():
         body = await request.json()
         return web.json_response({"project": validate_project(body["project"])})
 
+    @routes.post(PREFIX + "/reference-boards/{board_id}")
+    @guarded
+    async def reference_board(request):
+        from .director_reference_board import inspect, render_sheet
+        body = await request.json()
+        store, board_id = get_store(), request.match_info["board_id"]
+        view = await asyncio.to_thread(inspect, store, body["project"], board_id)
+        if "page" in body:
+            png = await asyncio.to_thread(render_sheet, store, view, body["page"])
+            return web.Response(body=png, content_type="image/png", headers={"Cache-Control": "no-store"})
+        return web.json_response(view)
+
+    @routes.get(PREFIX + "/reference-boards/original/{asset_id}/{sha256}")
+    @guarded
+    async def reference_board_original(request):
+        from .director_reference_board import original_path
+        path = await asyncio.to_thread(original_path, get_store(), request.match_info["asset_id"],
+                                       request.match_info["sha256"])
+        return web.FileResponse(path, headers={"Cache-Control": "no-store"})
+
     @routes.post(PREFIX + '/radar/inspect')
     @guarded
     async def radar_inspect(request):
@@ -504,6 +664,7 @@ def register_director_routes():
         import json
         from .director_project import canonical
         from .director_radar import candidate_diagnostics, configuration_plan
+        from .director_scene_continuity import FIELD as CONTINUITY_FIELD, inspect as inspect_continuity
         if request.content_length is None or request.content_length > 2 * 1024**2:
             raise ValueError('只读检查请求需要已知长度且不超过2MiB')
         body = await request.json()
@@ -527,6 +688,7 @@ def register_director_routes():
             'reference_slots': [{key: row.get(key) for key in ('asset_id', 'role', 'native', 'sha256')}
                                 for row in selected.get('media_map', [])],
             'reference_aliases': selected.get('aliases', []), 'time_plan': selected.get('time'),
+            **({'scene_continuity':inspect_continuity(project)} if CONTINUITY_FIELD in project['doc'] else {}),
             'source_time_map': None, 'compilation_errors': preview['errors'],
             'scope': 'current_draft_plan_not_actual_encoding_or_runtime_cache',
             'saved': False, 'queued': False, 'project_modified': False})
@@ -537,6 +699,7 @@ def register_director_routes():
         """Pure draft operation: no save/queue/provider/model or automatic adoption."""
         from .director_project import sha
         from .director_radar import apply_operation, candidate_status, candidate_diagnostics, evidence_status, evidence_time_map
+        from .director_scene_continuity import inspect as inspect_continuity
         if request.content_length is not None and request.content_length > 2 * 1024**2:
             raise ValueError('证据/规则请求超过2MiB')
         body = await request.json()
@@ -589,6 +752,8 @@ def register_director_routes():
         shot = next(row for row in result['doc']['shots'] if row['id'] == body['shot_id'])
         return web.json_response({'project': result, 'evidence_status': evidence_status(result, shot),
                                   'candidate_status': candidate_status(result, shot), 'queued': False, 'saved': False,
+                                  **({'scene_continuity':inspect_continuity(result)}
+                                     if body['operation'] in ('continuity_update','continuity_review') else {}),
                                   'candidate_diagnostics': candidate_diagnostics(result, shot),
                                   'time_map': evidence_time_map(shot['sourceEvidence']['packet']) if shot.get('sourceEvidence') else None})
 
@@ -638,6 +803,7 @@ def register_director_routes():
             result, status = await _submit_director_request_locked(
                 store, body["project"], body["shot_id"],
                 body.get("seed", 26091901), request_id, body.get("client_id"),
+                take_operation=body.get("take_operation"),
             )
         return web.json_response(result, status=status)
 
@@ -645,7 +811,8 @@ def register_director_routes():
     async def batch_features(_request):
         # UI files can refresh while an old Core still has its Python modules loaded.
         # Negotiate before accepting a subset so a legacy server cannot queue all shots.
-        return web.json_response({"schema": "t8.director.batch_features.v1", "selection_version": 2})
+        return web.json_response({"schema": "t8.director.batch_features.v1", "selection_version": 2,
+                                  "preview_take_protocol": 1})
 
     @routes.post(PREFIX + "/batches")
     @guarded
@@ -654,10 +821,10 @@ def register_director_routes():
         store = get_store()
         project = body["project"]
         batch_id = identity(body["batch_id"])
-        seed = int(body["seed"])
+        seed = exact_generation_seed(body["seed"])
         shots, seeds = batch_selection(project, seed, body.get("shot_ids"), body.get("seed_map"))
         def same_request(existing):
-            return (sha(existing["project"]) == sha(project)
+            return (sha(generation_project_intent(existing["project"])) == sha(generation_project_intent(project))
                     and [item["shot_id"] for item in existing["items"]] == [shot["id"] for shot in shots]
                     and {item["shot_id"]: item["seed"] for item in existing["items"]} == seeds)
         async with _GENERATE_LOCK:
@@ -723,6 +890,10 @@ def register_director_routes():
                 folder_paths.get_output_directory(), core_epoch=_CORE_EPOCH,
             )
             index = status["next_index"]
+            cursor = status["next_cursor"]
+            if "expected_cursor" in body and not cursor_is_current(body["expected_cursor"], cursor):
+                return web.json_response({"error": "批次当前尝试已变化；没有提交其他镜头",
+                                          "batch": status}, status=409)
             if index is None:
                 return web.json_response({"complete": True, "batch": status})
             row = status["items"][index]
@@ -735,9 +906,10 @@ def register_director_routes():
             )
             result, code = await _submit_director_request_locked(
                 store, project, item["shot_id"], item["seed"],
-                item["request_id"], body.get("client_id"), built=item["built"],
+                item["request_id"], body.get("client_id"), built=attempt_generation(item, batch["project_id"]),
             )
-        return web.json_response({**result, "shot_id": item["shot_id"], "batch_id": batch["id"]}, status=code)
+        return web.json_response({**result, "shot_id": item["shot_id"], "batch_id": batch["id"],
+                                  "cursor": cursor}, status=code)
 
     @routes.post(PREFIX + "/batches/{batch_id}/retry")
     @guarded
@@ -754,6 +926,9 @@ def register_director_routes():
                 folder_paths.get_output_directory(), core_epoch=_CORE_EPOCH,
             )
             index = state["next_index"]
+            if "expected_cursor" in body and not cursor_is_current(body["expected_cursor"], state["next_cursor"]):
+                return web.json_response({"error": "原尝试已变化；没有重试其他镜头",
+                                          "batch": state}, status=409)
             if index is None:
                 return web.json_response({"error": "批次全部完成，不可重试"}, status=409)
             row = state["items"][index]
@@ -762,7 +937,8 @@ def register_director_routes():
             batch = retry_batch_item(store, state["id"], index)
         return web.json_response({"batch_id": batch["id"], "index": index,
                                   "attempt": batch["items"][index]["attempt"],
-                                  "previous_request_ids": batch["items"][index]["previous_request_ids"]})
+                                  "previous_request_ids": batch["items"][index]["previous_request_ids"],
+                                  "cursor": batch_cursor(batch, index)})
 
     @routes.post(PREFIX + "/d3/compile")
     @guarded
@@ -846,6 +1022,23 @@ def register_director_routes():
         # Hashing/copying/decoding does not hold the generation submission lock.
         result = await asyncio.to_thread(prepare_film, store, project, records['results'], output)
         return web.json_response(result)
+
+    @routes.post(PREFIX + "/transitions/prepare")
+    @guarded
+    async def prepare_transition_route(request):
+        import folder_paths
+        from .director_transition import prepare_transition, transition_pair
+
+        body = await request.json()
+        project = validate_project(body["project"])
+        left, right = transition_pair(project, body["active_id"])
+        store, output = get_store(), folder_paths.get_output_directory()
+        async with _GENERATE_LOCK:
+            results = await asyncio.to_thread(director_project_results, store, project["id"],
+                                              shot_ids=[left["id"], right["id"]], output_root=output)
+        # CPU preparation only. No save, queue or model call.
+        pair = await asyncio.to_thread(prepare_transition, store, project, body["active_id"], results["results"], output)
+        return web.json_response(pair)
 
     @routes.post(PREFIX + '/bundles/prepare')
     @guarded
@@ -936,6 +1129,97 @@ def register_director_routes():
         result = await asyncio.to_thread(load_film, get_store(), request.match_info['project_id'], request.match_info['film_id'])
         return web.json_response(result)
 
+    @routes.post(PREFIX + "/films/{project_id}/{film_id}/repair-notes")
+    @guarded
+    async def create_film_repair_note(request):
+        from .director_film import save_repair_note
+        body = await request.json()
+        note = await asyncio.to_thread(save_repair_note, get_store(), request.match_info['project_id'],
+                                       request.match_info['film_id'], body)
+        return web.json_response(note, status=201)
+
+    @routes.get(PREFIX + "/films/{project_id}/{film_id}/repair-notes")
+    @guarded
+    async def list_film_repair_notes(request):
+        from .director_film import read_repair_notes
+        return web.json_response(await asyncio.to_thread(read_repair_notes, get_store(),
+                                 request.match_info['project_id'], request.match_info['film_id']))
+
+    @routes.post(PREFIX + '/films/{project_id}/{film_id}/rhythm')
+    @guarded
+    async def film_rhythm_route(request):
+        from .director_rhythm_film import operate
+        args=request.match_info
+        return web.json_response(await asyncio.to_thread(
+            operate,get_store(),args['project_id'],args['film_id'],await request.json()))
+
+    mix_analysis_path = PREFIX + '/films/{project_id}/{film_id}/mix/{analysis_id}'
+    mix_render_path = mix_analysis_path + '/renders/{render_id}'
+
+    def mix_ids(request, render=False):
+        fields = ('project_id','film_id','analysis_id','render_id') if render else ('project_id','film_id','analysis_id')
+        return tuple(identity(request.match_info[key]) for key in fields)
+
+    @routes.post(mix_analysis_path)
+    @guarded
+    async def prepare_mix_route(request):
+        from .director_mix_film import prepare
+        return web.json_response(await asyncio.to_thread(prepare,get_store(),*mix_ids(request),await request.json()))
+
+    @routes.post(mix_render_path)
+    @guarded
+    async def render_mix_route(request):
+        from .director_mix_film import render
+        return web.json_response(await asyncio.to_thread(render,get_store(),*mix_ids(request,True),await request.json()))
+
+    @routes.get(mix_render_path+'/wav')
+    @guarded
+    async def mix_wav_route(request):
+        from .director_mix_film import rendered_file
+        row, audio = await asyncio.to_thread(rendered_file,get_store(),*mix_ids(request,True))
+        return web.FileResponse(audio, headers={'Content-Type':'audio/wav',
+                                'Content-Disposition': 'inline; filename="director-mix.wav"',
+                                'X-T8-PCM-SHA256':row['pcm_sha256']})
+
+    dialogue_plan_path = PREFIX + '/films/{project_id}/{film_id}/dialogue/{plan_id}'
+    dialogue_take_path = dialogue_plan_path + '/{take_id}'
+
+    def dialogue_ids(request, *extra):
+        return tuple(request.match_info[key] for key in ('project_id', 'film_id', 'plan_id', *extra))
+
+    @routes.post(dialogue_plan_path)
+    @guarded
+    async def prepare_dialogue_route(request):
+        from .director_dialogue import prepare
+        return web.json_response(await asyncio.to_thread(prepare, get_store(), *dialogue_ids(request),
+                                                         await request.json()), status=201)
+
+    @routes.get(dialogue_plan_path)
+    @guarded
+    async def load_dialogue_route(request):
+        from .director_dialogue import load_plan
+        return web.json_response(await asyncio.to_thread(load_plan, get_store(), *dialogue_ids(request)))
+
+    @routes.post(dialogue_take_path)
+    @guarded
+    async def render_dialogue_route(request):
+        from .director_dialogue import perform
+        return web.json_response(await asyncio.to_thread(perform, get_store(), *dialogue_ids(request, 'take_id'),
+                                                         await request.json()), status=201)
+
+    @routes.get(dialogue_take_path)
+    @guarded
+    async def load_dialogue_take_route(request):
+        from .director_dialogue import take
+        return web.json_response(await asyncio.to_thread(take, get_store(), *dialogue_ids(request, 'take_id')))
+
+    @routes.get(dialogue_take_path + '/media')
+    @guarded
+    async def dialogue_media_route(request):
+        from .director_dialogue import media_file
+        path = await asyncio.to_thread(media_file, get_store(), *dialogue_ids(request, 'take_id'))
+        return web.FileResponse(path)
+
     @routes.get(PREFIX + "/films/{project_id}/{film_id}/media/{index}")
     @guarded
     async def film_media_route(request):
@@ -1001,6 +1285,45 @@ def register_director_routes():
         path = await asyncio.to_thread(export_file, get_store(), info['project_id'], info['film_id'],
                                        int(info['index']), info['author_id'], request.query.get('sha'))
         return web.FileResponse(path, headers={'Content-Disposition': 'attachment; filename="frame-masks.zip"'})
+
+    mask_track_path = PREFIX+'/films/{project_id}/{film_id}/masks/{index}/{author_id}/propagation'
+
+    def track_args(request):
+        info = request.match_info
+        return get_store(),info['project_id'],info['film_id'],int(info['index']),info['author_id']
+
+    @routes.get(PREFIX+'/mask-propagation/models')
+    @guarded
+    async def mask_track_models(request):
+        from .director_mask_tracking import available_models
+        return web.json_response(await asyncio.to_thread(available_models))
+
+    @routes.get(mask_track_path)
+    @guarded
+    async def mask_track_latest(request):
+        from .director_mask_tracking import latest
+        return web.json_response(await asyncio.to_thread(latest,*track_args(request)))
+
+    @routes.post(mask_track_path+'/{run_id}')
+    @guarded
+    async def mask_track_start(request):
+        from .director_mask_tracking import propagate
+        return web.json_response(await asyncio.to_thread(propagate,*track_args(request),request.match_info['run_id'],
+                                                         await request.json()),status=201)
+
+    @routes.get(mask_track_path+'/{run_id}/frames/{frame}')
+    @guarded
+    async def mask_track_frame(request):
+        from .director_mask_tracking import suggestion
+        return web.json_response(await asyncio.to_thread(suggestion,*track_args(request),request.match_info['run_id'],
+                                                         int(request.match_info['frame'])))
+
+    @routes.get(mask_track_path+'/{run_id}/file')
+    @guarded
+    async def mask_track_file(request):
+        from .director_mask_tracking import download
+        path = await asyncio.to_thread(download,*track_args(request),request.match_info['run_id'])
+        return web.FileResponse(path,headers={'Content-Disposition':'attachment; filename="propagated-masks.zip"'})
 
     @routes.get(PREFIX + "/caption-asr/models")
     @guarded
@@ -1082,6 +1405,13 @@ def register_director_routes():
             return track
         return web.json_response(await asyncio.to_thread(prepare_track))
 
+    @routes.post(PREFIX + "/films/{project_id}/{film_id}/captions/reopen")
+    @guarded
+    async def film_caption_reopen(request):
+        from .director_captions import reopen_draft
+        return web.json_response(await asyncio.to_thread(reopen_draft,get_store(),request.match_info['project_id'],
+                                                        request.match_info['film_id'],await request.json()))
+
     @routes.post(PREFIX + "/films/{project_id}/{film_id}/captions/{caption_id}")
     @guarded
     async def film_caption_prepare(request):
@@ -1112,11 +1442,39 @@ def register_director_routes():
             caption_file, get_store(),
             *(request.match_info[key] for key in ('project_id', 'film_id', 'caption_id')), format,
         )
-        mime = 'text/vtt' if format == 'vtt' else 'application/x-subrip'
+        suffix = path.suffix[1:]
+        mime = 'text/vtt' if suffix == 'vtt' else 'application/x-subrip'
         return web.FileResponse(path, headers={
             'Content-Type': mime + '; charset=utf-8',
-            'Content-Disposition': f'attachment; filename="director-captions.{format}"',
+            'Content-Disposition': f'attachment; filename="director-{path.name}"',
         })
+
+    @routes.post(PREFIX + "/films/{project_id}/{film_id}/lut")
+    @guarded
+    async def film_lut_upload(request):
+        from .director_film import load_film
+        from .director_film_lut import MAX_UPLOAD, register_cube
+        store = get_store()
+        owner, film_id = (identity(request.match_info[key]) for key in ('project_id','film_id'))
+        await asyncio.to_thread(load_film,store,owner,film_id)
+        if request.content_length is not None and request.content_length > MAX_UPLOAD:
+            raise ValueError('LUT .cube 不得超过 16 MiB')
+        data = bytearray()
+        async for chunk in request.content.iter_chunked(65536):
+            data.extend(chunk)
+            if len(data) > MAX_UPLOAD:
+                raise ValueError('LUT .cube 不得超过 16 MiB')
+        result = await asyncio.to_thread(register_cube,store,owner,bytes(data))
+        return web.json_response(result)
+
+    @routes.post(PREFIX + "/films/{project_id}/{film_id}/lut/preview")
+    @guarded
+    async def film_lut_preview(request):
+        from .director_film_export import lut_preview
+        options = await request.json()
+        owner, film_id = (identity(request.match_info[key]) for key in ('project_id','film_id'))
+        png = await asyncio.to_thread(lut_preview,get_store(),owner,film_id,options)
+        return web.Response(body=png,content_type='image/png',headers={'Cache-Control':'no-store'})
 
     @routes.post(PREFIX + "/films/{project_id}/{film_id}/exports/{job_id}")
     @guarded
@@ -1168,7 +1526,8 @@ def register_director_routes():
     async def film_export_download(request):
         from .director_film_export import export_file
         path = await asyncio.to_thread(export_file, get_store(), *(request.match_info[key] for key in ('project_id', 'film_id', 'job_id')))
-        return web.FileResponse(path, headers={'Content-Disposition': 'attachment; filename="director-film.mp4"'})
+        name = 'director-editorial.zip' if path.suffix == '.zip' else 'director-film.mp4'
+        return web.FileResponse(path, headers={'Content-Disposition': f'attachment; filename="{name}"'})
 
     @routes.get(PREFIX + "/snapshots/{project_id}/{request_id}")
     @guarded
@@ -1214,9 +1573,24 @@ def register_director_routes():
     async def cancel(request):
         prompt_id = identity(request.match_info["prompt_id"])
         async with _GENERATE_LOCK:
+            match = _director_prompt_receipt(get_store(), prompt_id)
+            if match is None:
+                return web.json_response({"error": "没有可核对的导演台任务回执；未取消任何任务"}, status=409)
+            if match[1].get("terminal") is not None:
+                return web.json_response({"prompt_id": prompt_id, "deleted_from_queue": False,
+                                          "interrupted": False, "receipt_recorded": True})
             result = cancel_director_prompt(prompt_id)
             if result["deleted_from_queue"]:
                 result["receipt_recorded"] = _record_deleted_queue_receipt(get_store(), prompt_id)
+        return web.json_response(result)
+
+    @routes.post(PREFIX + "/assets/reconnect/inspect")
+    @guarded
+    async def inspect_asset_reconnect(request):
+        """Inspect only the selected project slot and an explicitly selected upload."""
+        body = await request.json()
+        result = await asyncio.to_thread(inspect_reconnection, body["project"], body["old_id"],
+                                         body["uploaded"], get_store())
         return web.json_response(result)
 
     @routes.post(PREFIX + "/assets")

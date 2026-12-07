@@ -4,7 +4,6 @@ LOW4 is simple8[:5], LOW20 is full native_flow20, HIGH is its own published
 LBH table. These are not V2 windows. Audio reconciliation delegates to the old
 runner, including its partial-audio migration and locked template prefix.
 """
-from copy import copy
 from dataclasses import dataclass
 import json
 import math
@@ -14,7 +13,7 @@ import comfy.samplers
 
 from .. import sampling
 from ..long_video_dual_model_runner import DualModelSegmentRunner
-from ..long_video_dual_identity import _v2_sampling_identity
+from ..long_video_dual_identity import _v2_sampling_identity, project_dormant_sampling
 from ..vdn_attention_compat import _factory_closure
 from .contracts import StageContext, clear_native_stage_descriptors
 
@@ -147,11 +146,7 @@ def project_identity(model, *, owner=None, key=KEY):
             # unknown executable sampling owners remain nonportable. Never
             # unload the sibling or write into the shared live network.
             _v2_sampling_identity(model.model.model_sampling)
-        view.model = copy(model.model)
-        view.model._modules = dict(model.model._modules)
-        view.model._modules["model_sampling"] = previous
-        view.object_patches_backup = dict(model.object_patches_backup)
-        view.object_patches_backup.pop("model_sampling")
+        project_dormant_sampling(model, view, previous)
     view.object_patches.pop("model_sampling")
     view.remove_attachments(key)
     return view, {"stage_context": owner.context.to_dict(), "model_sampling": json.loads(owner.sampling_json),

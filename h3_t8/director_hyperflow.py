@@ -137,6 +137,8 @@ def apply_hyperflow_graph(graph, shot, sampling, store, seed, d3):
             if selected["mode"] == "custom":
                 for key in ("global_prompt", "local_prompts", "timing_mode", "time_ranges"):
                     plan_inputs[key] = selected[key]
+                if shot.get("reference_board_prompt"):
+                    plan_inputs["global_prompt"] += "\n\n" + shot["reference_board_prompt"]
                 build_prompt_relay_plan(**plan_inputs)
             if reuse:
                 graph[base_inputs["prompt_relay_plan"][0]]["inputs"] = plan_inputs

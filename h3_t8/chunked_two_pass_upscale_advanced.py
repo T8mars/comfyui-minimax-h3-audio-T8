@@ -25,6 +25,7 @@ from .learned_latent_upscale_advanced import (
     learned_upscale_h3_av_latent,
 )
 from .sampling import rebind_dual_clock_sampler
+from . import latent_spatial_geometry as spatial_geometry
 
 
 try:
@@ -536,6 +537,8 @@ def _spatial_resample(
                 tile_height,
                 tile_width,
             )
+            tile_negative = (crop_conditioning(negative,height,width,row,col,tile_height,tile_width)
+                             if negative is not None and plan.get("geometry",{}).get("spatial_plan") else negative)
             sampled_av = sample_piece(
                 piece,
                 tile_conditioning,
@@ -543,7 +546,7 @@ def _spatial_resample(
                 noise,
                 piece_sampler,
                 sigmas,
-                negative,
+                tile_negative,
                 cfg,
                 prepared_noise=prepared_noise,
             )
@@ -698,6 +701,8 @@ def _chunked_source_geometry(source_latent, *, size_mode, scale_by, target_megap
         or audio.ndim != 4 or tuple(audio.shape[:3]) != (1, 32, 2) or audio.shape[-1] < 1
     ):
         raise ValueError("source_latent must be native batch1 H3 video/audio LATENT")
+    if plan := spatial_geometry.pending(source_latent,video):
+        return spatial_geometry.explicit_geometry(video,plan)
     return learned_upscale_geometry(
         int(video.shape[-1]), int(video.shape[-2]), size_mode, float(scale_by),
         float(target_megapixels), int(target_width), int(target_height),
@@ -708,11 +713,17 @@ def _chunked_source_geometry(source_latent, *, size_mode, scale_by, target_megap
 def _validate_chunked_source_geometry(plan, latent):
     # Old serialized plans have no sizing receipt and retain their exact path.
     if not isinstance(plan, dict) or "size_selection" not in plan:
+        if isinstance(latent,dict) and spatial_geometry.PLAN in latent:
+            raise ValueError("同源空间计划需要把同一 planned LATENT 接入 Chunked Plan 的 source_latent")
         return
     selection = plan["size_selection"]
     geometry = plan.get("geometry")
     if not isinstance(selection, dict) or not isinstance(geometry, dict):
         raise ValueError("Chunked Plan sizing receipt is malformed")
+    if geometry.get("spatial_plan") is not None and (
+        not isinstance(latent, dict) or spatial_geometry.PLAN not in latent
+    ):
+        raise ValueError("Chunked Plan spatial geometry requires the same planned LATENT at execution")
     actual = _chunked_source_geometry(latent, **selection)
     if actual != geometry or (plan["target_width"], plan["target_height"]) != (
         actual["output_width"], actual["output_height"]
@@ -1285,11 +1296,15 @@ def execute_chunked_two_pass_upscale(
         raise ValueError("unexpected MiniMax H3 AV latent shapes")
     if video.shape[0] != 1:
         raise ValueError("chunked two-pass currently supports batch 1")
+    explicit=spatial_geometry.pending(latent,video)
+    if explicit is not None:
+        conditioning=spatial_geometry.ensure_conditioning(conditioning,explicit)
+        negative=spatial_geometry.ensure_conditioning(negative,explicit)
 
     inherited_video_mask = None
     target_inherited_video_mask = None
     inherited_mask_report = None
-    if plan["schema"] == PLAN_SCHEMA_MASKED_LOW_SIGMA_V4:
+    if plan["schema"] == PLAN_SCHEMA_MASKED_LOW_SIGMA_V4 or (explicit is not None and latent.get("noise_mask") is not None):
         inherited_video_mask, inherited_mask_report = (
             _normalize_inherited_video_mask(
                 latent,
@@ -1298,16 +1313,17 @@ def execute_chunked_two_pass_upscale(
             )
         )
         if inherited_video_mask is not None:
-            target_inherited_video_mask = _resize_video_mask_spatial_only(
+            target_inherited_video_mask = (spatial_geometry.transform_mask(inherited_video_mask,explicit)[0]
+                if explicit is not None else _resize_video_mask_spatial_only(
                 inherited_video_mask,
                 int(plan["target_height"]) // VAE_DOWNSAMPLE,
                 int(plan["target_width"]) // VAE_DOWNSAMPLE,
-            ).contiguous()
+                )).contiguous()
             inherited_mask_report = dict(inherited_mask_report)
             inherited_mask_report.update(
                 {
                     "target_shape": list(target_inherited_video_mask.shape),
-                    "target_spatial_policy": "nearest_exact_spatial_only",
+                    "target_spatial_policy": "planned_nearest_exact" if explicit is not None else "nearest_exact_spatial_only",
                 }
             )
 
@@ -1356,6 +1372,8 @@ def execute_chunked_two_pass_upscale(
         chunk_latent = {
             "samples": comfy.nested_tensor.NestedTensor((chunk_video, chunk_audio))
         }
+        if explicit is not None:
+            chunk_latent[spatial_geometry.PLAN]=explicit
         chunk_inherited_source_mask = None
         if inherited_video_mask is not None:
             chunk_inherited_source_mask = inherited_video_mask[
@@ -1471,7 +1489,8 @@ def execute_chunked_two_pass_upscale(
             noise,
             sampler,
             sigmas,
-            negative,
+            (reanchor_conditioning(negative,start_frame,end_frame,tuple(chunk_video.shape[-2:]))
+             if explicit is not None and negative is not None else negative),
             cfg,
             chunk_noise_video=(
                 global_video_noise[:, :, start_token:end_token]
@@ -1536,6 +1555,8 @@ def execute_chunked_two_pass_upscale(
     output = {
         "samples": comfy.nested_tensor.NestedTensor((accumulated, audio))
     }
+    if explicit is not None:
+        output[spatial_geometry.APPLIED]=explicit
     report = {
         "schema": "t8.minimax_h3.chunked_two_pass.execution.v1",
         "status": "completed",
@@ -1571,5 +1592,6 @@ def execute_chunked_two_pass_upscale(
             else None
         ),
         "refine_nfe": max(0, int(torch.as_tensor(sigmas).numel()) - 1),
+        **({"spatial_plan":explicit} if explicit is not None else {}),
     }
     return output, _json(report)

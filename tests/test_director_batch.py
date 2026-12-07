@@ -42,16 +42,16 @@ def _create(store, batch_id, project, seed, *, delivery=None):
     return create_batch(store, batch_id, project, seed, plans, {"models": {}, "assets": {}})
 
 
-def _write_video(path, value=25, *, audio_samples=6144):
+def _write_video(path, value=25, *, audio_samples=6144, width=32, height=32):
     with av.open(str(path), "w") as container:
         stream = container.add_stream("mpeg4", rate=24)
-        stream.width = 32
-        stream.height = 32
+        stream.width = width
+        stream.height = height
         stream.pix_fmt = "yuv420p"
         sound = container.add_stream("aac", rate=48000)
         sound.layout = "mono"
         for index in range(3):
-            frame = av.VideoFrame.from_ndarray(np.full((32, 32, 3), value + index, dtype=np.uint8), format="rgb24")
+            frame = av.VideoFrame.from_ndarray(np.full((height, width, 3), value + index, dtype=np.uint8), format="rgb24")
             for packet in stream.encode(frame):
                 container.mux(packet)
         for packet in stream.encode():
@@ -98,6 +98,177 @@ def test_batch_freezes_order_seeds_and_project_and_rejects_id_reuse(tmp_path):
     status = batch_status(store, batch_id, lambda _id: None, output)
     assert status["next_index"] == 0
     assert [row["state"] for row in status["items"]] == ["not_submitted"] * 2
+
+
+def test_exact_attempt_roundtrip_three_selected_shots(tmp_path, monkeypatch):
+    """HTTP contract + on-disk receipts and decoded 0.458752 MP media; no GPU mock-up claim."""
+    import asyncio
+    import sys
+    from types import SimpleNamespace
+    import folder_paths
+    from h3_audio_t8_pkg import director_routes as routes
+    from h3_audio_t8_pkg.director_project import new_project
+
+    handlers, core, queued, cancellations = {}, {}, {}, []
+
+    class Router:
+        def post(self, path):
+            def register(function):
+                handlers[path] = function
+                return function
+            return register
+        get = post
+
+    class Request:
+        def __init__(self, body, prompt_id=None):
+            self.body = body
+            self.match_info = {"batch_id": batch_id, "prompt_id": prompt_id}
+
+        async def json(self):
+            return self.body
+
+    store, batch_id, _, output = _setup(tmp_path)
+    project = new_project()
+    base = project["doc"]["shots"][0]
+    base["simplePrompt"] = "First"
+    for name in ("Unselected", "Middle", "End"):
+        project["doc"]["shots"].append({**base, "id": str(uuid.uuid4()), "simplePrompt": name})
+    first, skipped, middle, end = [row["id"] for row in project["doc"]["shots"]]
+    prompt_base = f"T8_Director/{project['id'][:8]}"
+    plans = [{"seed": seed, "recipe": "director", "report": {}, "sampling": {"mode": "single"},
+              "turbo_lora": None, "shot": {"time": {"delivery_trim_frames": 3, "requested_seconds": .125},
+                                          "canvas": {"width": 896, "height": 512}},
+              "prompt": {"1": {"class_type": "MiniMaxH3SafeAVSaveT8Advanced", "inputs": {
+                  "filename_prefix": f"{prompt_base}/{shot[:8]}"}}}}
+             for shot, seed in ((first, 0), (middle, 11), (end, 22))]
+    batch = create_batch(store, batch_id, project, 1, plans, {"models": {}, "assets": {}},
+                         shot_ids=[end, middle, first], seed_map={first: 0, middle: 11, end: 22})
+    project["doc"]["shots"].reverse()  # Active draft not used to target a frozen attempt.
+    project["doc"]["shots"][0]["simplePrompt"] = "Edited"
+    monkeypatch.setitem(sys.modules, "server", SimpleNamespace(PromptServer=SimpleNamespace(
+        instance=SimpleNamespace(routes=Router()))))
+    monkeypatch.setattr(routes, "_REGISTERED", False)
+    monkeypatch.setattr(routes, "_GENERATE_LOCK", asyncio.Lock())
+    monkeypatch.setattr(routes, "get_store", lambda: store)
+    monkeypatch.setattr(folder_paths, "get_output_directory", lambda: str(output))
+
+    def observe(pid):
+        return core.get(pid, {"prompt_id": pid, "state": "unknown"})
+
+    async def queue(graph, client_id, *, prompt_id):
+        assert prompt_id not in queued
+        queued[prompt_id] = graph
+        core[prompt_id] = {"prompt_id": prompt_id, "state": "queued"}
+        return prompt_id
+
+    def cancel(pid):
+        cancellations.append(pid)
+        state = core[pid]["state"]
+        if state == "queued":
+            del core[pid]
+        return {"prompt_id": pid, "deleted_from_queue": state == "queued", "interrupted": state == "running"}
+
+    monkeypatch.setattr(routes, "queue_director_prompt", queue)
+    monkeypatch.setattr(routes, "director_job_status", observe)
+    monkeypatch.setattr(routes, "cancel_director_prompt", cancel)
+    assert routes.register_director_routes()
+
+    async def dispatch(path, body=None, *, prompt_id=None, http=200):
+        result = await handlers[routes.PREFIX + path](Request(body, prompt_id))
+        assert result.status == http, result.text
+        return json.loads(result.text)
+
+    async def state():
+        return await dispatch("/batches/{batch_id}")
+
+    async def submit(cursor, http=202):
+        return await dispatch("/batches/{batch_id}/continue", {"client_id": "test", "expected_cursor": cursor}, http=http)
+
+    async def retry(cursor, http=200):
+        return await dispatch("/batches/{batch_id}/retry", {"expected_cursor": cursor, "confirm_abandoned": True}, http=http)
+
+    async def stop(prompt_id, http=200):
+        return await dispatch("/jobs/{prompt_id}/cancel", prompt_id=prompt_id, http=http)
+
+    def finish(pid, value):
+        prefix = queued[pid]["1"]["inputs"]["filename_prefix"]
+        path = output / (prefix + "_00001_.mp4")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write_video(path, value, width=896, height=512)
+        core[pid] = {"prompt_id": pid, "state": "success", "outputs": {"save": {"images": [
+            {"type": "output", "filename": path.name, "subfolder": path.parent.relative_to(output).as_posix()}
+        ]}}}
+        return path
+
+    async def scenario():
+        saved = await state()
+        assert saved["attempt_protocol"] == 1 and [r["shot_id"] for r in saved["items"]] == [first, middle, end]
+        assert not queued  # Opening or refreshing does not start work.
+        a0 = saved["next_cursor"]
+        assert (a0["index"], a0["shot_id"], a0["attempt"]) == (0, first, 0)
+        await submit({**a0, "attempt": False}, 409)
+        await stop(str(uuid.uuid4()), 409)
+        assert not cancellations and not queued
+        first_old = (await submit(a0))["prompt_id"]
+        deleted = await stop(first_old)
+        assert deleted["receipt_recorded"] and deleted["deleted_from_queue"]
+        assert (await state())["items"][0]["state"] == "cancelled"
+        a1 = (await retry(a0))["cursor"]
+        await submit(a0, 409)
+        await retry(a0, 409)
+        ready = await state()
+        assert ready["next_cursor"] == a1
+        assert ready["items"][0]["previous_attempts"] == [{"attempt": 0, "request_id": a0["request_id"],
+            "shot_id": first, "prompt_id": first_old, "state": "cancelled", "superseded": True}]
+        response = await submit(a1)
+        assert response["cursor"] == a1 and response["shot_id"] == first and response["seed"] == 0
+        first_pid = response["prompt_id"]
+        assert a1["request_id"] in queued[first_pid]["1"]["inputs"]["filename_prefix"]
+        assert batch["items"][0]["built"]["prompt"] == plans[0]["prompt"]
+        # The wrong prompt's late 100% message does not authorise advancing.
+        core[first_pid] = {"prompt_id": first_old, "state": "success", "progress": {"fraction": 1}}
+        result = await state()
+        assert result["next_cursor"] == a1 and result["items"][0]["state"] == "needs_review"
+        assert result["items"][0]["retry_available"] is False
+        first_path = finish(first_pid, 20)
+        b0 = (await state())["next_cursor"]
+        assert b0["shot_id"] == middle
+        await submit(a1, 409)  # Reconnect can't queue the middle shot with the first response's identity.
+        middle_old = (await submit(b0))["prompt_id"]
+        core[middle_old] = {"prompt_id": middle_old, "state": "running", "progress": {"fraction": 1}}
+        interrupted = await stop(middle_old)
+        assert interrupted["interrupted"] and not interrupted["deleted_from_queue"]
+        await retry(b0, 409)  # Cancellation request isn't terminal.
+        core[middle_old] = {"prompt_id": middle_old, "state": "cancelled", "outputs": {}}
+        b1 = (await retry(b0))["cursor"]
+        core.clear()  # Model a restart: durable success/cancellation remains independently recoverable.
+        resumed = await state()
+        assert resumed["next_cursor"] == b1 and resumed["items"][1]["previous_attempts"][0]["state"] == "cancelled"
+        assert (await dispatch("/jobs/{prompt_id}", prompt_id=middle_old))["state"] == "cancelled"
+        middle_pid = (await submit(b1))["prompt_id"]
+        core[middle_pid] = {"prompt_id": middle_pid, "state": "success", "outputs": {"save": {"images": [
+            {"type": "output", "filename": first_path.name,
+             "subfolder": first_path.parent.relative_to(output).as_posix()}
+        ]}}}
+        wrong_media = await state()
+        assert wrong_media["items"][1]["state"] == "needs_review" and wrong_media["next_cursor"] == b1
+        assert (await dispatch("/jobs/{prompt_id}", prompt_id=middle_pid))["state"] == "needs_review"
+        rows = routes.director_project_results(store, project["id"], observe, output_root=output)["results"]
+        wrong = next(row for row in rows if row["prompt_id"] == middle_pid)
+        assert wrong["state"] == "needs_review" and not wrong["outputs"]
+        finish(middle_pid, 100)
+        c0 = (await state())["next_cursor"]
+        assert c0["shot_id"] == end
+        end_pid = (await submit(c0))["prompt_id"]
+        end_path = finish(end_pid, 170)
+        final = await state()
+        assert final["complete"] and final["next_cursor"] is None and len(queued) == 5
+        assert cancellations == [first_old, middle_old]
+        for row in final["items"]:
+            assert row["media"][0]["width"] * row["media"][0]["height"] >= 400_000
+        assert first_path.is_file() and end_path.is_file() and skipped not in [row["shot_id"] for row in final["items"]]
+
+    asyncio.run(scenario())
 
 
 def test_batch_resumes_only_after_verified_media_and_detects_tampering(tmp_path):

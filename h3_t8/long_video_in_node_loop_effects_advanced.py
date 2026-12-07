@@ -384,6 +384,11 @@ def _json_object(value) -> dict:
     return parsed
 
 
+# Core calls nodes under inference_mode. Its quantized modules can be moved
+# between CPU and GPU between phases here, and their Parameter rewrapping
+# needs version counters. Keep gradients off without changing the caller.
+@torch.inference_mode(False)
+@torch.no_grad()
 def run_long_video_in_node_loop_effects(
     model,
     clip,

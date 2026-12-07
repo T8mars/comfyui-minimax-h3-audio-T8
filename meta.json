@@ -1,4 +1,205 @@
 {
+  "motion_reference_steer_development": {
+    "status": "experimental_opt_in",
+    "nodes": [
+      "MiniMaxH3MotionReferenceSteerEXPT8",
+      "MiniMaxH3MotionReferenceSteerAuditEXPT8"
+    ],
+    "default": "off_identity",
+    "modes": [
+      "off",
+      "full_frame",
+      "feathered_roi",
+      "reference_v"
+    ],
+    "scope": "Query-local visual-reference or neighboring temporal key bias; V gain independently global.",
+    "does_not_lock_unselected_pixels": true,
+    "preserves_current_sampling_and_foreign_owner": true,
+    "guide": "docs/H3_MOTION_REFERENCE_STEER.md",
+    "review_scope": "No general quality certification."
+  },
+  "reference_isolation_development": {
+    "status": "experimental_opt_in",
+    "nodes": [
+      "MiniMaxH3ReferenceIsolationEXPT8",
+      "MiniMaxH3ReferenceIsolationAuditEXPT8"
+    ],
+    "default": "off_identity",
+    "modes": [
+      "off",
+      "isolate",
+      "isolate_host_kv"
+    ],
+    "scope": "Only PackedLayout visual references; changes topology; target continues to read all rows",
+    "cache_policy": "Exact dtype, request-local CPU cache, memory-budget fallback to recompute, nonportable",
+    "existing_approximate_cache_unchanged": true,
+    "native_quality_certified": false,
+    "guide": "docs/H3_REFERENCE_ISOLATION.md",
+    "qualified_geometry": [
+      896,
+      512,
+      124
+    ]
+  },
+  "video_condition_projection_development": {
+    "status": "experimental_opt_in",
+    "node": "MiniMaxH3VideoConditionProjectionEXPT8",
+    "retains_existing_registry_prefix": true,
+    "stock_32b_remains_default": true,
+    "alternatives": {
+      "clipproj_v3_1": "matched per-width real visual connector",
+      "plato_key": "canonical text-only connector"
+    },
+    "registered_nodes": 839,
+    "changes_existing_workflows": false,
+    "changes_model_weights": false,
+    "workflow_folder": "examples/workflows/103-video-projection",
+    "examples": [
+      "examples/workflows/103-video-projection/2026-12-06_H3_4B_双图参考.json",
+      "examples/workflows/103-video-projection/2026-12-06_H3_8B_双图参考.json",
+      "examples/workflows/103-video-projection/2026-12-06_H3_Plato_2B_纯文本.json",
+      "examples/workflows/103-video-projection/2026-12-06_H3_Plato_4B_纯文本.json"
+    ],
+    "documentation": "docs/H3_VIDEO_CONDITION_PROJECTION.md",
+    "human_quality_accepted": false,
+    "coverage_limit": "One fixed bilingual comparison per encoder/profile; not a general visual or audio quality certification."
+  },
+  "pi_h3_development": {
+    "status": "experimental_opt_in",
+    "nodes": [
+      "MiniMaxH3PiH3SetupEXPT8",
+      "MiniMaxH3PiH3DWDSampleEXPT8",
+      "MiniMaxH3PiH3FreezeAudioFinalizeEXPT8",
+      "MiniMaxH3LockedPictureAudioSaveEXPT8"
+    ],
+    "recipe_versions": [
+      "1.0",
+      "1.5"
+    ],
+    "step_choices": [
+      2,
+      4
+    ],
+    "model_name_gating": false,
+    "dwd_retains_av_latent": true,
+    "video_or_audio_default_changes": false,
+    "audio_options": [
+      "native",
+      "pre_frozen",
+      "post_lock_picture"
+    ],
+    "frozen_kv_cache": false,
+    "human_quality_accepted": false,
+    "documentation": [
+      "docs/PI_H3.md"
+    ]
+  },
+  "anyflow2_development": {
+    "status": "experimental_opt_in",
+    "preserved_registered_prefix": 832,
+    "registered_nodes": 834,
+    "nodes": ["MiniMaxH3AnyFlow2FullSetupEXPT8", "MiniMaxH3AnyFlow2SplitSetupEXPT8"],
+    "release_steps": 4,
+    "av_shifts": [12.0, 3.0],
+    "model_name_gating": false,
+    "changes_existing_defaults": false,
+    "human_quality_accepted": false,
+    "documentation": ["docs/ANYFLOW2_H3.md"]
+  },
+  "shot_stability_development": {
+    "status": "experimental_opt_in",
+    "preserved_registered_prefix": 831,
+    "registered_nodes": 832,
+    "node": "MiniMaxH3ShotStabilityDeliveryT8",
+    "delegates_filters": ["Core.VideoDeflicker", "T8.MaskedColorStabilize"],
+    "retimes_media": false,
+    "documentation": ["docs/SHOT_STABILITY.md"]
+  },
+  "blocking_cue_development": {
+    "status": "experimental_opt_in",
+    "preserved_registered_prefix": 828,
+    "registered_nodes": 831,
+    "nodes": ["MiniMaxH3BlockingCuePlanT8", "MiniMaxH3BlockingCueConditionT8", "MiniMaxH3BlockingCueDeliveryT8"],
+    "independent_controls": ["silhouette", "native_audio_cue", "per_target_beats"],
+    "source_pcm_only_in_master": true,
+    "documentation": ["docs/BLOCKING_CUES.md"]
+  },
+  "performance_transfer_development": {
+    "status": "experimental_opt_in",
+    "preserved_registered_prefix": 823,
+    "registered_nodes": 828,
+    "nodes": ["MiniMaxH3PerformancePlanT8", "MiniMaxH3PerformanceConditionT8", "MiniMaxH3PerformanceFinishT8", "MiniMaxH3PerformanceAssembleT8", "MiniMaxH3PerformanceDeliveryT8"],
+    "modes": ["replace_performer", "replace_setting"],
+    "composites_owned_rgb": true,
+    "original_pcm_output_separate_from_model": true,
+    "documentation": ["docs/PERFORMANCE_TRANSFER.md"]
+  },
+  "reframe_development": {
+    "status": "experimental_opt_in",
+    "preserved_registered_prefix": 819,
+    "registered_nodes": 823,
+    "nodes": ["MiniMaxH3ReFrameExactDecodeT8", "MiniMaxH3ReFramePlateT8", "MiniMaxH3ReFrameConditionT8", "MiniMaxH3ReFrameDeliverT8"],
+    "holds_source_rgb_and_input_pcm_in_lossless_master": true,
+    "redistributes_weights": false,
+    "documentation": ["docs/REFRAME_WORKFLOW.md"]
+  },
+  "director_transition_development": {
+    "field": "transitionBinding",
+    "status": "opt_in_adopted_trim_endpoints",
+    "preserves_source_takes_and_audio": true,
+    "insertion_queues_generation": false,
+    "documentation": ["docs/DIRECTOR_TRANSITION.md"]
+  },
+  "sprite_atlas_development": {
+    "node": "MiniMaxH3SpriteAtlasExportT8",
+    "status": "standalone_offline_export",
+    "preserved_registered_prefix": 818,
+    "registered_nodes": 819,
+    "generates_missing_directions": false,
+    "documentation": ["docs/SPRITE_ATLAS.md"]
+  },
+  "long_video_redelivery_development": {
+    "node": "MiniMaxH3LongVideoRecoveryPlanT8",
+    "status": "opt_in_local_render_only",
+    "preserved_registered_prefix": 817,
+    "registered_nodes": 818,
+    "legacy_mode_default": "stream_reencode",
+    "starts_sampling_or_queue": false,
+    "documentation": ["docs/LONG_VIDEO_REDELIVERY.md"]
+  },
+  "av_failure_diagnostics_development": {
+    "status": "phase_diagnostics_on_existing_av_nodes",
+    "original_exception_preserved": true,
+    "new_retry_or_precision_policy": false,
+    "frontend_event_scope": "owning_client_stage_and_code_only",
+    "documentation": ["docs/AV_FAILURE_DIAGNOSTICS.md"]
+  },
+  "runtime_diagnostics_development": {
+    "node": "MiniMaxH3RuntimeDiagnosticsT8Advanced",
+    "status": "opt_in_receipt_observer",
+    "preserved_registered_prefix": 816,
+    "registered_nodes": 817,
+    "mutates_user_settings": false,
+    "scope": "per-phase observed runtime; no quality or speedup claim",
+    "documentation": ["docs/RUNTIME_DIAGNOSTICS.md"]
+  },
+  "prompt_edit_scope_development": {
+    "node": "MiniMaxH3PromptEditScopeT8",
+    "status": "experimental_opt_in",
+    "preserved_registered_prefix": 815,
+    "registered_nodes": 816,
+    "required_for_existing_guidance": false,
+    "scope": "per-stream prediction delta; not pixel or PCM preservation",
+    "documentation": ["docs/PROMPT_EDIT_SCOPE.md"]
+  },
+  "flash_creative_lora_development": {
+    "node": "MiniMaxH3FlashCreativeLoRAT8",
+    "status": "experimental_opt_in",
+    "preserved_registered_prefix": 807,
+    "registered_nodes": 808,
+    "checkpoint_consumer_inseparable_from_schedule": true,
+    "registration_is_not_forward_or_quality_validation": true
+  },
   "motion_qnorm_development": {"node": "MiniMaxH3MotionQNormT8", "status": "experimental", "release_version": "1.108.0", "preserved_nodes": 806, "registered_nodes": 807, "human_review_completed": true, "human_review_pairs": 8, "human_quality_accepted": false, "default_enabled": false},
   "nov05_development": {
     "status": "released_original27_finite_scope_and_exact_selected_media_accepted",
@@ -1414,7 +1615,7 @@
     ]
   },
   "name": "minimax-h3-audio-T8",
-  "version": "1.108.0",
+  "version": "1.109.0",
   "release_1_79_0": {
     "scope": "Dual-MODEL4+learned-upscale+4, KJ/Sol integration, official regular Topaz upscaling, R1 reliability, VDN upstream override coexistence",
     "qualification": "Reviewed two-segment8s prefix-lock sample accepted; old workflow defaults preserved.177 targetedCPU and62 VDN/Core checks passed; no GPU rerun for override gate removal.",

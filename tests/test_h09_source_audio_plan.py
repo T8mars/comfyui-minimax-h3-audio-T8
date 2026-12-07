@@ -90,3 +90,38 @@ def test_plan_content_tamper_and_all_nodes_actual_schemas():
     assert len(registered) == len({node.define_schema().node_id for node in registered})
     for cls in NODES:
         assert cls.define_schema().get_v1_info(cls).name == cls.__name__
+
+
+def test_dialogue_edit_replaces_only_second_speaker_and_leaves_original_continuation():
+    audio = master(44100, 250)
+    a = dict(cue(20000, 65000), id="line-A")
+    b = dict(cue(100000, 135000), id="line-B", role_id="B", text="Second speaker, old line.")
+    cuts = [0, 120, 250]
+    original_continuation, _ = r.make_plan(audio, cuts, [a,b], voices())
+    plan = r.make_dialogue_plan(audio, [a,b], voices())
+    selected = dict(cue_id="line-B", role_id="B", start_sample=102400, end_sample=132400)
+    bypass, receipt = r.repair_dialogue(plan, audio, **selected)
+    assert bypass is audio and receipt["status"] == "original_bypassed"
+    patch = {"waveform": torch.full((1,2,30000), .25), "sample_rate": 44100}
+    output, receipt = r.repair_dialogue(plan, audio, **selected, mode="redo", replacement=patch,
+                                     replacement_role="B", replacement_text="This is the new line.", fade_samples=240)
+    assert receipt["outside_pcm_preserved"] and not receipt["source_continuation_changed"]
+    before, after = audio["waveform"], output["waveform"]
+    assert torch.equal(before[..., :102400].view(torch.int32), after[..., :102400].view(torch.int32))
+    assert torch.equal(before[..., 132400:].view(torch.int32), after[..., 132400:].view(torch.int32))
+    assert torch.equal(after[...,102640:132160], patch["waveform"][...,240:-240])
+    assert torch.equal(after[..., 102400], before[..., 102400])
+    assert not torch.equal(before, after)
+    assert r.window(original_continuation, audio, 0)[2]["final_not_generated"]
+    with pytest.raises(ValueError, match="原续拍计划保留"):
+        r.window(plan, audio, 0)
+    with pytest.raises(ValueError, match="不属于此说话人"):
+        r.repair_dialogue(plan, audio, **{**selected, "role_id": "A"})
+    with pytest.raises(ValueError, match="另一说话人"):
+        r.repair_dialogue(plan, audio, **selected, mode="redo", replacement=patch, replacement_role="A")
+    with pytest.raises(ValueError, match="没有自动截断"):
+        r.repair_dialogue(plan, audio, **selected, mode="redo", replacement={**patch,"sample_rate":48000},
+                         replacement_role="B", replacement_text="Line")
+    overlapping = r.make_dialogue_plan(audio, [{**a,"end_sample":102000},b], voices())
+    with pytest.raises(ValueError, match="保护区重叠"):
+        r.dialogue_selection(overlapping, audio, **selected)

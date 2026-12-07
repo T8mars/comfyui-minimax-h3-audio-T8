@@ -243,6 +243,12 @@ Qwen/ClipProj model weights. Stable MiniMax H3 workflows do not import it; the e
 `ClipProjApply` node and a user-supplied dimension-matched projection matrix are required only by
 explicitly selected ClipProj workflows.
 
+The in-tree optional H3 Video Encoder Projection node uses the ClipProj v3.1 matrix
+format and the canonical Plato's Key text-only connector format. It does not
+require the external ClipProj extension, ship its model weights, or change the
+requirements of the older bridge examples. Sources and model links are listed in
+[H3 video projection](docs/H3_VIDEO_CONDITION_PROJECTION.md).
+
 ## ComfyUI-sol-attn interoperability
 
 The optional Sol-Attn audit and conservative workflow interoperate with a separately installed
@@ -560,3 +566,10 @@ See [H11 source acknowledgements](THIRD_PARTY_NOTICES/H11-SOURCES.md) for Spark-
 ## Creation interfaces and optional IC assets
 
 The extracted LBH 2D model definitions retain the [MIT license](THIRD_PARTY_NOTICES/LBH-2D-LICENSE.txt). IC adapters retain [upstream notices](THIRD_PARTY_NOTICES/IC-UPSTREAM-NOTICE.txt) and the [Apache-2.0 text](THIRD_PARTY_NOTICES/IC-APACHE2.txt). No model or silence-latent weights are bundled; separately obtained assets retain their own model licenses.
+
+## CodecOPSD external research workflow
+
+The optional long-reference comparison uses the separately installed upstream CodecOPSD
+interface and separately acquired weights. No CodecOPSD/SelfLift source, codec binary,
+trained weights or reference media are included. The workflow research directory is
+excluded from the Comfy Registry archive. See [scope and external licenses](docs/H3_CODECOPSD_RESEARCH.md).

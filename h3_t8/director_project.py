@@ -39,6 +39,49 @@ def identity(value):
     return str(parsed)
 
 
+def exact_generation_seed(value):
+    """No bool/truncation/float rounding; keep valid Core uint64 and decimal API strings."""
+    if type(value) is int:
+        seed = value
+    elif type(value) is str and re.fullmatch(r"[+-]?[0-9]+", value.strip()):
+        seed = int(value.strip())
+    elif type(value) is float and math.isfinite(value) and value.is_integer() and 0 <= value <= 2**53-1:
+        seed = int(value)
+    else:
+        raise ValueError("种子必须是可精确表示的非负整数，不能用布尔值、小数或已失去精度的浮点数")
+    if not 0 <= seed < 2**64:
+        raise ValueError("种子超出 64 位无符号整数范围")
+    return seed
+
+
+def generation_project_intent(project):
+    """Normalize known real-valued clocks for retries, not persisted bytes or extension fields."""
+    normalized = deepcopy(project)
+    if not isinstance(normalized, dict) or not isinstance(normalized.get("doc"), dict):
+        return normalized
+
+    def clocks(row, fields):
+        if isinstance(row, dict):
+            for key in fields:
+                value = row.get(key)
+                if (type(value) is float and math.isfinite(value)
+                        and abs(value) <= 2**53-1 and value.is_integer()):
+                    row[key] = int(value)
+
+    doc = normalized["doc"]
+    shots = doc.get("shots")
+    if isinstance(shots, list):
+        for shot in shots:
+            if not isinstance(shot, dict):
+                continue
+            clocks(shot, ("duration", "manualDuration", "start", "end"))
+            events = shot.get("events")
+            if isinstance(events, list):
+                for event in events:
+                    clocks(event, ("start", "end"))
+    return normalized
+
+
 def canonical(value):
     return json.dumps(
         value,
@@ -300,6 +343,9 @@ def validate_project(value):
     ids = []
     for shot in doc["shots"]:
         ids.append(identity(shot.get("id")))
+        if "transitionBinding" in shot:
+            from .director_transition import validate_binding
+            validate_binding(shot["transitionBinding"])
         validate_keyframes(shot.get(KEYFRAME_FIELD), identity)
         validate_controls(shot.get(CONTROL_FIELD), identity)
         effective_sampling(doc, shot)
@@ -369,6 +415,14 @@ def validate_project(value):
     validate_project_library(project, validate_project, new_project)
     from .director_radar import validate_fields
     validate_fields(project)
+    from .director_scene_continuity import FIELD as CONTINUITY_FIELD, validate_ledger
+    if CONTINUITY_FIELD in doc:
+        validate_ledger(doc[CONTINUITY_FIELD])
+    from .director_reference_board import validate as validate_reference_boards
+    validate_reference_boards(project, identity)
+    if 'rhythmCutDraft' in doc:
+        from .director_rhythm_film import validate_draft
+        validate_draft(doc['rhythmCutDraft'])
     canonical(
         project
     )  # Reject NaN even in extra fields; unknown fields otherwise preserved.
@@ -395,6 +449,39 @@ def referenced_assets(project, *, evidence_context=None, include_controls=True):
     from .director_radar import dependency_media
     result.update(dependency_media(evidence_context or project, project['doc']['shots']))
     return result
+
+
+def require_asset_binding(declared, registered):
+    """A portable project can omit legacy metadata, but cannot replace claimed bytes by UUID."""
+    for field in ("sha256", "size", "kind"):
+        value = declared.get(field)
+        # The v0/v1 formats did not require a file digest or size.
+        if value is None or (field == "size" and type(value) is int and value == 0):
+            continue
+        if type(value) is not type(registered.get(field)) or value != registered.get(field):
+            raise ValueError("项目素材声明与本地登记的内容不一致；请按文件内容重新关联")
+
+
+def inspect_reconnection(project, old_id, uploaded, store):
+    """Compare one user-selected upload with the content pinned by this project."""
+    project = validate_project(project)
+    old_id, next_id = identity(old_id), identity(uploaded.get("id"))
+    current_assets = {row["id"]: row for row in project["assets"]}
+    old = current_assets.get(old_id)
+    if old is None:
+        raise ValueError("原素材不在本项目；没有修改素材引用")
+    new = store.asset(next_id, verify=True)
+    if uploaded.get("sha256") != new["sha256"] or uploaded.get("size") != new["size"]:
+        raise ValueError("所选文件已变化；请重新选择")
+    if old.get("kind") is not None and old["kind"] != new["kind"]:
+        raise ValueError("重新关联须使用同一种媒体")
+    fields = ("name", "kind", "sha256", "size", "width", "height", "duration", "has_audio")
+    digest = old.get("sha256")
+    known = isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest)
+    relation = "exact" if known and digest == new["sha256"] else "different" if known else "legacy_unverified"
+    return {"project_id": project["id"], "old_id": old_id, "new_id": next_id, "relation": relation,
+            "old": {key: old.get(key) for key in fields}, "new": {key: new.get(key) for key in fields},
+            "matching_name": old.get("name") == new["name"], "changed_reference_bytes": relation != "exact"}
 
 
 class ProjectStore:
@@ -597,9 +684,19 @@ class ProjectStore:
 
             def saved_asset(asset):
                 try:
-                    return self.asset(
-                        asset["id"], allow_missing=asset["id"] not in referenced
-                    )
+                    used = asset["id"] in referenced
+                    actual = self.asset(asset["id"], allow_missing=not used)
+                    try:
+                        require_asset_binding(asset, actual)
+                    except ValueError:
+                        if used:
+                            raise
+                        # Keep the portable name, kind and content identity for
+                        # an intentional rebind, never the other file's path.
+                        binding = {k: asset[k] for k in ("id", "name", "kind", "sha256", "size") if k in asset}
+                        return {**binding, "server_path": None, "missing": True,
+                                "unavailable_reason": "project_binding_mismatch"}
+                    return actual
                 except FileNotFoundError:
                     if asset["id"] in referenced:
                         raise ValueError("服务端素材清单已缺失，请显式重连") from None
@@ -660,6 +757,7 @@ def compile_project(value, store=None, *, shot_id=None, candidate_context=None):
         project["current"] = shot_id
     assets = {a["id"]: a for a in project["assets"]}
     errors, warnings, shots = [], [], []
+    verified_assets = set()
     referenced = referenced_assets(project, evidence_context=candidate_project, include_controls=False)
     for selected_shot in project["doc"]["shots"]:
         for stage in _control_stages(project["doc"], selected_shot):
@@ -667,11 +765,15 @@ def compile_project(value, store=None, *, shot_id=None, candidate_context=None):
     for asset_id in assets:
         if store:
             try:
-                assets[asset_id] = store.asset(asset_id, verify=True)
+                actual = store.asset(asset_id, verify=True)
+                require_asset_binding(assets[asset_id], actual)
+                assets[asset_id] = actual
+                verified_assets.add(asset_id)
             except (ValueError, OSError) as error:
                 (errors if asset_id in referenced else warnings).append(
                     {"asset_id": asset_id, "message": str(error)}
                 )
+                assets[asset_id] = {**assets[asset_id], "server_path": None}
         asset = assets[asset_id]
         if asset.get("kind") not in {"image", "video", "audio"}:
             (errors if shot_id is None or asset_id in referenced else warnings).append(
@@ -685,6 +787,17 @@ def compile_project(value, store=None, *, shot_id=None, candidate_context=None):
         def fail(message, field="source"):
             number, name = shot_positions[sid]
             errors.append({"shot_id": sid, "shot_number": number, "shot_name": name, "field": field, "message": message})
+
+        transition_binding = None
+        if "transitionBinding" in shot:
+            from .director_transition import verify_transition
+            try:
+                transition_binding = verify_transition(candidate_project, shot, assets, store)
+                if transition_binding is None:
+                    warnings.append({"shot_id": sid, "field": "transitionBinding",
+                                     "message": "本次只检查过渡镜草稿，未核验服务端冻结来源。"})
+            except (FileNotFoundError, OSError, ValueError, KeyError, TypeError) as error:
+                fail(f"过渡镜来源已旧或不可核验：{error}。请重新取左右端点，或解除来源绑定后手动使用图片。", "transitionBinding")
 
         try:
             clock = shot_clock(shot, assets)
@@ -726,6 +839,17 @@ def compile_project(value, store=None, *, shot_id=None, candidate_context=None):
         refs = list(
             dict.fromkeys(shared + (shot["refs"] if shot["mode"] != "text" else []))
         )
+        from .director_reference_board import LINKS as BOARD_LINKS, prompt_hint, shot_cells
+        board_cells, board_errors = shot_cells(doc, shot, assets)
+        for message in board_errors:
+            fail(message, BOARD_LINKS)
+        for _, cell in board_cells:
+            aid = cell["asset_id"]
+            if aid in (shot.get("first") if shot["mode"] in {"first", "ends"} else None,
+                       shot.get("last") if shot["mode"] == "ends" else None) or aid in keyframe_asset_ids(shot):
+                fail("参考板原图也是时序关键帧；请为参考板选择独立图片", BOARD_LINKS)
+            elif aid not in refs:
+                refs.append(aid)
         first = shot.get("first") if shot["mode"] in {"first", "ends"} else None
         last = shot.get("last") if shot["mode"] == "ends" else None
         recording_middle = shot["sound"] == "record" and shot["mode"] == "first" and first
@@ -880,11 +1004,14 @@ def compile_project(value, store=None, *, shot_id=None, candidate_context=None):
             and shot["sound"] != "record"
         ):
             fail("请填写本镜提示词", "prompt")
+        board_prompt = "\n".join(prompt_hint(purpose, cell, id_to_native[cell["asset_id"]], assets[cell["asset_id"]])
+                                 for purpose, cell in board_cells if cell["asset_id"] in id_to_native)
         prompt = "\n\n".join(
             x
             for x in (
                 global_text,
                 local,
+                board_prompt,
                 "\n\n".join(f"[{e['start']}–{e['end']}秒] {e['text']}" for e in events),
             )
             if x
@@ -936,7 +1063,7 @@ def compile_project(value, store=None, *, shot_id=None, candidate_context=None):
                     "state": "planned_not_processed",
                 }
             )
-            if store and a.get("kind") == "image":
+            if store and aid in verified_assets and a.get("kind") == "image":
                 try:
                     prepared = store.prepare_image(aid, width, height)
                     preprocess[-1].update(state="cpu_processed", actual_input=prepared)
@@ -999,6 +1126,7 @@ def compile_project(value, store=None, *, shot_id=None, candidate_context=None):
                 },
                 "global_prompt": global_text,
                 "local_prompt": local,
+                **({"reference_board_prompt": board_prompt} if board_prompt else {}),
                 "events": events,
                 "timeline_start": timeline_start,
                 "timeline_end": timeline_start + duration,
@@ -1039,6 +1167,8 @@ def compile_project(value, store=None, *, shot_id=None, candidate_context=None):
             shots[-1]["keyframe_endpoints"] = {
                 "first_frame_index": clock["delivery_start_frame"] if first else -1,
                 "last_frame_index": clock["delivery_end_frame"] - 1 if last else -1}
+        if transition_binding is not None:
+            shots[-1]["transition_binding"] = transition_binding
         if shot.get(KEYFRAME_FIELD) is not None:
             shots[-1]["middle_keyframes"] = middle
             for item in middle:
@@ -1047,6 +1177,31 @@ def compile_project(value, store=None, *, shot_id=None, candidate_context=None):
                         "message": f"关键帧{item['id']}位于生成帧{item['frame_index']}，不在最终交付范围；保留显式生成时轴选择"})
         if controls:
             shots[-1]["control_regions"] = controls
+        if store is not None:
+            # Show the actual loader input, not the possibly differently numbered tray.
+            # First/last files use the letterboxed SHA, while approval also pins the source bytes.
+            rows = []
+            timeline_by_role = {(aid, role, keyframe_id): frame for aid, role, keyframe_id, frame in timeline_images}
+            for item in media:
+                source = assets.get(item["asset_id"], {})
+                verified = item["asset_id"] in verified_assets and bool(item.get("server_path"))
+                rows.append({**{key: item[key] for key in ("asset_id", "role", "native", "keyframe_id") if key in item},
+                             "name": source.get("name"),
+                             "frame_index": timeline_by_role.get((item["asset_id"], item["role"], item.get("keyframe_id"))),
+                             "source_sha256": source.get("sha256") if verified else None,
+                             "input_sha256": item.get("sha256") if verified else None,
+                             "path": item.get("server_path") if verified else None,
+                             "state": "bytes_verified" if verified else "unavailable"})
+            input_binding = {"slots": rows, "prompt": prompt, "audio_selection": shots[-1]["audio_selection"]}
+            identity_slots = [{key: row.get(key) for key in ("role", "native", "source_sha256", "input_sha256", "frame_index")}
+                              for row in rows]
+            selection = shots[-1]["audio_selection"]
+            shots[-1]["reference_submission"] = {
+                **input_binding, "scope": "compiler_inputs_not_gpu_observation",
+                "content_sha256": sha({"slots": identity_slots, "prompt": prompt,
+                                       "audio_range": [selection["start"], selection["end"]] if selection else None})
+                                  if all(row["state"] == "bytes_verified" for row in rows) else None,
+            }
         timeline_start += duration
     report = {
         "schema": "t8.minimax_h3.director_compilation.v1",

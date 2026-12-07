@@ -35,8 +35,128 @@ def _output_path(value):
     return path.parent.resolve(strict=True) / path.name
 
 
-def inspect(path):
-    """Exact former director_film.inspect_media decoding and measurements."""
+def _new_array_path(value):
+    path = Path(value)
+    if (not path.is_absolute() or path.suffix.lower() != '.npy' or not path.parent.is_dir()
+            or path.exists() or path.is_symlink()):
+        raise ValueError('PCM 输出必须是独立的新绝对 NPY 路径')
+    return path
+
+
+def _rational(value):
+    return {'num': value.numerator, 'den': value.denominator}
+
+
+def dialogue_audio(path, target):
+    """Decode one complete track to planar float32 without rate/channel conversion."""
+    import av
+    import numpy as np
+
+    with av.open(str(path)) as src:
+        if len(src.streams.audio) != 1:
+            raise ValueError('对白需要唯一确定的音轨，不自动猜选')
+        stream = src.streams.audio[0]
+        stream.codec_context.thread_count = 1
+        rate, channels = stream.codec_context.sample_rate, stream.codec_context.channels
+        if not 8000 <= rate <= 192000 or channels not in (1,2):
+            raise ValueError('对白编辑保留原声道和采样率，需单/双声道 8–192 kHz')
+        converter = av.AudioResampler(format='fltp', layout=stream.codec_context.layout, rate=rate)
+        first = last = None
+        decoded_count = 0
+        arrays = []
+        for frame in src.decode(stream):
+            if frame.pts is None or not frame.time_base or frame.sample_rate != rate or len(frame.layout.channels) != channels:
+                raise ValueError('原音轨缺少连续 PTS 或中途更改声道/采样率')
+            at = Fraction(frame.pts) * frame.time_base
+            if first is None:
+                first = at
+            if last is not None and abs(at-last) > Fraction(1, rate):
+                raise ValueError('音轨存在 PTS 间隙，未移位或暗中补静音')
+            decoded_count += frame.samples
+            if decoded_count * channels * 4 > 256*1024**2:
+                raise ValueError('PCM 超出源音频编辑缓冲区；原轨未改动')
+            last = at + Fraction(frame.samples, rate)
+            for result in converter.resample(frame):
+                arrays.append(result.to_ndarray())
+        for result in converter.resample(None):
+            arrays.append(result.to_ndarray())
+    if first is None or not arrays:
+        raise ValueError('音轨没有解码样本')
+    pcm = np.concatenate(arrays, axis=-1)
+    if pcm.shape != (channels,decoded_count) or pcm.dtype != np.float32 or not np.isfinite(pcm).all():
+        raise ValueError('PCM 格式转换没有保持原音轨样本数量或格式')
+    with target.open('xb') as out:
+        np.save(out, pcm, allow_pickle=False)
+    return {'sample_rate': rate, 'channels': channels, 'samples': decoded_count,
+            'first_time': _rational(first), 'end_time': _rational(last),
+            'pcm_sha256': hashlib.sha256(memoryview(np.ascontiguousarray(pcm)).cast('B')).hexdigest()}
+
+
+def dialogue_picture(path):
+    """Hash every decoded picture plus an independent rational timestamp digest."""
+    import av
+
+    with av.open(str(path)) as source:
+        if len(source.streams.video) != 1 or not source.streams.video[0].average_rate:
+            raise ValueError('对白需要有可核对帧率的唯一画面轨')
+        video = source.streams.video[0]
+        video.codec_context.thread_count = 1
+        fps = Fraction(video.average_rate)
+        previous = first = None
+        frames = 0
+        picture, timing = hashlib.sha256(), hashlib.sha256()
+        geometry = None
+        for frame in source.decode(video):
+            if frame.pts is None or not frame.time_base or frame.time_base <= 0:
+                raise ValueError('画面缺少可核对的逐帧时间')
+            at = Fraction(frame.pts) * frame.time_base
+            if first is None:
+                first = at
+            if (previous is not None and at <= previous) or abs(at-first-frames/fps) > frame.time_base/2:
+                raise ValueError('画面不是稳定的实测帧网格；没有擅自补帧或改变时钟')
+            if geometry is None:
+                geometry = (frame.width,frame.height)
+            if geometry != (frame.width,frame.height):
+                raise ValueError('画幅中途改变，无法生成确定的画面保护回执')
+            previous = at
+            frames += 1
+            picture.update(frame.to_ndarray(format='rgb24').tobytes())
+            timing.update(f'{at.numerator}/{at.denominator}\n'.encode('ascii'))
+        if not frames:
+            raise ValueError('视频没有解码画面')
+    return {'fps': _rational(fps), 'frames': frames, 'first_time': _rational(first),
+            'end_time': _rational(previous + 1/fps), 'width': geometry[0], 'height': geometry[1],
+            'pixel_sha256': picture.hexdigest(), 'pts_sha256': timing.hexdigest()}
+
+
+def _delivery_colour(frame):
+    """Read decoded pixel metadata, not defaults guessed from raster size."""
+    return {key: int(value) if value is not None else None for key, value in (
+        ('matrix', getattr(frame, 'colorspace', None)),
+        ('primaries', getattr(frame, 'color_primaries', None)),
+        ('transfer', getattr(frame, 'color_trc', None)),
+        ('range', getattr(frame, 'color_range', None)))}
+
+
+def video_colour_probe(path):
+    """Separate container/context defaults from the actual decoded first picture."""
+    import av
+
+    with av.open(str(path)) as source:
+        video = next(iter(source.streams.video), None)
+        if video is None:
+            raise ValueError('colour probe requires a video track')
+        video.codec_context.thread_count = 1
+        header = _delivery_colour(video.codec_context)
+        first = next(source.decode(video), None)
+        if first is None:
+            raise ValueError('colour probe could not decode the first picture')
+        return {'stream': header, 'decoded': _delivery_colour(first),
+                'pixel_format': first.format.name, 'bit_depth': max(c.bits for c in first.format.components)}
+
+
+def inspect(path, *, delivery_format=False):
+    """Keep the existing compact inspect contract; add a native delivery receipt on request."""
     import av
 
     with av.open(str(path)) as container:
@@ -49,6 +169,11 @@ def inspect(path):
         video.codec_context.thread_count = 1
         count, first_time, last_time = 0, None, None
         width, height = video.width, video.height
+        if delivery_format:
+            fps_exact = Fraction(video.average_rate)
+            pts = hashlib.sha256()
+            first_rgb = last_frame = signature = None
+            sar = Fraction(video.sample_aspect_ratio or 1)
         for frame in container.decode(video):
             if frame.width != width or frame.height != height:
                 raise ValueError('视频中途改变画幅')
@@ -58,6 +183,23 @@ def inspect(path):
                 if first_time is None:
                     first_time = frame.time
                 last_time = frame.time
+            if delivery_format:
+                if frame.pts is None or not frame.time_base or frame.time_base <= 0:
+                    raise ValueError('AV delivery missing decoded video PTS')
+                at = frame.pts * Fraction(frame.time_base)
+                if abs(at - Fraction(count, 1) / fps_exact) > Fraction(frame.time_base) / 2:
+                    raise ValueError('AV delivery decoded video is not on the zero-origin CFR grid')
+                pts.update(f'{at.numerator}/{at.denominator}\n'.encode('ascii'))
+                rotation = getattr(frame, 'rotation', None)
+                crop = [getattr(frame, f'crop_{side}', None) for side in ('left','top','right','bottom')]
+                current = (frame.format.name, _delivery_colour(frame), rotation, crop)
+                if signature is None:
+                    signature = current
+                    first_rgb = hashlib.sha256(frame.to_ndarray(format='rgb24').tobytes()).hexdigest()
+                    first_pts = at
+                if current != signature:
+                    raise ValueError('AV delivery changes display or colour format midstream')
+                last_frame, last_pts = frame, at
             count += 1
         if count < 1 or width < 1 or height < 1:
             raise ValueError('视频没有完整可解码画面')
@@ -67,17 +209,68 @@ def inspect(path):
             raise ValueError('暂不支持变帧率成片；请先转换为恒定帧率')
         evidence = {'width': width, 'height': height, 'frames': count, 'fps': fps,
                     'duration': duration, 'video_codec': video.codec_context.name}
+        if delivery_format:
+            fmt, colour, rotation, crop = signature
+            codec = video.codec_context
+            video_details = {
+                'pixel_format': fmt, 'bit_depth': max(c.bits for c in last_frame.format.components),
+                'coded_size': [codec.coded_width or width, codec.coded_height or height],
+                'visible_size': [width, height],
+                'crop_offsets_ltrb': crop if all(x is not None for x in crop) else None,
+                'sample_aspect_ratio': _rational(sar), 'sample_aspect_ratio_explicit': bool(video.sample_aspect_ratio),
+                'stream_rotate_tag': int(float(video.metadata.get('rotate', 0))),
+                'display_rotation_degrees': rotation, 'colour_codes': colour,
+                'frame_rate': _rational(fps_exact), 'container_time_base': _rational(Fraction(video.time_base)),
+                'first_time': _rational(first_pts), 'last_time': _rational(last_pts),
+                'end_time': _rational(last_pts + 1 / fps_exact), 'pts_sha256': pts.hexdigest(),
+                'first_rgb24_sha256': first_rgb,
+                'last_rgb24_sha256': hashlib.sha256(last_frame.to_ndarray(format='rgb24').tobytes()).hexdigest(),
+            }
     with av.open(str(path)) as container:
         audio = next(iter(container.streams.audio), None)
         samples = 0
         if audio is not None:
             audio.codec_context.thread_count = 1
-            samples = sum(frame.samples for frame in container.decode(audio))
+            if delivery_format:
+                import numpy as np
+                first = end = sample_format = None
+                pcm, pts = hashlib.sha256(), hashlib.sha256()
+                channel_labels = [row.name for row in audio.layout.channels]
+                for frame in container.decode(audio):
+                    if (frame.pts is None or not frame.time_base or frame.time_base <= 0 or
+                            frame.sample_rate != audio.rate or
+                            [row.name for row in frame.layout.channels] != channel_labels):
+                        raise ValueError('AV delivery missing decoded audio PTS or changes audio layout')
+                    at = frame.pts * Fraction(frame.time_base)
+                    if (first is None and at != 0) or (end is not None and at != end):
+                        raise ValueError('AV delivery decoded PCM is not continuous from zero')
+                    if first is None:
+                        first, sample_format = at, frame.format.name
+                    if frame.format.name != sample_format:
+                        raise ValueError('AV delivery changes decoded PCM sample format')
+                    end = at + Fraction(frame.samples, audio.rate)
+                    array = frame.to_ndarray()
+                    if not np.isfinite(array).all():
+                        raise ValueError('AV delivery nonfinite decoded PCM')
+                    # Canonical sample order within a fixed layout; no resample.
+                    pcm.update((array.T.copy() if frame.format.is_planar else array).tobytes())
+                    pts.update(f'{at.numerator}/{at.denominator}:{frame.samples}\n'.encode('ascii'))
+                    samples += frame.samples
+                if first is not None:
+                    audio_details = {'codec': audio.codec_context.name, 'decoded_sample_format': sample_format,
+                                     'channels': channel_labels, 'decoded_samples': samples, 'sample_rate': audio.rate,
+                                     'first_time': _rational(first), 'decoded_end_time': _rational(end),
+                                     'container_time_base': _rational(Fraction(audio.time_base)),
+                                     'pts_sha256': pts.hexdigest(), 'decoded_pcm_sha256': pcm.hexdigest()}
+            else:
+                samples = sum(frame.samples for frame in container.decode(audio))
             if samples <= 0 or not audio.rate:
                 raise ValueError('音频轨道无法完整解码')
         evidence.update(has_audio=audio is not None, audio_samples=samples,
                         audio_rate=audio.rate if audio else None,
                         audio_channels=len(audio.layout.channels) if audio else 0)
+    if delivery_format:
+        return {'media': evidence, 'video': video_details, 'audio': audio_details if audio is not None else None}
     return evidence
 
 
@@ -373,13 +566,75 @@ def external_tail(path, start, end, include_audio, output):
             'audio_format': 'float32_planar_no_rate_or_channel_change' if include_audio else None}
 
 
+def editorial_clock(path):
+    """Keep embedded source timecode separate from the media's decoded PTS."""
+    import av
+    import re
+
+    evidence = external(path)
+    with av.open(str(path)) as container:
+        tags = {value for metadata in [container.metadata, *(s.metadata for s in container.streams if s.type in ('video','data'))]
+                for key,value in metadata.items() if key.casefold()=='timecode'}
+    if len(tags)>1:
+        raise ValueError('源文件内嵌时码冲突，不能确定 EDL 源入出点')
+    origin = 0
+    if tags:
+        match = re.fullmatch(r'(\d{2}):(\d{2}):(\d{2}):(\d{2})', tags.pop(), flags=re.ASCII)
+        if match is None:
+            raise ValueError('源文件内嵌时码不是明确的非丢帧时码')
+        h,m,s,f = map(int, match.groups())
+        if h>=24 or m>=60 or s>=60 or f>=24:
+            raise ValueError('24fps 源文件的内嵌时码超出范围')
+        origin = ((h*60+m)*60+s)*24+f
+    return {'evidence': evidence, 'source_timecode_start_frame': origin}
+
+
+def mix_pcm_clock(path):
+    """Stream-verify the actual sample clock before aligning an imported stem."""
+    import av
+
+    with av.open(str(path)) as src:
+        if len(src.streams.audio)!=1:
+            raise ValueError('混音素材需要唯一可选择的音轨，不自动猜测多音轨来源')
+        stream=src.streams.audio[0]
+        stream.codec_context.thread_count=1
+        rate,channels=stream.codec_context.sample_rate,stream.codec_context.channels
+        if not rate or not channels:
+            raise ValueError('混音音轨缺少采样率或声道')
+        first=last=None
+        total=0
+        points=hashlib.sha256()
+        for frame in src.decode(stream):
+            if (frame.pts is None or not frame.time_base or frame.time_base<=0
+                    or frame.sample_rate!=rate or len(frame.layout.channels)!=channels or frame.samples<=0):
+                raise ValueError('混音音轨缺少连续 PTS 或中途改变采样率、声道')
+            at=Fraction(frame.pts)*frame.time_base
+            if first is None:
+                first=at
+            if last is not None and abs(at-last)>Fraction(1,rate):
+                raise ValueError('独立音轨有 PTS 间隙或重叠；请先另存校准版本，不暗中跳样本')
+            last=at+Fraction(frame.samples,rate)
+            total+=frame.samples
+            points.update(f'{at.numerator}/{at.denominator}:{frame.samples}\n'.encode('ascii'))
+        if first is None:
+            raise ValueError('混音音轨没有可读样本')
+        return {'sample_rate':rate,'channels':channels,'samples':total,'first_time':_rational(first),
+                'end_time':_rational(last),'pts_sha256':points.hexdigest()}
+
+
 _KEYS = {
     'inspect': {'op', 'path'}, 'batch': {'op', 'path'}, 'metadata': {'op', 'path'},
     'source_timing': {'op', 'path'},
     'external': {'op', 'path'},
+    'editorial_clock': {'op', 'path'},
+    'mix_pcm_clock': {'op', 'path'},
     'external_tail': {'op', 'path', 'start_frame', 'end_frame', 'include_audio', 'output_npz'},
+    'delivery_readback': {'op', 'path'},
+    'video_colour_probe': {'op', 'path'},
     'validate': {'op', 'path', 'kind'},
     'frame': {'op', 'path', 'frame_number', 'output_png'},
+    'dialogue_audio': {'op', 'path', 'output_npy'},
+    'dialogue_picture': {'op', 'path'},
 }
 
 
@@ -390,6 +645,18 @@ def dispatch(request):
     if not isinstance(op, str) or op not in _KEYS or set(request) != _KEYS[op]:
         raise ValueError('媒体请求操作或字段无效')
     path = _input_path(request['path'])
+    if op == 'delivery_readback':
+        return inspect(path, delivery_format=True)
+    if op == 'video_colour_probe':
+        return video_colour_probe(path)
+    if op == 'dialogue_audio':
+        return dialogue_audio(path, _new_array_path(request['output_npy']))
+    if op == 'dialogue_picture':
+        return dialogue_picture(path)
+    if op == 'editorial_clock':
+        return editorial_clock(path)
+    if op == 'mix_pcm_clock':
+        return mix_pcm_clock(path)
     if op == 'external_tail':
         start, end, include = (request[key] for key in ('start_frame', 'end_frame', 'include_audio'))
         if (type(start) is not int or type(end) is not int or not 0 <= start < end <= 5_000_000

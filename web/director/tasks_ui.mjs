@@ -16,11 +16,18 @@ export function createTaskDrawer(root, ctx) {
     }
     function paint(data){
         const batch=data.batch;
-        const frozen=batch?`<section><h4>冻结批次 · ${batch.items.filter(row=>row.state==='success').length}/${batch.items.length}</h4><p class="o-tip">提交时顺序与种子固定。继续或暂停请使用底栏；本列表不会提交任务。</p><ol>${batch.items.map((row,i)=>`<li>批次 ${i+1} · ${locate(row.shot_id)} · ${ctx.escape(ctx.label(row.state))}</li>`).join('')}</ol></section>`:'';
+        function attemptHistory(row){
+            if(!row.previous_attempts?.length)return '';
+            return `<details data-task-history="${ctx.escape(row.shot_id)}"><summary>历史尝试（${row.previous_attempts.length}）</summary><ul>${row.previous_attempts.map(attempt=>`<li>第 ${attempt.attempt+1} 次 · ${ctx.escape(ctx.label(attempt.state))} · 已被新尝试替代 <small title="${ctx.escape(attempt.request_id)}">请求 ${ctx.escape(attempt.request_id.slice(0,8))}</small></li>`).join('')}</ul></details>`;
+        }
+        const frozen=batch?`<section><h4>冻结批次 · ${batch.items.filter(row=>row.state==='success').length}/${batch.items.length}</h4><p class="o-tip">提交时顺序与种子固定。继续或暂停请使用底栏；本列表不会提交任务。</p><ol>${batch.items.map((row,i)=>`<li>批次 ${i+1} · ${locate(row.shot_id)} · ${ctx.escape(ctx.label(row.state))}${Number.isInteger(row.attempt)?` · 第 ${row.attempt+1} 次`:''}${attemptHistory(row)}</li>`).join('')}</ol></section>`:'';
         const content=frozen+(data.batchError?`<p class="o-warning">旧批次暂不可读：${ctx.escape(data.batchError)}。未重发。</p>`:'')+`<ul class="w-task-list">${data.records.map(row=>`<li>${locate(row.shot_id)}<span>${ctx.escape(ctx.label(row.state))}</span><small>${row.submitted_at?ctx.escape(new Date(row.submitted_at*1000).toLocaleString()):'时间未记录'}</small></li>`).join('')||'<li>尚无生成记录。</li>'}</ul>`;
         if(rendered===content)return;
         const focus=document.activeElement?.dataset.taskLocate,scroll=body.scrollTop;
-        body.innerHTML=content;rendered=content;body.scrollTop=scroll;
+        const openHistory=new Set([...body.querySelectorAll('[data-task-history][open]')].map(item=>item.dataset.taskHistory));
+        body.innerHTML=content;rendered=content;
+        for(const item of body.querySelectorAll('[data-task-history]'))item.open=openHistory.has(item.dataset.taskHistory);
+        body.scrollTop=scroll;
         if(focus)[...body.querySelectorAll('[data-task-locate]')].find(button=>button.dataset.taskLocate===focus)?.focus({preventScroll:true});
     }
     async function refresh(){

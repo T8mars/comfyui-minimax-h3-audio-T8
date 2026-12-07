@@ -5,6 +5,7 @@ sampled audio. No RGB/latent crossfade is introduced here.
 """
 from __future__ import annotations
 
+from collections import deque
 import json
 
 import torch
@@ -14,6 +15,7 @@ import comfy.nested_tensor
 
 from . import chunked_two_pass_upscale_advanced as legacy
 from .learned_latent_upscale_advanced import UPSTREAM_REFINE_VIDEO_SIGMAS
+from . import latent_spatial_geometry as spatial
 from .sampling import rebind_dual_clock_sampler
 
 
@@ -116,10 +118,30 @@ def _restore_zero_mask(result, source, mask):
     return torch.where(protected, source, result), stats
 
 
+def _bisect_cuda_oom_window(start, stop, frontier, overlap_frames):
+    # A complete native temporal group is five tokens / seventeen frames.
+    context = (overlap_frames // 17) * 5
+    if not context:
+        return ()
+    candidates = [end for end in range(start + context + 5, stop, 5)
+                  if end > frontier]
+    if not candidates:
+        return ()
+    center = min(candidates, key=lambda end: max(end - start, stop - end + context))
+    right_start = center - context
+    left = (start, legacy.frames_for_tokens(start), center, legacy.frames_for_tokens(center))
+    right = (right_start, legacy.frames_for_tokens(right_start), stop, legacy.frames_for_tokens(stop))
+    return left, right
+
+
 def execute_standard_chunked(model, conditioning, latent, noise, sampler, sigmas,
                              plan, negative=None, cfg=1.0):
     # Re-validate the contract before any learned-network/model execution.
     checked = standard_plan(plan, json.dumps(plan.get('parity_report')))
+    retry_oom = plan.get('retry_cuda_oom', False)
+    if type(retry_oom) is not bool:
+        raise ValueError('retry_cuda_oom must be a boolean')
+    can_retry_oom = retry_oom and getattr(getattr(model, 'load_device', None), 'type', None) == 'cuda'
     function = getattr(sampler, 'sampler_function', None)
     if getattr(function, '__name__', '') != 'sample_minimax_h3_dual_clock_euler':
         raise ValueError('Standard joint temporal 4+4 requires the T8 dual-clock Euler sampler')
@@ -138,6 +160,10 @@ def execute_standard_chunked(model, conditioning, latent, noise, sampler, sigmas
     if not conditioning:
         raise ValueError('Connect HIGH conditioning with the same prompt/media/timeline')
     target = (plan['target_height'] // 16, plan['target_width'] // 16)
+    explicit=spatial.pending(latent,video)
+    if explicit is not None:
+        conditioning=spatial.ensure_conditioning(conditioning,explicit)
+        negative=spatial.ensure_conditioning(negative,explicit)
     for _, metadata in conditioning:
         for keyframe in metadata.get('minimax_keyframes', []):
             image = keyframe.get('latent')
@@ -151,7 +177,7 @@ def execute_standard_chunked(model, conditioning, latent, noise, sampler, sigmas
     # Shape/range validation happens before expensive inference.
     bounds = [_audio_bounds(sf, ef, frames, audio.shape[-1]) for _, sf, _, ef in segments]
     for key, value in latent.items():
-        if key not in {'samples', 'noise_mask', 'batch_index', 'type'}:
+        if key not in {'samples', 'noise_mask', 'batch_index', 'type', spatial.PLAN}:
             raise ValueError(f'Unsupported partial latent metadata for temporal slicing: {key}')
     comfy.model_management.throw_exception_if_processing_interrupted()
     enlarged, _, _, upscale_report = legacy.learned_upscale_h3_av_latent(
@@ -178,7 +204,10 @@ def execute_standard_chunked(model, conditioning, latent, noise, sampler, sigmas
             raise ValueError('Inherited audio mask must be finite and within [0,1]')
     published_video = published_audio = None
     reports = []
-    for index, ((start, sf, stop, ef), (audio_start, audio_stop)) in enumerate(zip(segments, bounds, strict=True)):
+    retries = []
+    pending = deque(zip(segments, bounds, strict=True))
+    while pending:
+        (start, sf, stop, ef), (audio_start, audio_stop) = pending.popleft()
         comfy.model_management.throw_exception_if_processing_interrupted()
         v = high_video[:, :, start:stop].clone()
         a = high_audio[..., audio_start:audio_stop].clone()
@@ -206,8 +235,31 @@ def execute_standard_chunked(model, conditioning, latent, noise, sampler, sigmas
         prepared_noise = comfy.nested_tensor.NestedTensor((
             global_video_noise[:, :, start:stop].contiguous(),
             global_audio_noise[..., audio_start:audio_stop].contiguous()))
-        result = legacy.sample_piece(piece, positive, model, noise, bound_sampler,
-            sigmas, neg, cfg, prepared_noise=prepared_noise)
+        children = ()
+        try:
+            result = legacy.sample_piece(piece, positive, model, noise, bound_sampler,
+                sigmas, neg, cfg, prepared_noise=prepared_noise)
+        except torch.cuda.OutOfMemoryError as error:
+            if can_retry_oom:
+                frontier = 0 if published_video is None else published_video.shape[2]
+                children = _bisect_cuda_oom_window(start, stop, frontier, plan['temporal_overlap_frames'])
+            if not children:
+                raise
+            retries.append({
+                'failed_video_tokens': [start, stop], 'failed_pixel_frames': [sf, ef],
+                'failed_audio_tokens': [audio_start, audio_stop],
+                'new_video_token_windows': [[child[0], child[2]] for child in children],
+                'new_pixel_windows': [[child[1], child[3]] for child in children],
+                'exception': type(error).__name__, 'message': str(error),
+            })
+        if children:
+            # Exit the exception scope and drop the failed piece before reallocating.
+            del v, a, vm, am, piece, prepared_noise, bound_sampler, positive, neg
+            comfy.model_management.throw_exception_if_processing_interrupted()
+            comfy.model_management.soft_empty_cache()
+            for child in reversed(children):
+                pending.appendleft((child, _audio_bounds(child[1], child[3], frames, audio.shape[-1])))
+            continue
         result_video, result_audio = _parts(result, 'joint refine4 output')
         if result_video.shape != v.shape or result_audio.shape != a.shape:
             raise RuntimeError('Refine4 sampler changed AV geometry')
@@ -215,7 +267,7 @@ def execute_standard_chunked(model, conditioning, latent, noise, sampler, sigmas
         result_audio, audio_roundoff = _restore_zero_mask(result_audio, a, am)
         published_video = _append_exact(published_video, result_video, start, 2, video_overlap)
         published_audio = _append_exact(published_audio, result_audio, audio_start, -1, audio_overlap)
-        reports.append({'index': index, 'video_tokens': [start, stop], 'pixel_frames': [sf, ef],
+        reports.append({'index': len(reports), 'video_tokens': [start, stop], 'pixel_frames': [sf, ef],
             'audio_tokens': [audio_start, audio_stop], 'refine_nfe': 4,
             'locked_video_overlap_tokens': video_overlap, 'locked_audio_overlap_tokens': audio_overlap,
             'video_read_only_roundoff': video_roundoff, 'audio_read_only_roundoff': audio_roundoff,
@@ -224,14 +276,24 @@ def execute_standard_chunked(model, conditioning, latent, noise, sampler, sigmas
         raise RuntimeError('Published refined AV does not cover the full source timeline')
     output = {key: value for key, value in latent.items() if key in {'batch_index', 'type'}}
     output['samples'] = comfy.nested_tensor.NestedTensor((published_video, published_audio))
+    if explicit is not None:
+        output[spatial.APPLIED]=explicit
     report = {'schema': SCHEMA, 'status': 'completed', 'sampling_contract': CONTRACT,
-        'coarse_nfe_contract': 4, 'refine_nfe_per_window': 4, 'segment_count': len(segments),
-        'executor_refine_model_calls_contract': 4 * len(segments),
-        'total_model_calls_including_coarse_contract': 4 + 4 * len(segments),
+        'coarse_nfe_contract': 4, 'refine_nfe_per_window': 4, 'segment_count': len(reports),
+        'executor_refine_model_calls_contract': 4 * len(reports),
+        'total_model_calls_including_coarse_contract': 4 + 4 * len(reports),
         'per_temporal_region_schedule': 'coarse4_then_standard_refine4',
         'refine_sigmas': actual.tolist(), 'segments': reports,
         'source_frame_count': frames, 'audio_resampled': True, 'audio_preserved_by_identity': False,
         'final_audio_policy': 'publish_refined_joint_audio', 'post_sampling_blend': False,
         'learned_upscale_calls': 1, 'upscale': json.loads(upscale_report), 'global_noise': noise_report,
-        'quality_qualified': False}
+        'quality_qualified': False,
+        **({'spatial_plan':explicit} if explicit is not None else {})}
+    if retry_oom:
+        report['cuda_oom_recovery'] = {
+            'retry_count': len(retries),
+            'original_window_count': len(segments),
+            'count_scope': 'completed_windows_only_failed_inference_calls_not_counted',
+            'attempts': retries,
+        }
     return output, json.dumps(report, ensure_ascii=False, indent=2)

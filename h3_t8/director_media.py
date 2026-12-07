@@ -37,14 +37,22 @@ def _source(path):
 
 
 def _request(operation, path, options):
-    if not isinstance(operation, str) or operation not in {'inspect', 'batch', 'metadata', 'validate', 'frame', 'source_timing', 'external', 'external_tail'}:
+    if not isinstance(operation, str) or operation not in {'inspect', 'batch', 'metadata', 'validate', 'frame', 'source_timing', 'external', 'external_tail', 'dialogue_audio', 'dialogue_picture', 'editorial_clock', 'mix_pcm_clock', 'delivery_readback', 'video_colour_probe'}:
         raise ValueError('不支持的媒体检查操作')
     expected = {'kind'} if operation == 'validate' else {'frame_number', 'output_png'} if operation == 'frame' else set()
     if operation == 'external_tail':
         expected = {'start_frame', 'end_frame', 'include_audio', 'output_npz'}
+    if operation == 'dialogue_audio':
+        expected = {'output_npy'}
     if set(options) != expected:
         raise ValueError('媒体检查参数不完整或包含未知字段')
     source = _source(path)
+    if operation == 'dialogue_audio':
+        output = Path(options['output_npy'])
+        if (not output.is_absolute() or output.suffix.lower() != '.npy' or not output.parent.is_dir()
+                or output.exists() or output.is_symlink()):
+            raise ValueError('PCM 输出必须是独立的新绝对 NPY 路径')
+        options = {'output_npy': str(output)}
     if operation == 'external_tail':
         start, end = options['start_frame'], options['end_frame']
         if (type(start) is not int or type(end) is not int or not 0 <= start < end <= 5_000_000
@@ -141,7 +149,102 @@ def _external_clock(value):
     return value
 
 
+def _delivery_result(value):
+    def pair(obj):
+        if (type(obj) is not dict or set(obj) != {'num', 'den'} or
+                type(obj['num']) is not int or type(obj['den']) is not int or obj['den'] <= 0):
+            raise ValueError('invalid rational')
+        return Fraction(obj['num'], obj['den'])
+
+    def validate_block(block, rational_fields):
+        for field in rational_fields:
+            pair(block[field])
+        hashes = [x for k, x in block.items() if k.endswith('_sha256')]
+        if not hashes or any(not isinstance(x, str) or not re.fullmatch('[0-9a-f]{64}', x) for x in hashes):
+            raise ValueError('invalid digest')
+
+    try:
+        if type(value) is not dict or set(value) != {'media', 'video', 'audio'}:
+            raise ValueError('receipt shape')
+        media = _result('inspect', value['media'])
+        v, a = value['video'], value['audio']
+        validate_block(v, ('sample_aspect_ratio','frame_rate','container_time_base','first_time','last_time','end_time'))
+        if (v['visible_size'] != [media['width'], media['height']] or
+                type(v['coded_size']) is not list or len(v['coded_size']) != 2 or
+                any(type(x) is not int or x < y for x,y in zip(v['coded_size'], v['visible_size'])) or
+                type(v['colour_codes']) is not dict or set(v['colour_codes']) != {'matrix','primaries','transfer','range'} or
+                any(x is not None and type(x) is not int for x in v['colour_codes'].values()) or
+                not isinstance(v['pixel_format'], str) or type(v['bit_depth']) is not int or v['bit_depth'] <= 0 or
+                not all(k in v for k in ('first_rgb24_sha256','last_rgb24_sha256','pts_sha256'))):
+            raise ValueError('video display receipt')
+        if pair(v['end_time']) <= pair(v['last_time']) or pair(v['sample_aspect_ratio']) <= 0:
+            raise ValueError('video boundary')
+        if media['has_audio']:
+            validate_block(a, ('first_time','decoded_end_time','container_time_base'))
+            if (a['sample_rate'] != media['audio_rate'] or a['decoded_samples'] != media['audio_samples']
+                    or type(a['channels']) is not list or len(a['channels']) != media['audio_channels']
+                    or 'decoded_pcm_sha256' not in a or 'pts_sha256' not in a):
+                raise ValueError('decoded sound receipt')
+        elif a is not None:
+            raise ValueError('unexpected audio receipt')
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as error:
+        raise MediaProcessError('AV delivery readback incomplete: ' + str(error)) from error
+    return value
+
+
 def _result(operation, value):
+    if operation == 'delivery_readback':
+        return _delivery_result(value)
+    if operation == 'video_colour_probe':
+        if (not isinstance(value, dict) or set(value) != {'stream', 'decoded', 'pixel_format', 'bit_depth'}
+                or not isinstance(value['pixel_format'], str) or not value['pixel_format']
+                or type(value['bit_depth']) is not int or value['bit_depth'] < 1 or any(
+                    not isinstance(value[k], dict) or set(value[k]) != {'matrix','primaries','transfer','range'}
+                    or any(x is not None and type(x) is not int for x in value[k].values())
+                    for k in ('stream','decoded'))):
+            raise MediaProcessError('Invalid first decoded picture colour receipt')
+        return value
+    if operation == 'mix_pcm_clock':
+        schema = {'sample_rate','channels','samples','first_time','end_time','pts_sha256'}
+        if (not isinstance(value,dict) or set(value)!=schema
+                or any(type(value[k]) is not int or not 0<value[k]<2**53 for k in ('sample_rate','channels','samples'))
+                or not isinstance(value['pts_sha256'],str) or not re.fullmatch('[0-9a-f]{64}',value['pts_sha256'])):
+            raise MediaProcessError('混音音轨解码时钟回执无效')
+        for k in ('first_time','end_time'):
+            pair=value[k]
+            if (not isinstance(pair,dict) or set(pair)!={'num','den'} or any(type(x) is not int or abs(x)>=2**53 for x in pair.values())
+                    or pair['den']<=0):
+                raise MediaProcessError('混音音轨实际时间坐标无效')
+        first,last=(Fraction(value[k]['num'],value[k]['den']) for k in ('first_time','end_time'))
+        if last<=first or abs((last-first)*value['sample_rate']-value['samples'])>1:
+            raise MediaProcessError('音轨实际样本数与解码 PTS 不一致')
+        return value
+    if operation in {'dialogue_audio','dialogue_picture'}:
+        try:
+            fields = {'sample_rate','channels','samples','first_time','end_time','pcm_sha256'} if operation=='dialogue_audio' else {
+                'fps','frames','first_time','end_time','width','height','pixel_sha256','pts_sha256'}
+            if type(value) is not dict or set(value) != fields:
+                raise ValueError('回执字段')
+            for key, obj in value.items():
+                if key.endswith('_sha256') and (not isinstance(obj,str) or not re.fullmatch('[0-9a-f]{64}',obj)):
+                    raise ValueError('缺少正确信息摘要')
+                if key in ('first_time','end_time','fps') and (type(obj) is not dict or set(obj) != {'num','den'}
+                        or any(type(obj[k]) is not int for k in ('num','den')) or obj['den'] <= 0):
+                    raise ValueError('PTS 数值无效')
+            begin, end = (Fraction(value[k]['num'], value[k]['den']) for k in ('first_time','end_time'))
+            if end <= begin:
+                raise ValueError('PTS 末端无效')
+            if operation=='dialogue_audio':
+                rate, ch, samples = (value[k] for k in ('sample_rate','channels','samples'))
+                if (any(type(v) is not int for v in (rate,ch,samples)) or not 8000<=rate<=192000
+                        or ch not in (1,2) or samples<=0 or abs(end-begin-Fraction(samples,rate))>Fraction(1,rate)):
+                    raise ValueError('PCM 轨道证据不一致')
+            elif (any(type(value[k]) is not int or value[k]<=0 for k in ('frames','width','height'))
+                    or Fraction(value['fps']['num'],value['fps']['den']) <= 0):
+                raise ValueError('画面证据不一致')
+            return value
+        except (ValueError, TypeError, KeyError, ZeroDivisionError) as error:
+            raise MediaProcessError('对白媒体回执无效，原片保留') from error
     if operation == 'external_tail':
         try:
             fields = {'evidence', 'media_sha256', 'frame_interval', 'sample_interval',
@@ -179,6 +282,11 @@ def _result(operation, value):
             return value
         except (ValueError, KeyError, TypeError, ZeroDivisionError, OverflowError) as error:
             raise MediaProcessError('外片尾部回执无效：' + str(error)) from error
+    if operation == 'editorial_clock':
+        if (not isinstance(value, dict) or set(value) != {'evidence', 'source_timecode_start_frame'}
+                or type(value['source_timecode_start_frame']) is not int or not 0 <= value['source_timecode_start_frame'] < 24*86400):
+            raise MediaProcessError('剪辑导出源时码回执无效')
+        return {**value, 'evidence':_result('external', value['evidence'])}
     if operation == 'external':
         try:
             return _external_clock(value)
@@ -326,6 +434,14 @@ def run_media(operation, path, *, timeout=1800, **options):
 
 def inspect_media(path):
     return run_media('inspect', path)
+
+
+def delivery_readback(path):
+    return run_media('delivery_readback', path)
+
+
+def video_colour_probe(path):
+    return run_media('video_colour_probe', Path(path).resolve(), timeout=60)
 
 
 def batch_media(path):

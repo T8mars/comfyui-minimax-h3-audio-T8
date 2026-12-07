@@ -54,6 +54,24 @@ class Measurement:
         self.closed = False
         self.failed = False
         self.cache_hit = False
+        self.diagnostics = None
+        self.active_stage = None
+
+    def attach_diagnostics(self, requested):
+        """Opt in before any phase; normal measurement receipts stay unchanged."""
+        from .acceleration_diagnostics import DiagnosticCapture
+
+        self._open()
+        if self.stages or self.active or self.diagnostics is not None:
+            raise RuntimeError("Attach diagnostics once, before measurement phases")
+        self.diagnostics = DiagnosticCapture(requested)
+        return self.diagnostics
+
+    def record_diagnostic(self, name, value, *, source, reason=None, status="observed"):
+        self._open()
+        if self.diagnostics is None or self.active_stage is None:
+            raise RuntimeError("Record a diagnostic only inside an attached measurement phase")
+        self.diagnostics.record(self.active_stage, name, value, source=source, reason=reason, status=status)
 
     def _now(self):
         value = float(self.clock())
@@ -91,6 +109,7 @@ class Measurement:
             raise ValueError("Stage needs a name")
         began = self._now()
         self.active = True
+        self.active_stage = len(self.stages)
         status = "complete"
         try:
             yield
@@ -100,6 +119,7 @@ class Measurement:
             raise
         finally:
             self.active = False
+            self.active_stage = None
             duration = self._now() - began
             if duration < 0:
                 self.failed = True
@@ -115,13 +135,16 @@ class Measurement:
         if elapsed <= 0 or accounted > elapsed + 1e-9:
             raise RuntimeError("Invalid total or double-counted wall time")
         self.closed = True
-        return {"schema": SCHEMA, "status": "failed" if self.failed else "complete",
+        receipt = {"schema": SCHEMA, "status": "failed" if self.failed else "complete",
                 "workload": deepcopy(self.workload), "cache_state": self.cache_state,
                 "cache_hit": self.cache_hit, "elapsed_seconds": elapsed,
                 "stage_seconds": accounted, "unassigned_seconds": max(0., elapsed - accounted),
                 "stages": deepcopy(self.stages), "resource_observations": deepcopy(self.observations),
                 "resource_scope": "observed_samples_not_continuous_peaks",
                 "quality": "not_evaluated", "synchronization": "caller_controlled"}
+        if self.diagnostics is not None:
+            receipt["diagnostics"] = self.diagnostics.evidence()
+        return receipt
 
 
 def compare_equal_workload(baseline, candidate):
@@ -181,15 +204,25 @@ not sampled here and must not be labelled as a process/system peak.
         self.device = device
         self.runtime_identity = deepcopy(runtime_identity)
         self.instrumentation_errors = []
+        self._allocator_highwater = {}
         self.cuda.synchronize(self.device)
         self.cuda.reset_peak_memory_stats(self.device)
         self.started = self._now()
 
     def _allocator_observation(self):
-        return {"torch_allocated_bytes": int(self.cuda.memory_allocated(self.device)),
+        observed = {"torch_allocated_bytes": int(self.cuda.memory_allocated(self.device)),
                 "torch_reserved_bytes": int(self.cuda.memory_reserved(self.device)),
                 "torch_peak_allocated_bytes": int(self.cuda.max_memory_allocated(self.device)),
                 "torch_peak_reserved_bytes": int(self.cuda.max_memory_reserved(self.device))}
+        return observed
+
+    def _run_allocator_observation(self, observed):
+        evidence = dict(observed)
+        for name in ("torch_peak_allocated_bytes", "torch_peak_reserved_bytes"):
+            evidence[name] = self._allocator_highwater[name] = max(
+                self._allocator_highwater.get(name, 0), observed[name]
+            )
+        return evidence
 
     @contextmanager
     def stage(self, name):
@@ -197,6 +230,11 @@ not sampled here and must not be labelled as a process/system peak.
         if self.active:
             raise RuntimeError("Nested stages would double-count elapsed time")
         self.cuda.synchronize(self.device)
+        if self.diagnostics is not None:
+            # Only this exclusive worker uses interval-reset peaks. Carry
+            # preceding high water forward for existing consumers of run peaks.
+            self._run_allocator_observation(self._allocator_observation())
+            self.cuda.reset_peak_memory_stats(self.device)
         with super().stage(name):
             body_failed = False
             try:
@@ -207,7 +245,12 @@ not sampled here and must not be labelled as a process/system peak.
             finally:
                 try:
                     self.cuda.synchronize(self.device)
-                    self.observe_resources(self._allocator_observation())
+                    observed = self._allocator_observation()
+                    if self.diagnostics is not None:
+                        for field in ("torch_peak_allocated_bytes", "torch_peak_reserved_bytes"):
+                            self.record_diagnostic(field, observed[field],
+                                source="torch CUDA allocator interval reset and synchronization (owned worker)")
+                    self.observe_resources(self._run_allocator_observation(observed))
                 except BaseException as error:
                     self.failed = True
                     self.instrumentation_errors.append(f"{type(error).__name__}: {error}")
@@ -220,7 +263,7 @@ not sampled here and must not be labelled as a process/system peak.
             raise RuntimeError("Cannot finish during a stage")
         try:
             self.cuda.synchronize(self.device)
-            self.observe_resources(self._allocator_observation())
+            self.observe_resources(self._run_allocator_observation(self._allocator_observation()))
         except Exception as error:
             self.failed = True
             self.instrumentation_errors.append(f"{type(error).__name__}: {error}")

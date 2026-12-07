@@ -32,7 +32,11 @@ def creator_selection(workspace, run_position, variant_index):
 
 def sample(noise, guider, sampler, sigmas, latent_image, storage_root, *,
            mode="disabled", stage_context=None, stage_role="native_low",
-           creator_workspace=None, run_position=0, variant_index=0):
+           creator_workspace=None, run_position=0, variant_index=0,
+           selected_artifact="", selected_sha256=""):
+    pinned = bool(selected_artifact or selected_sha256)
+    if pinned and (not selected_artifact or not selected_sha256 or mode != "reuse_completed"):
+        raise ValueError("按指定版本复用需要完整的阶段文件、SHA 和复用模式")
     if mode not in reuse.MODES:
         raise ValueError("Unknown stage reuse mode")
     if mode == "disabled" and stage_context is None:
@@ -47,6 +51,9 @@ def sample(noise, guider, sampler, sigmas, latent_image, storage_root, *,
         # not evict this stage. Actual conditions/MODEL/tensors remain checked.
         source = {**latent_image, "t8_creator_selection": selection}
     if stage_context is not None:
+        if pinned:
+            return reuse.load_selected_stage(noise, guider, sampler, sigmas, source, stage_context,
+                                             storage_root, selected_artifact, selected_sha256)
         return reuse.sample_or_reuse(noise, guider, sampler, sigmas, source,
                                      stage_context, storage_root, mode)
     try:
@@ -61,8 +68,13 @@ def sample(noise, guider, sampler, sigmas, latent_image, storage_root, *,
         # delegated using the original objects; genuine sampler errors remain.
         identity = reuse.request_identity(noise, prepared, sampler, sigmas, source, context)
     except (UnverifiedModelStack, ValueError, TypeError, AttributeError) as error:
+        if pinned:
+            raise ValueError(f"无法验证所选试镜的 LOW 输入；未自动重新采样：{error}") from error
         return _execute_native(noise, guider, sampler, sigmas, latent_image,
                                "uncertified_executed", str(error))
+    if pinned:
+        return reuse.load_selected_stage(noise, prepared, sampler, sigmas, source, context,
+                                         storage_root, selected_artifact, selected_sha256)
     return reuse.sample_or_reuse(noise, prepared, sampler, sigmas, source,
                                  context, storage_root, mode, _prepared_identity=identity)
 

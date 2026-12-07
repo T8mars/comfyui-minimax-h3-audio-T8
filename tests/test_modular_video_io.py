@@ -157,13 +157,15 @@ def test_serial_nodes_append_after_entire_old_prefix_and_preserve_component_slot
     prefix = (before + video_io_nodes.NODES + h3_audio_t8_pkg._ltx_effect_node_classes
               + h3_audio_t8_pkg._ltx_relay_node_classes)
     assert actual[:len(prefix)] == prefix
-    assert actual[len(prefix):] == [*h3_audio_t8_pkg._veda_sparse_node_classes,
+    # Later extensions may append nodes, but cannot interleave with the frozen legacy block.
+    legacy_suffix = [*h3_audio_t8_pkg._veda_sparse_node_classes,
         *h3_audio_t8_pkg._veda_heuristic_node_classes,
         *h3_audio_t8_pkg._prepared_ltx_effect_node_classes,
         *h3_audio_t8_pkg._prepared_ltx_relay_cache_node_classes,
         *h3_audio_t8_pkg._semantic_bridge_extra_node_classes,
         *h3_audio_t8_pkg._ltx_load_policy_node_classes,
         *h3_audio_t8_pkg._face_source_node_classes]
+    assert actual[len(prefix):len(prefix)+len(legacy_suffix)] == legacy_suffix
     assert len(actual) == len({n.define_schema().node_id for n in actual})
     video = InputImpl.VideoFromComponents(components(), bit_depth=10, color_space="HDR")
     result = video_io_nodes.MiniMaxH3VideoComponentsSerialEXPT8.execute(video).result

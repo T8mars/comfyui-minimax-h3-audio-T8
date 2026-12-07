@@ -11,6 +11,7 @@ import zipfile
 
 import pytest
 import h3_audio_t8_pkg as new
+from community_schema_compat import assert_compatible
 
 ROOT = Path(__file__).resolve().parents[1]
 PARENT = "dc35b4e2d0b65ba699511d0eff34af23f683ba18"
@@ -35,11 +36,11 @@ def test_all_806_schemas_against_actual_predecessor(tmp_path):
     spec.loader.exec_module(prev)
     a = asyncio.run(prev.comfy_entrypoint().get_node_list())
     b = asyncio.run(new.comfy_entrypoint().get_node_list())
-    assert (
-        len(a) == 806 and len(b) == 807 and b[-1].__name__ == "MiniMaxH3MotionQNormT8"
-    )
+    assert len(a) == 806 and len(b) >= 808
+    assert [cls.define_schema().node_id for cls in b[:806]] == [cls.define_schema().node_id for cls in a]
+    assert [cls.__name__ for cls in b[806:808]] == ["MiniMaxH3MotionQNormT8", "MiniMaxH3FlashCreativeLoRAT8"]
     for old, actual in zip(a, b):
-        assert old.GET_NODE_INFO_V1() == actual.GET_NODE_INFO_V1(), old.__name__
+        assert_compatible(old, actual)
 
 
 @pytest.mark.parametrize(

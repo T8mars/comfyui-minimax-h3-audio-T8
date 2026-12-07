@@ -178,8 +178,8 @@ def test_real_ui_rule_candidate_adoption_save_reload_and_revert(radar_routes):
                 == "原稿🙂 台词“不要改写”。"
             )
             assert not any(
-                "/generate" in path or "/batches" in path or "/prompt" in path
-                for _method, path in requests
+                method == "POST" and path.split("?",1)[0].rstrip("/").rsplit("/",1)[-1] in {"generate","batches","prompt"}
+                for method, path in requests
             )
             assert errors == []
             browser.close()

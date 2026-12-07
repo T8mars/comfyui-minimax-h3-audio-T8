@@ -94,17 +94,19 @@
 <footer class="o-footer"><div><div data-summary></div><small data-sound-summary></small></div><div class="o-row"><button data-action="check">检查当前镜头</button><button class="o-primary" data-action="generate">生成第 1 镜</button></div></footer><div class="o-note">导演台已接入文字、首帧、首尾、参考素材与声音用途；可用组合以当前路线预检为准。缺依赖、明确不支持和未验证组合分别提示，不会偷偷更换配方。生成、版本选择、整片串播与工程导出都在工作台完成。</div>
 <input hidden type="file" data-picker multiple accept="image/*,video/*,audio/*"><dialog data-dialog><div class="o-row o-between o-dialoghead"><h3 data-dialog-title></h3><button data-action="close">关闭</button></div><div class="o-dialogbody" data-dialog-body></div></dialog>
 <script type="module">
-import { makeDirectorServices, directorUUID, directorOutputVideos, directorResultKey, mergeDirectorResults, selectDirectorResult, moveDirectorShot } from "./session.mjs?v=h09-path1";
+import { makeDirectorServices, directorUUID, directorOutputVideos, directorResultKey, mergeDirectorResults, selectDirectorResult, moveDirectorShot, isLowPreview } from "./session.mjs?v=h09-path1";
 import { createSamplingDialog } from "./sampling_ui.mjs";
 const directorModules = /^\/(?:api\/)?minimax_h3_t8\/director\//.test(location.pathname) ? './ui-modules/' : './';
 const {captureCreation,addCreation,renameCreation,planCreation,remapCreationAsset}=await import(directorModules + 'creation_library.mjs');
+const {applyPromptBatch}=await import(directorModules + 'prompt_batch.mjs');
 const { createDirectorWorkbench } = await import(directorModules + 'workbench.mjs');
+const { applyTransitionDraft }=await import(directorModules+'transition_ui.mjs');
 const { createModalAccess } = await import(directorModules + 'modal_ui.mjs');
 const {createKeyframeEditor}=await import(directorModules+'keyframes_ui.mjs');
 const {middleRows,middleAssetIds,duplicateMiddleRows:duplicateMiddleRowsBase,removeMiddleAsset}=await import(directorModules+'keyframes_state.mjs');
 const {createControlEditor}=await import(directorModules+'control_ui.mjs');
 const {controlRows,controlAssetIds,controlSamplingMode,duplicateControlRows,removeControlAsset}=await import(directorModules+'control_state.mjs');
-const duplicateMiddleRows=(shot,uuid)=>{duplicateMiddleRowsBase(shot,uuid);duplicateControlRows(shot,uuid);};
+const duplicateMiddleRows=(shot,uuid)=>{duplicateMiddleRowsBase(shot,uuid);duplicateControlRows(shot,uuid);delete shot.transitionBinding;};
 (() => {
 const root=document.getElementById('t8-obsidian-lab'), $=s=>root.querySelector(s), $$=s=>Array.from(root.querySelectorAll(s));
 const genericModal=createModalAccess($('[data-dialog]'),{root});
@@ -356,8 +358,17 @@ services=makeDirectorServices({
 keyframeEditor=createKeyframeEditor({root,shot:sh,assets:()=>assets,mutate,uuid:uid,escape:esc,notify,upload:(keyframe,expectedAsset)=>choose('middle',{keyframe,expectedAsset})});
 controlEditor=createControlEditor({root,shot:sh,doc:()=>doc,assets:()=>assets,catalog:()=>modelCatalog,mutate,uuid:uid,escape:esc,notify,upload:(control,expectedAsset)=>choose('control',{control,expectedAsset}),canvas:()=>services.checkedCanvas(),refreshCanvas:()=>services.refreshControlCanvas()});
 workbench=createDirectorWorkbench({root,doc:()=>doc,shot:sh,assets:()=>assets,results:()=>outputRecords,videos:directorOutputVideos,esc,effectiveD3,importFiles,view:()=>view,
+ takePreview:item=>services.takePreview(item).catch(error=>notify(error.message)),
  radar:{context:()=>services.contextToken(),snapshot:()=>services.envelope(),apply:project=>{checkpoint();doc=project.doc;current=project.current;lastTextTarget=null;persist();render();}},configurationEvidence:record=>services.configurationEvidence(record),
+ referenceBoards:{uuid:uid,context:()=>services.contextToken(),snapshot:()=>services.envelope(),
+  edit:fn=>{const next=structuredClone(doc);fn(next);checkpoint();doc=next;persist();render();},
+  inspect:(...args)=>services.referenceBoards.inspect(...args),original:(...args)=>services.referenceBoards.original(...args),
+  sheet:(...args)=>services.referenceBoards.sheet(...args)},
  referenceContext,referenceChoices,insertReference:(id,query)=>insertAsset(id,query),
+ promptBatch:{context:()=>services.contextToken(),current:()=>current,apply:(plan,accepted)=>{
+  const result=applyPromptBatch(doc,plan,accepted);
+  checkpoint();doc=result.doc;editStart=null;persist();render();notify('已批改 '+result.changedShotIds.length+' 镜的 '+result.applied+' 个字段，可一次撤销；没有提交生成。');
+ }},
  creation:{
   context:()=>services.contextToken(),snapshot:()=>JSON.stringify(services.envelope()),items:()=>doc.creationLibrary?.items||[],target:()=>({...resolveInsertTarget()}),targetLabel,
   capture:(kind,name,target)=>captureCreation({doc,shot:sh(),assets:[...assets.values()],kind,name,id:uid(),target,d3:effectiveD3(sh())}),
@@ -395,15 +406,33 @@ apply:(id,key,range)=>{const s=doc.shots.find(row=>row.id===id);if(!s||s!==sh()|
    next.tray=[...new Set([...(next.tray||[]),next.first,next.last,...next.refs,asset.id].filter(Boolean))];next.first=asset.id;next.mode=next.last?'ends':'first';next.selected=asset.id;next.rev++;
    reconcileTokens(before);syncRatios();current=next.id;view='input';lastTextTarget=null;persist();render();notify('已将完整静态帧设为下一镜首帧，可一次撤销；原成片、声音用途和旧素材保留，没有自动生成。');
   }},
+ transition:{context:()=>services.contextToken(),snapshot:()=>JSON.stringify(services.envelope()),shot:sh,notify,
+  prepare:id=>services.prepareTransition(id),apply:(id,pair,form)=>{
+   const update=applyTransitionDraft(doc,id,pair,makeShot,form),before=referenceSnapshot();
+   checkpoint();doc=update.doc;for(const a of update.assets)assets.set(a.id,a);
+   reconcileTokens(before);current=update.shotId;view='input';lastTextTarget=null;persist();render();
+   notify('已保存过渡镜草稿，可一次撤销；左右原片、原声和旧版本未改。请核对模型与采样，再生成当前镜头。');
+  },unlink:id=>{
+   if(sh().id!==id||!sh().transitionBinding)throw Error('当前镜头已变化');
+   checkpoint();delete sh().transitionBinding;sh().rev++;persist();render();
+   notify('已解除来源绑定，首尾图片与旧成片保留，可撤销。');
+  }},
  prepareFilm:()=>services.prepareFilm(),prepareComparison:keys=>services.prepareComparison(keys),notify,locateShot:id=>{if(!doc.shots.some(s=>s.id===id)){notify('镜头已不在当前草稿。');return;}current=id;view='output';render();persist();},
- startFilmExport:(film,options)=>services.startFilmExport(film,options),filmExportStatus:target=>services.filmExportStatus(target),
- prepareFilmCaptions:(film,input)=>services.prepareFilmCaptions(film,input),filmCaptionStatus:()=>services.filmCaptionStatus(),importFilmSpeechTrack:(film,shotId,report,confirmed)=>services.importFilmSpeechTrack(film,shotId,report,confirmed),
- captionASR:services.captionASR,maskAuthor:services.maskAuthor,
+ filmRhythm:services.filmRhythm,applyFilmRhythm:(film,draft)=>{
+  if(services.envelope().id!==film.project_id||draft.basis.length!==doc.shots.length||!draft.basis.every((row,i)=>{
+   const shot=doc.shots[i],trim=shot.filmTrim??{in_frame:0,out_frame:film.entries[i].media.frames};
+   return row.shot_id===shot.id&&row.version_id===shot.adoptedResultId&&row.in_frame===trim.in_frame&&row.out_frame===trim.out_frame;
+  }))throw Error('采用版本、顺序或取用范围已变化，请重新准备整片。');
+  checkpoint();doc.rhythmCutDraft=draft;persist();
+ },
+ startFilmExport:(film,options)=>services.startFilmExport(film,options),filmExportStatus:target=>services.filmExportStatus(target),filmLut:services.filmLut,filmMix:services.filmMix,
+ prepareFilmCaptions:(film,input)=>services.prepareFilmCaptions(film,input),filmCaptionStatus:()=>services.filmCaptionStatus(),reopenFilmCaptionDraft:services.reopenFilmCaptionDraft,importFilmSpeechTrack:(film,shotId,report,confirmed)=>services.importFilmSpeechTrack(film,shotId,report,confirmed),
+ captionASR:services.captionASR,maskAuthor:services.maskAuthor,filmRepairNotes:services.filmRepairNotes,filmDialogue:services.filmDialogue,dialogueUpload:services.upload,
  checkedCanvas:()=>services.checkedCanvas(),selectedShotIds:()=>[...selectedShots],selectShot:(id,checked)=>{if(checked)selectedShots.add(id);else selectedShots.delete(id);},
  moveShot:(id,target)=>{const next=moveDirectorShot(doc.shots,id,target);if(next===doc.shots)return;checkpoint();doc.shots=next;persist();render();notify('已调整镜头顺序；已有成片仍跟随原镜头，运行中的冻结批次顺序不变。');},
  versions:()=>resultVersions.filter(item=>item.shot_id===current),resultKey:directorResultKey,
  previewVersion:key=>{previewVersions.set(current,key);rebuildOutputRecords();view='output';renderStage();},
- adoptVersion:key=>{const item=resultVersions.find(item=>item.shot_id===current&&directorResultKey(item)===key);if(item?.state!=='success'||!directorOutputVideos(item).length){notify('只能采用有成片的成功版本。');return;}checkpoint();const changed=sh().adoptedResultId!==key;if(changed)delete sh().filmTrim;sh().adoptedResultId=key;previewVersions.delete(current);rebuildOutputRecords();persist();summary();renderStage();notify('已采用此版，采用范围已恢复全片；后续生成不会自动替换。请保存项目。');},
+ adoptVersion:key=>{const item=resultVersions.find(item=>item.shot_id===current&&directorResultKey(item)===key);if(isLowPreview(item)||item?.state!=='success'||!directorOutputVideos(item).length){notify('只能采用有成片的成功版本；试镜需先出高清。');return;}checkpoint();const changed=sh().adoptedResultId!==key;if(changed)delete sh().filmTrim;sh().adoptedResultId=key;previewVersions.delete(current);rebuildOutputRecords();persist();summary();renderStage();notify('已采用此版，采用范围已恢复全片；后续生成不会自动替换。请保存项目。');},
  showVersion:item=>services.showVersion(item).catch(error=>notify(error.message)),showExternalTake:aid=>services.showExternalTake(aid).catch(error=>notify(error.message))});
 const workbenchInspector=renderInspector;renderInspector=function(){workbenchInspector();workbench.syncInspector();};
 const workbenchThumbs=renderThumbs;renderThumbs=function(){workbenchThumbs();workbench.syncAssets();};

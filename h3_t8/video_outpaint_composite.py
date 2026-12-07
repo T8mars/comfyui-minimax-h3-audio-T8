@@ -6,6 +6,22 @@ import torch
 from .video_outpaint_plan import validate_outpaint_plan
 
 
+def composite_masked_rgb(source: torch.Tensor, candidate: torch.Tensor, alpha: torch.Tensor):
+    """Explicit pixel ownership for irregular repairs, never a latent-mask guarantee."""
+    if (source.ndim != 4 or source.shape[-1] != 3 or source.shape != candidate.shape
+            or alpha.shape != source.shape[:-1] or source.device != candidate.device
+            or source.device != alpha.device or source.dtype != candidate.dtype
+            or alpha.dtype != source.dtype or not source.is_floating_point()):
+        raise ValueError("masked composite requires matching RGB frames and one alpha plane per frame")
+    if (not torch.isfinite(source).all() or not torch.isfinite(candidate).all()
+            or not torch.isfinite(alpha).all() or torch.any((alpha < 0) | (alpha > 1))):
+        raise ValueError("masked composite requires finite RGB and alpha within 0..1")
+    weight = alpha.unsqueeze(-1)
+    # Choosing the exact owner at the endpoints avoids round-off and preserves
+    # untouched source bytes when the result is later quantized losslessly.
+    return torch.where(weight == 0, source, torch.where(weight == 1, candidate, torch.lerp(source, candidate, weight)))
+
+
 def composite_outpaint_frames(source: torch.Tensor, candidate: torch.Tensor, plan: dict, *, start_frame: int = 0):
     """Return one bounded chunk with exact source RGB/auxiliary channels restored.
 

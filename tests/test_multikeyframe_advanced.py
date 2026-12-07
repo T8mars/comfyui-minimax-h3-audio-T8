@@ -519,6 +519,13 @@ def test_installed_forward_runs_real_core_with_keyframes_and_independent_strengt
         masks["denoise_mask"][:, :, 0] = 0.
         masks["audio_denoise_mask"] = torch.tensor([[[[0., .5, 1.], [0., .5, 1.]]]])
     options = {"sample_sigmas": torch.tensor([1., .5, 0.])}
+    block_dispatch = []
+    native_run_blocks = getattr(diffusion, "_run_blocks", None)
+    if native_run_blocks is not None:
+        def observe_native_blocks(*args, **kwargs):
+            block_dispatch.append(True)
+            return native_run_blocks(*args, **kwargs)
+        monkeypatch.setattr(diffusion, "_run_blocks", observe_native_blocks)
     with torch.no_grad():
         expected = diffusion._forward(x, timestep, context, transformer_options=options.copy(),
                                       minimax_payload=payload, **masks)
@@ -532,6 +539,10 @@ def test_installed_forward_runs_real_core_with_keyframes_and_independent_strengt
         assert not torch.equal(actual[0], revised[0])
         for left, right in zip(actual, revised):
             assert left.shape == right.shape and torch.isfinite(right).all()
+    if native_run_blocks is not None:
+        # One dispatch for the direct reference and each of the two patched
+        # calls; the custom path must not bypass Core's current block helper.
+        assert len(block_dispatch) == 3
     assert payload[PAYLOAD_VISUAL_NOISE_AUGS_KEY] == [0.999, 0.999]
     assert patcher.object_patches == {}  # original model was not modified
     assert not torch.cuda.is_initialized()

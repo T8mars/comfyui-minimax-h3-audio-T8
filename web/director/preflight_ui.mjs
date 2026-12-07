@@ -2,10 +2,13 @@
 // The server compiler remains authoritative for aliases, dimensions and dependencies.
 import {middleRows,resolveMiddlePosition} from './keyframes_state.mjs';
 import {controlDraftIssues} from './control_state.mjs';
+import {transitionDraftIssue} from './transition_ui.mjs';
 export function directorDraftIssues(doc, shot, assets = []) {
     if (!shot) return [];
     const issues = [], media = new Map(assets.map(asset => [asset.id, asset]));
     const add = (field, message) => issues.push({shot_id:shot.id, field, message});
+    const transitionIssue=transitionDraftIssue(doc,shot);
+    if(transitionIssue)add('transitionBinding','过渡镜已旧：'+transitionIssue+'。请重新取左右端点。');
     for(const message of controlDraftIssues(doc,shot,media))add('controlRegions',message);
     const shared = doc.sharedRefs || [], refs = [...new Set([...shared, ...(shot.mode === 'text' ? [] : shot.refs || [])])];
     const first = ['first','ends'].includes(shot.mode) ? shot.first : null;

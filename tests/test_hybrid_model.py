@@ -489,7 +489,9 @@ def test_artifact_maintenance_recovers_after_actual_worker_kill(
             "--hold-seconds",
             "60",
         ],
-        cwd=str(Path(__file__).resolve().parents[3]),
+        # The worker resolves Core from PYTHONPATH, not from the checkout
+        # being nested below ComfyUI/custom_nodes.
+        cwd=str(worker.resolve().parents[1]),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,

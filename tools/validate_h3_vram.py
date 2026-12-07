@@ -26,6 +26,7 @@ TERMINAL_EVENTS = {"execution_success", "execution_error", "execution_interrupte
 SAMPLER_TYPES = {
     "MiniMaxH3DualClockSamplerT8",
     "MiniMaxH3MultiRateSamplerEXPT8",
+    "MiniMaxH3DualClockHeunEXPT8",
     "KSampler",
     "KSamplerAdvanced",
     "SamplerCustomAdvanced",

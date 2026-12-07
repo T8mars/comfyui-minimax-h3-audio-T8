@@ -200,6 +200,115 @@ def sample_minimax_h3_multirate_exp_euler(
     return torch.cat((video, audio), dim=-1)
 
 
+def _dual_clock_heun_schedule(sigmas, shift_video, shift_audio):
+    if (not math.isfinite(shift_video) or shift_video <= 0. or
+            not math.isfinite(shift_audio) or shift_audio <= 0.):
+        raise ValueError("双时钟的音频和视频 shift 必须为有限正数")
+    if sigmas.ndim != 1 or len(sigmas) < 2 or not sigmas.is_floating_point():
+        raise ValueError("Heun 需要至少两个浮点 sigma")
+    # Validate once, not one host/device round trip for each step.
+    values = sigmas.detach().cpu().tolist()
+    if (any(not math.isfinite(s) or not 0. <= s <= 1. for s in values)
+            or any(a <= b for a, b in zip(values, values[1:]))):
+        raise ValueError("Heun 的 sigma 必须在 [0,1] 内严格递减，0 只能是终点")
+    return values[-1] == 0.
+
+
+@torch.no_grad()
+def sample_minimax_h3_dual_clock_heun(
+    model, x, sigmas, extra_args=None, callback=None, disable=None, *,
+    video_values: int, packed_values: int, shift_video: float, shift_audio: float,
+    audio_velocity_is_raw: bool = False,
+):
+    terminal_zero = _dual_clock_heun_schedule(sigmas, shift_video, shift_audio)
+    if x.shape[-1] != packed_values or not 0 < video_values < packed_values:
+        raise ValueError("Heun 的打包 AV latent 形状与配置不符")
+    extra_args = {} if extra_args is None else extra_args
+    mask = extra_args.get("denoise_mask")
+    if mask is not None and mask.shape[-1] != packed_values:
+        raise ValueError("Heun 的打包 AV denoise mask 形状与配置不符")
+    audio_mask = None if mask is None else mask[..., video_values:]
+    s_in = x.new_ones([x.shape[0]])
+    sigmas_audio = time_shift_sigma(sigmas, shift_video, shift_audio)
+    audio_slopes = time_shift_slope(sigmas, shift_video, shift_audio)
+    steps = len(sigmas) - 1
+    nfe = 0
+
+    def interval_delta(da, dv, slope):
+        # Legacy Core's denoised-to-d path has already multiplied the
+        # audio velocity by the local audio/video Jacobian.
+        separate = da if audio_velocity_is_raw else da / slope
+        # Match the existing Euler blend: locked audio stays on the flat
+        # video clock (including fractional masks); do not re-mask the field.
+        return separate if audio_mask is None else dv + audio_mask * (separate - dv)
+
+    for step in comfy.utils.model_trange(steps, disable=disable):
+        start, end = sigmas[step], sigmas[step + 1]
+        dv = end - start
+        da = sigmas_audio[step + 1] - sigmas_audio[step]
+        left = to_d(x, start, model(x, start * s_in, **extra_args))
+        nfe += 1
+        left_v = left[..., :video_values]
+        left_a = left[..., video_values:]
+        da_left = interval_delta(da, dv, audio_slopes[step])
+        predictor = torch.cat((x[..., :video_values] + left_v * dv,
+                               x[..., video_values:] + left_a * da_left), dim=-1)
+        if terminal_zero and step == steps - 1:
+            updated = predictor
+        else:
+            right = to_d(predictor, end, model(predictor, end * s_in, **extra_args))
+            nfe += 1
+            da_right = interval_delta(da, dv, audio_slopes[step + 1])
+            updated = torch.cat((x[..., :video_values] + (left_v + right[..., :video_values]) * (dv * .5),
+                                 x[..., video_values:] + (left_a * da_left + right[..., video_values:] * da_right) * .5),
+                                dim=-1)
+        if callback is not None:
+            endpoint_a = _audio_step_scale(start, sigmas_audio[step], audio_slopes[step],
+                                           audio_mask, audio_velocity_is_raw)
+            callback({"x": x, "i": step, "sigma": start, "sigma_hat": start, "model_evaluations": nfe,
+                      "denoised": torch.cat((x[..., :video_values] - left_v * start,
+                                             x[..., video_values:] + left_a * endpoint_a), dim=-1)})
+        x = updated
+    return x
+
+
+def _prepare_dual_clock_model(model, shift_video, shift_audio):
+    patched_model = model.clone()
+    original_sampling = model.get_model_object("model_sampling")
+    model_sampling = MiniMaxH3MultiRateFlowSamplingEXP(model.model.model_config)
+    model_sampling.set_parameters(shift=shift_video)
+    if hasattr(original_sampling, "noise_scale"):
+        model_sampling.set_noise_scale(original_sampling.noise_scale)
+    patched_model.add_object_patch("model_sampling", model_sampling)
+    transformer_options = patched_model.model_options.get("transformer_options", {}).copy()
+    transformer_options["minimax_h3_sigma_shift_video"] = shift_video
+    transformer_options["minimax_h3_sigma_shift_audio"] = shift_audio
+    patched_model.model_options["transformer_options"] = transformer_options
+    return patched_model
+
+
+def setup_dual_clock_heun(model, av_latent, steps, shift_video, shift_audio):
+    video, audio = nested_av_parts(av_latent)
+    if video.shape[1] != 24 or audio.shape[1] != 32 or audio.shape[2] != 2:
+        raise ValueError(f"Heun 需要 MiniMax H3 AV latent，收到 {tuple(video.shape)} / {tuple(audio.shape)}")
+    sigmas, _, _ = multirate_flow_schedule(steps, steps, shift_video)
+    _dual_clock_heun_schedule(sigmas, shift_video, shift_audio)
+    patched_model = _prepare_dual_clock_model(model, shift_video, shift_audio)
+    raw = model_uses_raw_audio_velocity(model)
+    video_values = math.prod(video.shape[1:])
+    packed_values = video_values + math.prod(audio.shape[1:])
+
+    def sampler_function(model_wrap, x, schedule, extra_args=None, callback=None, disable=None):
+        return sample_minimax_h3_dual_clock_heun(
+            model_wrap, x, schedule, extra_args, callback, disable,
+            video_values=video_values, packed_values=packed_values, shift_video=shift_video,
+            shift_audio=shift_audio, audio_velocity_is_raw=raw,
+        )
+
+    sampler_function.__name__ = "sample_minimax_h3_dual_clock_heun"
+    return patched_model, comfy.samplers.KSAMPLER(sampler_function), sigmas
+
+
 def setup_multirate_exp_sampling(
     model,
     av_latent: dict,
@@ -219,19 +328,8 @@ def setup_multirate_exp_sampling(
         video_steps, audio_steps, shift_video
     )
 
-    patched_model = model.clone()
     audio_velocity_is_raw = model_uses_raw_audio_velocity(model)
-    original_sampling = model.get_model_object("model_sampling")
-    model_sampling = MiniMaxH3MultiRateFlowSamplingEXP(model.model.model_config)
-    model_sampling.set_parameters(shift=shift_video)
-    if hasattr(original_sampling, "noise_scale"):
-        model_sampling.set_noise_scale(original_sampling.noise_scale)
-    patched_model.add_object_patch("model_sampling", model_sampling)
-
-    transformer_options = patched_model.model_options.get("transformer_options", {}).copy()
-    transformer_options["minimax_h3_sigma_shift_video"] = shift_video
-    transformer_options["minimax_h3_sigma_shift_audio"] = shift_audio
-    patched_model.model_options["transformer_options"] = transformer_options
+    patched_model = _prepare_dual_clock_model(model, shift_video, shift_audio)
 
     video_values = math.prod(video.shape[1:])
     packed_values = video_values + math.prod(audio.shape[1:])

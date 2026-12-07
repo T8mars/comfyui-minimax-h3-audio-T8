@@ -1,0 +1,129 @@
+{
+  "schema": "t8.anyflow2.examples.v1",
+  "cases": [
+    {
+      "key": "single-t2va-full",
+      "file": "AnyFlow2_文字_完整版_单采.json",
+      "sha256": "ae48561c6328c7949c46c0d34257934f63ac04cd5ec100314854a202bff22fe4",
+      "dimensions": [
+        896,
+        512
+      ],
+      "frames": 124,
+      "fps": 24,
+      "nfe": [
+        4
+      ],
+      "human_review": "pending"
+    },
+    {
+      "key": "dual-t2va-full",
+      "file": "AnyFlow2_文字_完整版_双采.json",
+      "sha256": "4e27e7a43f5e03dec689c9845622fc1c6f6a7daab3711dd64d12cf36b281af7e",
+      "dimensions": [
+        1120,
+        640
+      ],
+      "frames": 124,
+      "fps": 24,
+      "nfe": [
+        4,
+        3
+      ],
+      "human_review": "pending"
+    },
+    {
+      "key": "single-t2va-split",
+      "file": "AnyFlow2_文字_拆分版_单采.json",
+      "sha256": "25f776d052547bf0eea88677bc76b856b945a2f6f69f1bd445f7547730722da2",
+      "dimensions": [
+        896,
+        512
+      ],
+      "frames": 124,
+      "fps": 24,
+      "nfe": [
+        4
+      ],
+      "human_review": "pending"
+    },
+    {
+      "key": "dual-t2va-split",
+      "file": "AnyFlow2_文字_拆分版_双采.json",
+      "sha256": "6aac6180e71a7a3306e9aaadc4466c6f13a404319d85c32557b1b4f72c22345b",
+      "dimensions": [
+        1120,
+        640
+      ],
+      "frames": 124,
+      "fps": 24,
+      "nfe": [
+        4,
+        3
+      ],
+      "human_review": "pending"
+    },
+    {
+      "key": "single-ref2va-full",
+      "file": "AnyFlow2_双图参考_完整版_单采.json",
+      "sha256": "cbf6146fc9eb4eb9a979d1790fd40f4fd5d19e086731988c495183cadc06530f",
+      "dimensions": [
+        896,
+        512
+      ],
+      "frames": 124,
+      "fps": 24,
+      "nfe": [
+        4
+      ],
+      "human_review": "pending"
+    },
+    {
+      "key": "dual-ref2va-full",
+      "file": "AnyFlow2_双图参考_完整版_双采.json",
+      "sha256": "85f099ec1528ce7972729c483695f8a591890ebdb47772f8bd6239cbb1eca666",
+      "dimensions": [
+        1120,
+        640
+      ],
+      "frames": 124,
+      "fps": 24,
+      "nfe": [
+        4,
+        3
+      ],
+      "human_review": "pending"
+    },
+    {
+      "key": "single-ref2va-split",
+      "file": "AnyFlow2_双图参考_拆分版_单采.json",
+      "sha256": "136eebd378d9cf408acfb799b5e758566a7bb6eaaf2767aeb59921f6b095b1f8",
+      "dimensions": [
+        896,
+        512
+      ],
+      "frames": 124,
+      "fps": 24,
+      "nfe": [
+        4
+      ],
+      "human_review": "pending"
+    },
+    {
+      "key": "dual-ref2va-split",
+      "file": "AnyFlow2_双图参考_拆分版_双采.json",
+      "sha256": "5acf9dbb8b88bfb02751d77c585c06c30da792eb4dbc61efd3342617ad9802ef",
+      "dimensions": [
+        1120,
+        640
+      ],
+      "frames": 124,
+      "fps": 24,
+      "nfe": [
+        4,
+        3
+      ],
+      "human_review": "pending"
+    }
+  ]
+}

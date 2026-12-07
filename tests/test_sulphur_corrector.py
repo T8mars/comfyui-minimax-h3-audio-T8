@@ -4,6 +4,7 @@ import copy
 import importlib.util
 import json
 import os
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -78,6 +79,43 @@ def test_loader_reads_metadata_exact_tensors_and_uses_fp32_even_under_global_bfl
         assert torch.equal(loaded['network'].state_dict()[key], value.half().float())
     assert json.loads(raw)['status'] == 'loaded_not_sampled'
     assert not torch.cuda.is_initialized()
+
+
+def test_loaded_fp32_corrector_supports_all_core_cast_layers_without_changing_cpu_result(tmp_path, monkeypatch):
+    original = tiny_corrector()
+    net = original['network']
+    name = 'offload-capable.safetensors'
+    weights = net.state_dict()
+    save_file(weights, str(tmp_path / name), metadata=net.config.to_metadata())
+    monkeypatch.setitem(folder_paths.folder_names_and_paths, 'h3_correctors', ([str(tmp_path)], {'.safetensors'}))
+    chosen, _ = adapter.load_corrector(name)
+    network = chosen['network']
+    layers = [layer for layer in network.modules() if list(layer.parameters(recurse=False))]
+    assert layers and all(hasattr(layer, 'comfy_cast_weights') for layer in layers)
+    for layer in layers:
+        layer.comfy_cast_weights = True
+    args = packed_args(original)
+    expected = hook(original)(args)
+    with torch.autocast('cpu', dtype=torch.bfloat16):
+        actual = hook(chosen)(args)
+    assert actual.dtype == torch.float32
+    assert torch.equal(actual, expected)
+    for key, reference in weights.items():
+        assert torch.equal(network.state_dict()[key], reference)
+    assert not torch.cuda.is_initialized()
+
+
+def test_loaded_linear_shape_guard_is_kept_in_dynamic_residency_mode(tmp_path, monkeypatch):
+    import comfy.memory_management
+    network = tiny_corrector()['network']
+    state = network.state_dict()
+    state['text_projection.weight'] = state['text_projection.weight'][:, :-1].contiguous()
+    name = 'wrong-linear-shape.safetensors'
+    save_file(state, str(tmp_path / name), metadata=network.config.to_metadata())
+    monkeypatch.setitem(folder_paths.folder_names_and_paths, 'h3_correctors', ([str(tmp_path)], {'.safetensors'}))
+    monkeypatch.setattr(comfy.memory_management, 'aimdo_enabled', True, raising=False)
+    with pytest.raises(RuntimeError, match='size mismatch for text_projection.weight'):
+        adapter.load_corrector(name)
 
 
 def test_corrector_folder_retains_external_paths_and_extensions(tmp_path, monkeypatch):
@@ -361,15 +399,30 @@ def test_dual_resolution_passes_have_independent_schedules_and_audio_masks():
 def test_appended_node_schemas_do_not_reorder_the_804_existing_nodes():
     nodes = asyncio.run(comfy_entrypoint().get_node_list())
     names = [n.define_schema().node_id for n in nodes]
-    assert len(names) == len(set(names)) == 807
+    assert len(names) == len(set(names)) and len(names) >= 808
+    assert names[807] == 'MiniMaxH3FlashCreativeLoRAT8'
     root = Path(__file__).resolve().parents[1]
-    prefix = json.loads((root / 'features.json').read_text('utf-8'))['nodes']
+    # The current catalog grows; the pre-Sulphur prefix must not.
+    baseline = 'be3a3e9219feb63848b3415f1dd1d1571b812203'
+    try:
+        archived = subprocess.check_output(['git', 'show', baseline + ':features.json'],
+                                           cwd=root, stderr=subprocess.PIPE)
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip('The immutable pre-Sulphur v1.106.3 Git object is unavailable')
+    prefix = json.loads(archived)['nodes']
     for fixture in ['nov12_sampling_source.json', 'nov16_audio_handoff_source.json']:
         prefix += json.loads((root / 'tests/fixtures' / fixture).read_text('utf-8'))['appended_nodes']
     assert len(prefix) == 804 and names[:804] == prefix
     assert names[804:806] == ['MiniMaxH3CorrectorLoaderT8', 'MiniMaxH3CorrectorApplyT8']
     assert MiniMaxH3CorrectorApplyT8.define_schema().inputs[0].id == 'model'
 
+
+def test_current_feature_node_catalog_matches_registration_order():
+    root = Path(__file__).resolve().parents[1]
+    published = json.loads((root / 'features.json').read_text('utf-8'))['nodes']
+    runtime = [n.define_schema().node_id for n in asyncio.run(comfy_entrypoint().get_node_list())]
+    assert len(published) == len(set(published))
+    assert published == runtime
 
 @pytest.mark.skipif(not os.environ.get('T8_SULPHUR_UPSTREAM'), reason='Original optional node source not bundled')
 def test_independent_implementation_matches_original_upstream_network_and_soft_cap():

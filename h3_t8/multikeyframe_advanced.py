@@ -464,6 +464,7 @@ def _multikeyframe_forward(
     minimax_payload=None,
     denoise_mask=None,
     audio_denoise_mask=None,
+    _native_block_loop=False,
     **kwargs,
 ):
     transformer_options = transformer_options or {}
@@ -647,43 +648,49 @@ def _multikeyframe_forward(
     else:
         t_emb = self.time_embedder(t_values).to(dtype)
 
-    rope_freqs = minimax_model.rope_rotation_table(
-        self.rope_freqs(layout.position_ids, device), dtype
-    )
-    patches_replace = transformer_options.get("patches_replace", {})
-    blocks_replace = patches_replace.get("dit", {})
-    transformer_options["minimax_h3_layout"] = layout
-    prefetch_queue = minimax_model.comfy.model_prefetch.make_prefetch_queue(
-        list(self.blocks), device, transformer_options
-    )
-    for index, block in enumerate(self.blocks):
-        prefetch_h3_block(prefetch_queue, device, block)
-        transformer_options["block_index"] = index
-        if ("double_block", index) in blocks_replace:
+    # Current Core owns RoPE, prefetch and block-patch dispatch in one helper.
+    # Keep that dispatch on the native path when present; only the conditioning
+    # and timestep values above differ for independent per-anchor strengths.
+    if _native_block_loop:
+        hidden = self._run_blocks(hidden, t_emb, mod_segments, layout, transformer_options)
+    else:
+        rope_freqs = minimax_model.rope_rotation_table(
+            self.rope_freqs(layout.position_ids, device), dtype
+        )
+        patches_replace = transformer_options.get("patches_replace", {})
+        blocks_replace = patches_replace.get("dit", {})
+        transformer_options["minimax_h3_layout"] = layout
+        prefetch_queue = minimax_model.comfy.model_prefetch.make_prefetch_queue(
+            list(self.blocks), device, transformer_options
+        )
+        for index, block in enumerate(self.blocks):
+            prefetch_h3_block(prefetch_queue, device, block)
+            transformer_options["block_index"] = index
+            if ("double_block", index) in blocks_replace:
 
-            def block_wrap(args, current_block=block):
-                return {"img": call_h3_block(current_block, args)}
+                def block_wrap(args, current_block=block):
+                    return {"img": call_h3_block(current_block, args)}
 
-            hidden = blocks_replace[("double_block", index)](
-                {
-                    "img": hidden,
-                    "t_emb": t_emb,
-                    "mod_segments": mod_segments,
-                    "rope_freqs": rope_freqs,
-                    "layout": layout,
-                    "transformer_options": transformer_options,
-                },
-                {"original_block": block_wrap},
-            )["img"]
-        else:
-            hidden = block(
-                hidden,
-                t_emb,
-                mod_segments,
-                rope_freqs,
-                transformer_options=transformer_options,
-            )
-    prefetch_h3_block(prefetch_queue, device, None)
+                hidden = blocks_replace[("double_block", index)](
+                    {
+                        "img": hidden,
+                        "t_emb": t_emb,
+                        "mod_segments": mod_segments,
+                        "rope_freqs": rope_freqs,
+                        "layout": layout,
+                        "transformer_options": transformer_options,
+                    },
+                    {"original_block": block_wrap},
+                )["img"]
+            else:
+                hidden = block(
+                    hidden,
+                    t_emb,
+                    mod_segments,
+                    rope_freqs,
+                    transformer_options=transformer_options,
+                )
+        prefetch_h3_block(prefetch_queue, device, None)
 
     video_index, (video_start, video_stop, _kind) = next(
         (index, segment)
@@ -831,12 +838,27 @@ def patch_multikeyframe_model(model, require_per_condition_forward: bool):
             required_forward_contract = (
                 "layout = payload.get(\"layout\")",
                 "mod_segments = []",
-                "rope_rotation_table",
                 "self.final_layer",
             )
             missing = [
                 snippet for snippet in required_forward_contract if snippet not in forward_source
             ]
+            uses_native_block_loop = "self._run_blocks(" in forward_source
+            block_source = forward_source
+            if uses_native_block_loop:
+                block_loop = getattr(minimax_model.MiniMaxH3Model, "_run_blocks", None)
+                try:
+                    block_source = inspect.getsource(block_loop)
+                    block_parameters = inspect.signature(block_loop).parameters
+                except (TypeError, ValueError, OSError):
+                    block_source = ""
+                    block_parameters = {}
+                required_block_parameters = {"self", "h", "t_emb", "mod_segments", "layout", "transformer_options"}
+                if not required_block_parameters.issubset(block_parameters):
+                    missing.append("_run_blocks arguments")
+            for snippet in ("rope_rotation_table", "self.rope_freqs(", "patches_replace", "block_index"):
+                if snippet not in block_source:
+                    missing.append(snippet)
             # New Core extracts the unchanged embedding/packing operations into
             # _embed_and_pack. Inspect the called helper, not just _forward's
             # text; keep support for older Core with the inline implementation.
@@ -859,7 +881,9 @@ def patch_multikeyframe_model(model, require_per_condition_forward: bool):
                 payload = kwargs.get("minimax_payload") or {}
                 if int(payload.get(MULTIKEYFRAME_SCHEMA_KEY, 0) or 0) != MULTIKEYFRAME_SCHEMA:
                     return original_forward(*args, **kwargs)
-                return _multikeyframe_forward(_self, *args, **kwargs)
+                return _multikeyframe_forward(
+                    _self, *args, _native_block_loop=uses_native_block_loop, **kwargs
+                )
 
             _patched_forward._t8_multikeyframe_patch_version = MULTIKEYFRAME_PATCH_VERSION
             patched.add_object_patch(

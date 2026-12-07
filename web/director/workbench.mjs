@@ -7,13 +7,16 @@ import { createFilmViewer } from './film_ui.mjs';
 import { createVersionComparison } from './compare_ui.mjs';
 import { createFramePicker } from './frame_ui.mjs';
 import { createTrimEditor } from './trim_ui.mjs';
+import { adjacentTransitionShots, createTransitionEditor, transitionDraftIssue } from './transition_ui.mjs';
 import { createBundleDialog } from './bundle_ui.mjs';
 import { createReferenceCandidates } from './references_ui.mjs';
 import { createTaskDrawer } from './tasks_ui.mjs';
 import { createStoryboardDialog } from './storyboard_ui.mjs';
 import { createCreationLibrary } from './creation_ui.mjs';
+import { createPromptBatchEditor } from './prompt_batch_ui.mjs';
 import { createRadarDialog } from './radar_ui.mjs';
-import { directorTaskLabel } from './session.mjs';
+import { createReferenceBoards } from './reference_board_ui.mjs';
+import { directorTaskLabel, isLowPreview } from './session.mjs';
 import { configurationEvidenceText } from './candidate_diagnostics.mjs';
 import {middleAssetIds,middleRows} from './keyframes_state.mjs';
 import {controlAssetIds} from './control_state.mjs';
@@ -50,6 +53,8 @@ export function createDirectorWorkbench(ctx) {
     moreBody.append($('[data-action="undo"]'), $('[data-action="redo"]'));
     const creation=createCreationLibrary(root,{...ctx.creation,escape:ctx.esc,notify:ctx.notify});
     const radar=createRadarDialog(root,{...ctx.radar,escape:ctx.esc,notify:ctx.notify});
+    const referenceBoards=createReferenceBoards(root,ctx.referenceBoards);
+    const boardButton=document.createElement('button');boardButton.type='button';boardButton.dataset.referenceBoardsOpen='';boardButton.textContent='镜头参考板';boardButton.addEventListener('click',referenceBoards.open);moreBody.prepend(boardButton);
     const radarButton=document.createElement('button');radarButton.type='button';radarButton.dataset.radarOpen='';radarButton.textContent='镜头证据与规则';radarButton.addEventListener('click',radar.open);moreBody.prepend(radarButton);
     const creationButton=document.createElement('button');creationButton.type='button';creationButton.dataset.creationOpen='';creationButton.textContent='创作收藏';creationButton.addEventListener('click',creation.open);moreBody.prepend(creationButton);
     const oldBadge = $('.o-badge');
@@ -88,6 +93,8 @@ export function createDirectorWorkbench(ctx) {
     shotMenu.querySelector('.w-menu-body').append($('[data-action="duplicate"]'), $('[data-action="delete-shot"]'));
     const storyboard=createStoryboardDialog(root,{escape:ctx.esc,notify:ctx.notify,context:ctx.taskContext,snapshot:ctx.creationSnapshot,apply:ctx.importStoryboard});
     const importStoryboard=document.createElement('button');importStoryboard.type='button';importStoryboard.dataset.storyboardOpen='';importStoryboard.textContent='导入文本分镜';importStoryboard.addEventListener('click',storyboard.open);shotMenu.querySelector('.w-menu-body').append(importStoryboard);
+    const promptBatch=createPromptBatchEditor(root,{...ctx.promptBatch,doc,selected:ctx.selectedShotIds,notify:ctx.notify});
+    const batchPrompts=document.createElement('button');batchPrompts.type='button';batchPrompts.dataset.promptBatchOpen='';batchPrompts.textContent='批改镜头提示词';batchPrompts.addEventListener('click',promptBatch.open);shotMenu.querySelector('.w-menu-body').append(batchPrompts);
     const movement=document.createElement('div');movement.className='o-row';
     movement.innerHTML='<button type="button" data-shot-up>上移本镜</button><button type="button" data-shot-down>下移本镜</button>';
     shotMenu.querySelector('.w-menu-body').append(movement);
@@ -178,22 +185,32 @@ export function createDirectorWorkbench(ctx) {
     const versionBar=document.createElement('section');
     versionBar.className='w-versions';
     versionBar.setAttribute('aria-label','本镜生成版本');
-    versionBar.innerHTML='<label>生成版本<select data-result-version aria-label="查看生成版本"></select></label><div class="o-row"><button type="button" data-adopt-version>采用此版</button><button type="button" data-version-details>版本详情</button></div><small data-version-status role="status"></small>';
+    versionBar.innerHTML='<label>生成版本<select data-result-version aria-label="查看生成版本"></select></label><div class="o-row"><button type="button" data-adopt-version>采用此版</button><button type="button" data-version-details>版本详情</button><button type="button" data-make-preview>一采试镜</button><button type="button" data-promote-preview hidden>用此试镜出高清</button></div><small data-version-status role="status"></small>';
     mediaWorkbench.after(versionBar);
     versionBar.querySelector('[data-result-version]').addEventListener('change',e=>ctx.previewVersion(e.target.value));
     versionBar.querySelector('[data-adopt-version]').addEventListener('click',()=>ctx.adoptVersion(ctx.resultKey(results().get(shot().id))));
     versionBar.querySelector('[data-version-details]').addEventListener('click',()=>ctx.showVersion(results().get(shot().id)));
+    versionBar.querySelector('[data-make-preview]').addEventListener('click',()=>ctx.takePreview());
+    versionBar.querySelector('[data-promote-preview]').addEventListener('click',()=>ctx.takePreview(results().get(shot().id)));
     const framePicker=createFramePicker(root,ctx.frame);
     const trimEditor=createTrimEditor(root,ctx.trim);
     const trimButton=document.createElement('button');trimButton.type='button';trimButton.dataset.trimOpen='';trimButton.textContent='编辑采用范围';trimButton.addEventListener('click',trimEditor.open);versionBar.querySelector('.o-row').append(trimButton);
     const trimSummary=document.createElement('small');trimSummary.dataset.trimSummary='';versionBar.append(trimSummary);
     const frameButton=document.createElement('button');frameButton.type='button';frameButton.dataset.frameOpen='';frameButton.textContent='取帧接下一镜';
     frameButton.addEventListener('click',()=>framePicker.open(ctx.resultKey(results().get(shot().id))));versionBar.querySelector('.o-row').append(frameButton);
+    const transitionEditor=createTransitionEditor(root,ctx.transition);
+    const transitionBar=document.createElement('div');
+    transitionBar.className='w-transition-bar';
+    transitionBar.innerHTML='<button type="button" data-transition-open>插入过渡镜</button><small role="status" data-transition-summary></small>';
+    versionBar.after(transitionBar);
+    const transitionButton=transitionBar.querySelector('button'),transitionSummary=transitionBar.querySelector('small');
+    transitionButton.onclick=transitionEditor.open;
     const comparison=createVersionComparison({root,versions:ctx.versions,resultKey:ctx.resultKey,videos,prepare:ctx.prepareComparison,escape:ctx.esc});
     const compareButton=document.createElement('button');compareButton.type='button';compareButton.dataset.compareOpen='';compareButton.textContent='A/B 对比';
     compareButton.addEventListener('click',()=>comparison.open(ctx.resultKey(results().get(shot().id))));versionBar.querySelector('.o-row').append(compareButton);
     const tabs = $('.o-viewbar .o-tabs');
-    const film=createFilmViewer({root,prepare:ctx.prepareFilm,notify:ctx.notify,locate:ctx.locateShot,escape:ctx.esc,startExport:ctx.startFilmExport,exportStatus:ctx.filmExportStatus,saveCaptions:ctx.prepareFilmCaptions,captionStatus:ctx.filmCaptionStatus,importSpeechTrack:ctx.importFilmSpeechTrack,captionASR:ctx.captionASR,maskAuthor:ctx.maskAuthor});
+    const film=createFilmViewer({root,prepare:ctx.prepareFilm,notify:ctx.notify,locate:ctx.locateShot,escape:ctx.esc,startExport:ctx.startFilmExport,exportStatus:ctx.filmExportStatus,lut:ctx.filmLut,saveCaptions:ctx.prepareFilmCaptions,captionStatus:ctx.filmCaptionStatus,importSpeechTrack:ctx.importFilmSpeechTrack,captionASR:ctx.captionASR,maskAuthor:ctx.maskAuthor,repairNotes:ctx.filmRepairNotes,dialogue:ctx.filmDialogue,dialogueUpload:ctx.dialogueUpload,
+        rhythm:ctx.filmRhythm,applyRhythm:ctx.applyFilmRhythm,mix:ctx.filmMix,reopenCaptions:ctx.reopenFilmCaptionDraft,projectAssets:()=>[...assets().values()]});
     const filmButton=document.createElement('button');filmButton.type='button';filmButton.dataset.filmOpen='';filmButton.textContent='整片串播';filmButton.addEventListener('click',()=>film.open());tabs.append(filmButton);
     tabs.prepend($('[data-view="output"]'));
     $('[data-view="input"]').textContent = '输入预览';
@@ -255,6 +272,13 @@ export function createDirectorWorkbench(ctx) {
     function syncSummary() {
         invalidateConfiguration();
         const s=shot();
+        const linked=!!s.transitionBinding,pair=adjacentTransitionShots(doc(),s.id,linked);
+        const stale=transitionDraftIssue(doc(),s);
+        transitionBar.hidden=!linked&&!(pair&&s.adoptedResultId);
+        transitionButton.disabled=!linked&&!pair?.every(row=>row.adoptedResultId);
+        transitionButton.textContent=linked?(stale?'重新取左右端点':'查看或更新过渡端点'):'插入过渡镜';
+        transitionSummary.textContent=linked?(stale?'过渡镜已旧：'+stale+'。':'已绑定左右采用端点。'):
+            transitionButton.disabled?'请先采用下一镜的成片。':'用本镜采用末帧和下一镜采用首帧；独立生成，不改原片。';
         const seedField=$('[data-shot-seed]');
         if(document.activeElement!==seedField){seedField.value=String(s.seed??26091901);seedField.setCustomValidity('');}
         $('[data-workbench-heading]').textContent='第 '+String(doc().shots.indexOf(s)+1).padStart(2,'0')+' 镜';
@@ -343,7 +367,7 @@ export function createDirectorWorkbench(ctx) {
         const select=versionBar.querySelector('[data-result-version]');
         const options=records.map((item,index)=>{
             const date=item.submitted_at?new Date(item.submitted_at*1000).toLocaleString():'时间未记录';
-            const state=item.origin==='external'&&item.state==='success'?'外部成片 · 不可重采样':(item.state==='success'?'已生成':directorTaskLabel(item.state));
+            const state=item.origin==='external'&&item.state==='success'?'外部成片 · 不可重采样':(item.state==='success'?(isLowPreview(item)?'一采试镜 · 不替换成片':'已生成'):directorTaskLabel(item.state));
             return `<option value="${ctx.esc(ctx.resultKey(item))}">${ctx.esc(`${records.length-index} · ${date} · ${state}`)}</option>`;
         }).join('');
         if(select.dataset.options!==options){select.innerHTML='<option value="" disabled>选择一个版本</option>'+options;select.dataset.options=options;}
@@ -351,14 +375,22 @@ export function createDirectorWorkbench(ctx) {
         const adopted=shot().adoptedResultId===key&&!!key;
         const adopt=versionBar.querySelector('[data-adopt-version]');
         adopt.textContent=adopted?'已采用':'采用此版';
-        adopt.disabled=adopted||current?.state!=='success'||!videos(current).length;
+        const preview=isLowPreview(current),promote=versionBar.querySelector('[data-promote-preview]');
+        promote.hidden=!preview;
+        promote.disabled=!current?.low_stage?.artifact_sha256||!current?.request_id;
+        adopt.disabled=preview||adopted||current?.state!=='success'||!videos(current).length;
         versionBar.querySelector('[data-version-details]').disabled=!current;
         compareButton.disabled=records.filter(row=>row.state==='success'&&videos(row).length===1).length<2;
         frameButton.disabled=current?.state!=='success'||videos(current).length!==1;
         trimButton.disabled=!shot().adoptedResultId&&!shot().filmTrim;
         const range=shot().filmTrim;
         trimSummary.textContent=range?`整片采用范围：第 ${range.in_frame}–${range.out_frame} 帧（出帧不含）；可编辑或恢复全片。`:'整片采用范围：完整原片；编辑范围不会裁改原文件。';
-        versionBar.querySelector('[data-version-status]').textContent=current?.integrity_error||(shot().adoptedResultId&&!records.some(item=>ctx.resultKey(item)===shot().adoptedResultId)?'采用版本暂未找到；不会自动改用其它成片。':adopted?'已固定采用版本；新生成不会替换。':'正在预览；点击采用后用于整片。');
+        versionBar.querySelector('[data-version-status]').textContent=current?.integrity_error||(shot().adoptedResultId&&!records.some(item=>ctx.resultKey(item)===shot().adoptedResultId)?'采用版本暂未找到；不会自动改用其它成片。':preview?(promote.disabled?'一采试镜：未取得可复用潜空间。':'一采试镜：可用此版本的原始潜空间出高清，且不重采一采。'):adopted?'已固定采用版本；新生成不会替换。':'正在预览；点击采用后用于整片。');
+        if(current?.low_parent?.request_id){
+            const note=versionBar.querySelector('[data-version-status]');
+            note.textContent+=` 一采试镜：\${current.low_parent.request_id.slice(0,8)} · 原潜空间 SHA \${String(current.low_parent.artifact_sha256||'').slice(0,12)}。`;
+            note.title=`父版本 \${current.low_parent.request_id} / \${current.low_parent.artifact_sha256||''}`;
+        }else versionBar.querySelector('[data-version-status]').removeAttribute('title');
         const player=$('.o-output-player');
         if(player)player.setAttribute('aria-label','第 '+(doc().shots.indexOf(shot())+1)+' 镜'+(adopted?'采用版本':'预览版本'));
         const text=$('.o-output-meta span');
@@ -369,7 +401,9 @@ export function createDirectorWorkbench(ctx) {
     }
     function focusIssue(field) {
         let target;
-        if(field==='controlRegions'){
+        if(field==='transitionBinding'){
+            target=transitionBar;
+        }else if(field==='controlRegions'){
             activePanel='source';syncPanels();target=$('[data-control-editor]');
         }else if(field==='middleKeyframes'){
             activePanel='source';syncPanels();target=$('[data-middle-editor]');

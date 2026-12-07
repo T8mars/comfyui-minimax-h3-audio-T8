@@ -9,6 +9,7 @@ import torch
 
 from h3_audio_t8_pkg import chunked_two_pass_parity as parity
 from h3_audio_t8_pkg import chunked_two_pass_upscale_advanced as legacy
+from h3_audio_t8_pkg import latent_spatial_geometry as spatial
 
 
 def _report():
@@ -32,16 +33,22 @@ def _plan(**updates):
 
 @pytest.fixture
 def harness(monkeypatch):
-    calls = {'upscale': 0, 'noise': 0, 'sample': [], 'bind': []}
+    calls = {'upscale': 0, 'noise': 0, 'sample': [], 'bind': [], 'conditions': []}
     nested = legacy.comfy.nested_tensor.NestedTensor
     def upscale(latent, *args):
         calls['upscale'] += 1
         v, a = latent['samples'].tensors
+        if explicit := spatial.pending(latent, v):
+            mask = spatial.resized_noise_mask(latent, a, explicit, *explicit['target_hw'], v.shape)[0]
+            out = spatial.finish(latent, spatial.transform(v, explicit), a, explicit, mask)
+            h, w = explicit['target_hw']
+            return out, w * 16, h * 16, '{}'
         out = dict(latent)
         out['samples'] = nested((v.repeat_interleave(2, -1).repeat_interleave(2, -2), a))
         return out, 64, 64, '{}'
     def sample(piece, positive, model, noise, sampler, sigmas, negative, cfg, *, prepared_noise):
         calls['sample'].append(piece)
+        calls['conditions'].append((positive, negative, model, sigmas.clone()))
         v, a = piece['samples'].tensors
         vm, am = piece['noise_mask'].tensors
         return nested((v + vm * 2, a + am * 3))
@@ -176,6 +183,50 @@ def test_legacy_builder_default_unchanged():
     assert old['audio_policy'] == 'exact_input_tensor_passthrough'
 
 
+@pytest.mark.parametrize('contract', [parity.CONTRACT, 'video_only_legacy'])
+def test_explicit_spatial_plan_is_consumed_in_two_temporal_windows(harness, monkeypatch, contract):
+    video = torch.zeros((1, 24, 15, 3, 7))
+    audio = torch.zeros((1, 32, 2, 90))
+    mask = torch.zeros((1, 1, 15, 3, 7))
+    mask[..., 1:2, 2:4] = 1
+    source, shape = spatial.attach_plan({
+        'samples': spatial.repack(video, audio),
+        'noise_mask': spatial.repack(mask, torch.ones_like(audio)),
+    }, 224, 128, 'pad', anchor_y=1)
+    calls, run = harness
+    plan = _plan(source_latent=source, sampling_contract=contract,
+                 parity_report_json=json.dumps(_report()) if contract == parity.CONTRACT else '')
+    positions = []
+    condition = [[torch.zeros(1), {'minimax_keyframes': [
+        {'resolved_frame_index': 0, 'latent': torch.ones((1, 24, 1, 3, 7))},
+        {'resolved_frame_index': 35, 'latent': torch.full((1, 24, 1, 3, 7), 2.)},
+    ]}]]
+    model = object()
+    sigmas = torch.tensor(parity.UPSTREAM_REFINE_VIDEO_SIGMAS[4])
+    if contract != parity.CONTRACT:
+        # The legacy callback requests a bound/sliced sampler too.
+        monkeypatch.setattr(legacy, 'rebind_dual_clock_sampler', parity.rebind_dual_clock_sampler)
+    output, report = run(plan=plan, latent=source, model=model, conditioning=condition,
+                         negative=condition, sigmas=sigmas)
+    assert spatial.applied(output) == shape and report['spatial_plan'] == shape
+    assert output['samples'].tensors[0].shape == (1, 24, 15, 8, 14)
+    assert len(calls['sample']) == 2
+    for positive, negative, seen_model, seen_sigmas in calls['conditions']:
+        assert seen_model is model and torch.equal(seen_sigmas, sigmas)
+        for cond in (positive, negative):
+            for keyframe in cond[0][1].get('minimax_keyframes', []):
+                assert keyframe['latent'].shape[-2:] == (8, 14)
+                if keyframe.get('resolved_frame_index') != 0:
+                    positions.append(keyframe['resolved_frame_index'])
+    assert 18 in positions
+    assert all(piece['noise_mask'].tensors[0].shape[-2:] == (8, 14) for piece in calls['sample'])
+    assert torch.all(calls['sample'][0]['noise_mask'].tensors[0][..., :2, :] == 1)
+    assert torch.count_nonzero(calls['sample'][0]['noise_mask'].tensors[0][..., 2:4, :]) == 0
+    stripped = {k: v for k, v in source.items() if k != spatial.PLAN}
+    with pytest.raises(ValueError, match='geometry|computed target'):
+        run(plan=plan, latent=stripped)
+
+
 def test_nonfinite_input_and_unknown_metadata_fail_before_upscale(harness):
     calls, run = harness
     nested = legacy.comfy.nested_tensor.NestedTensor
@@ -207,7 +258,8 @@ def test_public_plan_optional_fields_are_appended_and_default_legacy():
     schema = Node.GET_NODE_INFO_V1()['input']
     assert list(schema['optional'])[:2] == ['sampling_contract', 'parity_report_json']
     assert list(schema['optional'])[2:] == ['size_mode', 'scale_by', 'target_megapixels',
-        'aspect_policy', 'max_anisotropy', 'source_latent']
+        'aspect_policy', 'max_anisotropy', 'source_latent', 'retry_cuda_oom']
+    assert schema['optional']['retry_cuda_oom'][1]['default'] is False
     assert schema['optional']['sampling_contract'][1]['default'] == 'video_only_legacy'
     assert schema['optional']['parity_report_json'][1]['forceInput']
 

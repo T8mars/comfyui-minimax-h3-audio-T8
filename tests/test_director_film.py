@@ -9,7 +9,9 @@ import av
 import numpy as np
 import pytest
 
-from h3_audio_t8_pkg.director_film import prepare_film, load_film, film_media, result_key
+from h3_audio_t8_pkg.director_film import (
+    prepare_film, load_film, film_media, result_key, make_repair_note, read_repair_notes, save_repair_note,
+)
 from h3_audio_t8_pkg.director_project import ProjectStore, new_project, file_sha
 
 
@@ -72,6 +74,43 @@ def test_film_freezes_adopted_order_hashes_and_trim_not_latest(tmp_path):
     project['doc']['shots'].reverse()
     assert file_sha(film_media(store, project['id'], manifest['id'], 0)) == old_sha
     assert load_film(store, project['id'], manifest['id']) == manifest
+
+
+def test_repair_interval_splits_between_actual_trimmed_04mp_clips(tmp_path):
+    store, output, project, records = setup(tmp_path)
+    video(output/'0.mp4', 70, width=896, height=512, tone=220, frames=24)
+    video(output/'1.mp4', 120, width=896, height=512, tone=330, frames=36)
+    shots = project['doc']['shots']
+    shots[0]['filmTrim'] = {'in_frame': 2, 'out_frame': 22}
+    shots[1]['filmTrim'] = {'in_frame': 4, 'out_frame': 35}
+    film = prepare_film(store, project, records, output)
+    assert film['ready']
+    assert all(row['media']['width'] * row['media']['height'] >= 400_000 for row in film['entries'])
+    wire = lambda f: {'num': f, 'den': 24}
+    note = make_repair_note(film, text="核对切镜两侧的动作，不改变源片", start=wire(19), end=wire(22))
+    assert note['film_sha256'] == film['sha256']
+    assert [(s['shot_id'], s['in_frame'], s['out_frame']) for s in note['spans']] == [
+        (shots[0]['id'], 21, 22), (shots[1]['id'], 4, 6)]
+    assert [s['media_sha256'] for s in note['spans']] == [s['media_sha256'] for s in film['entries']]
+    following = make_repair_note(film, text="从切点开始", start=wire(20), end=wire(21))
+    assert [s['shot_id'] for s in following['spans']] == [shots[1]['id']]
+    with pytest.raises(ValueError, match="没有自动截短"):
+        make_repair_note(film, text="越过结尾", start=wire(48), end=wire(52))
+    created = save_repair_note(store, project['id'], film['id'], {
+        "film_sha256":film["sha256"], "text":note["text"],
+        "start":{"index":0,"frame":21}, "end":{"index":1,"frame":6},
+    })
+    assert created == note
+    assert read_repair_notes(store, project['id'], film['id'])['notes'][0]['state'] == 'current'
+    video(output/'alternate.mp4',95,width=896,height=512,tone=440,frames=36)
+    second_result = deepcopy(records[1])
+    second_result['prompt_id'] = 'alternate'
+    second_result['outputs']['save']['images'][0]['filename'] = 'alternate.mp4'
+    shots[1]['adoptedResultId'] = 'alternate'
+    alternate = prepare_film(store, project, [*records,second_result], output)
+    stale = read_repair_notes(store, project['id'], alternate['id'])['notes'][0]
+    assert stale['state'] == 'stale'
+    assert stale['spans'] == note['spans'] and stale['sha256'] == note['sha256']
 
 
 @pytest.mark.parametrize('kind', ['unadopted', 'missing-version', 'failed', 'missing-file', 'traversal', 'temporary', 'multiple'])

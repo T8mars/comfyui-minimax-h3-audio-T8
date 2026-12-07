@@ -6,8 +6,8 @@ from threading import Thread
 
 from playwright.sync_api import sync_playwright, expect
 
-from test_director_film import setup
-from h3_audio_t8_pkg.director_film import prepare_film, film_media
+from test_director_film import setup, video
+from h3_audio_t8_pkg.director_film import prepare_film, film_media, read_repair_notes, save_repair_note
 from h3_audio_t8_pkg.director_film_export import reserve_export, run_export, export_status
 
 
@@ -16,6 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_frozen_film_actual_playback_missing_adoption_and_navigation(tmp_path):
     store, output, project, records = setup(tmp_path)
+    video(output/'0.mp4', 70, width=896, height=512, tone=220, frames=12)
+    video(output/'1.mp4', 130, width=896, height=512, tone=330, frames=18)
 
     class Quiet(SimpleHTTPRequestHandler):
         def log_message(self, *_args):
@@ -59,6 +61,15 @@ def test_frozen_film_actual_playback_missing_adoption_and_navigation(tmp_path):
             page.route('**/films/prepare', prepare)
             page.route('**/films/*/*/media/*', media)
             page.route('**/films/*/*/exports/*', export)
+
+            def repair(route):
+                owner, film_id = route.request.url.split('/')[-3:-1]
+                if route.request.method == 'POST':
+                    route.fulfill(status=201, json=save_repair_note(store, owner, film_id, route.request.post_data_json))
+                else:
+                    route.fulfill(json=read_repair_notes(store, owner, film_id))
+
+            page.route('**/films/*/*/repair-notes', repair)
             page.goto(f'http://127.0.0.1:{server.server_port}/index.html', wait_until='networkidle')
             page.evaluate("project=>window.postMessage({type:'t8-director:init',project},location.origin)", project)
             expect(page.locator('.o-shotbar [data-shot]')).to_have_count(2)
@@ -68,11 +79,24 @@ def test_frozen_film_actual_playback_missing_adoption_and_navigation(tmp_path):
             assert manifests[0]['ready']
             page.locator('[data-film-restart]').click()
             expect(page.locator('[data-film-state]')).to_contain_text('整片播放结束', timeout=10000)
-            assert page.locator('.w-film-player').evaluate('video=>video.videoWidth') == 32
+            assert page.locator('.w-film-player').evaluate('video=>video.videoWidth*video.videoHeight') >= 400_000
             assert page.locator('[data-film-shot="1"]').get_attribute('aria-current') == 'true'
+            page.locator('[data-film-shot="0"]').click()
+            page.wait_for_function("document.querySelector('.w-film-player').readyState>=2")
+            page.locator('.w-film-repairs summary').click()
+            page.locator('[data-repair-mark="start"]').click()
+            page.locator('[data-film-shot="1"]').click()
+            page.wait_for_function("document.querySelector('.w-film-player').readyState>=2")
+            page.locator('[data-repair-mark="end"]').click()
+            page.locator('[data-repair-text]').fill('切镜两侧确认')
+            page.locator('[data-repair-save]').click()
+            expect(page.locator('[data-repair-status]')).to_contain_text('已保存返修单')
+            expect(page.locator('[data-repair-list]')).to_contain_text('第 1 镜')
+            expect(page.locator('[data-repair-list]')).to_contain_text('第 2 镜')
+            expect(page.locator('[data-repair-list] a')).to_have_attribute('href', __import__('re').compile('^data:application/json'))
             page.locator('.w-film-export summary').click()
-            page.locator('[data-film-width]').fill('64')
-            page.locator('[data-film-height]').fill('64')
+            page.locator('[data-film-width]').fill('896')
+            page.locator('[data-film-height]').fill('512')
             page.locator('[data-film-encoding]').check()
             page.locator('[data-film-export]').click()
             expect(page.locator('[data-film-export-status]')).to_contain_text('导出已完成', timeout=15000)

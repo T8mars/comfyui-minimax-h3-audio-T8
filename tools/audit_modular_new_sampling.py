@@ -19,6 +19,11 @@ from pathlib import Path
 import re
 import sys
 
+if __package__:
+    from . import sampling_admission_successor as community
+else:
+    import sampling_admission_successor as community
+
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "tests/fixtures/modular_new_sampling_baseline_v13.json"
 SCHEMA = "t8.modular-sampling.new-sampling-admission.v1"
@@ -157,6 +162,7 @@ def reviewed_layout_sites(root, baseline):
     Missing actual runtime sources or altered full module AST fail closed.
     """
     root = Path(root).resolve()
+    successor = community.read(root)
     path = root / "tests/fixtures/modular_reviewed_runtime_layout_v1.json"
     if not path.is_file():
         return list(baseline["sites"]), []
@@ -186,7 +192,7 @@ def reviewed_layout_sites(root, baseline):
             raise ValueError("Reviewed actual runtime replacement is missing")
         tree = ast.parse(target.read_text(encoding="utf-8-sig"))
         actual = hashlib.sha256(ast.dump(tree, include_attributes=False).encode()).hexdigest()
-        if actual != replacement["ast_sha256"]:
+        if actual != community.layout_hash(successor, name, replacement["ast_sha256"]):
             raise ValueError("Reviewed actual runtime replacement AST changed: " + name)
         absent.add(name)
     omitted = [site for site in review["retired_sites"] if site["path"] in absent]
@@ -275,12 +281,13 @@ def reviewed_h21_sites(root, sites):
         raise ValueError('Missing H21 source/media binding')
     h24 = _h24_review(root)
     h27 = _h27_review(root)
+    successor = community.read(root)
     for relative, expected in review['files'].items():
         if h24 is not None and relative in h24['previous_files']:
             if h24['previous_files'][relative] != expected:
                 raise ValueError('H24 review cannot replace a different H21 source binding')
             expected = h24['files'][relative]
-        expected = _h27_expected(h27, relative, expected)
+        expected = community.current_source(successor, relative, _h27_expected(h27, relative, expected))
         target = root / relative
         if (Path(relative).is_absolute() or '..' in Path(relative).parts or target.is_symlink()
                 or not target.resolve().is_relative_to(root) or not target.is_file()
@@ -331,8 +338,9 @@ def _h24_review(root):
             or not {row['path'] for row in review['reviewed_sites']} <= set(review['files'])):
         raise ValueError('H24 source binding is incomplete')
     h27 = _h27_review(root)
+    successor = community.read(root)
     for relative, expected in review['files'].items():
-        expected = _h27_expected(h27, relative, expected)
+        expected = community.current_source(successor, relative, _h27_expected(h27, relative, expected))
         target = root / relative
         if (Path(relative).is_absolute() or '..' in Path(relative).parts or target.is_symlink()
                 or not target.resolve().is_relative_to(root) or not target.is_file()
@@ -828,7 +836,9 @@ def _h27_review(root):
     review = _sulphur_review(root, review)
     review = _sulphur_paths_review(root, review)
     review = _motion_qnorm_review(root, review)
+    successor = community.read(root)
     for relative, expected in review['files'].items():
+        expected = community.current_source(successor, relative, expected)
         target = root / relative
         if (Path(relative).is_absolute() or '..' in Path(relative).parts or target.is_symlink()
                 or not target.resolve().is_relative_to(root) or not target.is_file()
@@ -863,7 +873,8 @@ def reviewed_h27_sites(root, sites):
     old_keys = {_key(row) for row in review['previous_sites']}
     if not old_keys <= {_key(row) for row in sites}:
         raise ValueError('H27 source review cannot relabel a different baseline')
-    return [row for row in sites if _key(row) not in old_keys] + review['reviewed_sites']
+    historical = [row for row in sites if _key(row) not in old_keys] + review['reviewed_sites']
+    return community.effective_sites(community.read(root), historical)
 
 
 def _reaches(edges, source, target):
@@ -976,6 +987,9 @@ def audit(root, baseline, admissions, routes, live_ids=None):
         raise ValueError("Invalid new-sampling baseline schema")
     if admissions.get("schema") != SCHEMA or set(admissions) != {"schema", "entries"}:
         raise ValueError("Invalid new-sampling admissions schema")
+    successor = community.read(root)
+    if successor is not None:
+        community.verify_inputs(root, successor, _workflow_graph, _reaches)
     current = discover(root)
     baseline_sites, layout_omissions = reviewed_layout_sites(root, baseline)
     baseline_sites = reviewed_model_choice_sites(root, baseline_sites)
@@ -1017,6 +1031,10 @@ def audit(root, baseline, admissions, routes, live_ids=None):
 
 def guard(root, baseline):
     """Dependency-free CI check; local admission precedes baseline refresh."""
+    if community.read(root) is not None:
+        frozen = Path(root) / BASELINE.relative_to(ROOT)
+        if baseline != json.loads(frozen.read_text(encoding="utf-8")):
+            raise ValueError("Community guard requires the immutable sampling baseline")
     return audit(root, baseline, {"schema": SCHEMA, "entries": []}, {})
 
 

@@ -1,6 +1,7 @@
 """Optional post-CFG corrector, with Core-owned loading and untouched AV audio."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import asdict
 from functools import lru_cache
 import json
@@ -14,6 +15,7 @@ from safetensors.torch import load_file
 
 import comfy.model_management
 import comfy.model_patcher
+import comfy.ops
 import comfy.utils
 import folder_paths
 
@@ -57,6 +59,43 @@ def _has_corrector_metadata(path, file_identity):
         return 'h3_corrector' in (handle.metadata() or {})
 
 
+@contextmanager
+def _corrector_weights(module, value):
+    # Move only this layer. Keep stored weights FP32 and let the existing
+    # CUDA autocast choose the operation dtype (including FP32 LayerNorm).
+    options = dict(input=value, dtype=torch.float32, bias_dtype=torch.float32)
+    uncast = getattr(comfy.ops, 'uncast_bias_weight', None)
+    if uncast is None:
+        yield comfy.ops.cast_bias_weight(module, **options)
+        return
+    weight, bias, stream = comfy.ops.cast_bias_weight(module, offloadable=True, **options)
+    try:
+        yield weight, bias
+    finally:
+        uncast(module, weight, bias, stream)
+
+
+class _CorrectorOperations:
+    class Linear(comfy.ops.disable_weight_init.Linear):
+        # Preserve strict shape/key loading with Dynamic VRAM, whose lazy
+        # Linear loader may otherwise initialize a missing weight.
+        _load_from_state_dict = torch.nn.Linear._load_from_state_dict
+
+        def forward_comfy_cast_weights(self, value):
+            with _corrector_weights(self, value) as (weight, bias):
+                return torch.nn.functional.linear(value, weight, bias)
+
+    class LayerNorm(comfy.ops.disable_weight_init.LayerNorm):
+        def forward_comfy_cast_weights(self, value):
+            with _corrector_weights(self, value) as (weight, bias):
+                return torch.nn.functional.layer_norm(value, self.normalized_shape, weight, bias, self.eps)
+
+    class Conv3d(comfy.ops.disable_weight_init.Conv3d):
+        def forward_comfy_cast_weights(self, value):
+            with _corrector_weights(self, value) as (weight, bias):
+                return self._conv_forward(value, weight, bias)
+
+
 def load_corrector(corrector):
     register_corrector_folder()
     path = folder_paths.get_full_path('h3_correctors', corrector)
@@ -68,7 +107,7 @@ def load_corrector(corrector):
         config = CorrectorConfig.from_metadata(handle.metadata())
     # Avoid initializing an 8 GB throwaway random network before loading it.
     with torch.device('meta'):
-        network = H3Corrector(config)
+        network = H3Corrector(config, operations=_CorrectorOperations)
     state = load_file(path, device='cpu')
     state = {key: value.to(dtype=torch.float32) for key, value in state.items()}
     network.load_state_dict(state, strict=True, assign=True)
@@ -105,6 +144,9 @@ class CorrectorPostCFG:
     def __init__(self, corrector, strength, budget_fraction, velocity_floor,
                  start_step, end_step, fallback_sigmas):
         self.network, self.name = corrector['network'], corrector['name']
+        # Only our Core-cast network follows the sampler device. A compatible
+        # plain/third-party network may intentionally remain on another device.
+        self._uses_core_cast = isinstance(getattr(self.network, 'patch_in', None), _CorrectorOperations.Conv3d)
         self.strength, self.budget_fraction, self.velocity_floor = strength, budget_fraction, velocity_floor
         self.start_step, self.end_step = start_step, end_step
         self.fallback_sigmas = fallback_sigmas
@@ -140,7 +182,9 @@ class CorrectorPostCFG:
             raise ValueError('H3 Corrector requires raw positive caption cross_attn states')
         if caption.ndim == 3 and caption.shape[0] == 1 and video.shape[0] > 1:
             caption = caption.expand(video.shape[0], -1, -1)
-        device = next(self.network.parameters()).device
+        # Some or all Core-owned layers can be offloaded. The sampler's
+        # live prediction selects the execution device, not a parameter.
+        device = denoised.device if self._uses_core_cast else next(self.network.parameters()).device
         if device.type == 'meta':
             raise RuntimeError('Corrector weights have not been loaded from disk')
         z = video.to(device=device, dtype=torch.float32)

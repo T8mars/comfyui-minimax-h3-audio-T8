@@ -1,6 +1,4 @@
-"""Explicit per-frame brush MASK drafts bound to an adopted, immutable film.
-No tracking, sampling, audio edits, automatic region propagation or project edits.
-"""
+"""Explicit per-frame brush MASK drafts bound to an adopted, immutable film."""
 
 from copy import deepcopy
 import base64
@@ -134,10 +132,23 @@ def save_author(store, project_id, film_id, index, author_id, body):
         if body.get("source") != previous["source"]:
             raise ValueError("采用版本、范围或源媒体已变；没有把旧遮罩套到新片")
         strokes = _strokes(body.get("strokes"), previous["source"])
+        bases = body.get('bases',previous.get('bases',{}))
+        if not isinstance(bases,dict) or not set(bases)<=set(strokes):
+            raise ValueError('传播底稿只能绑定明确列入手稿的帧')
+        if bases:
+            from .director_mask_tracking import suggest_png
+
+            for frame,ref in bases.items():
+                if (not isinstance(ref,dict) or set(ref)!={'run_id','png_sha256'}
+                        or not isinstance(ref['png_sha256'],str) or not re.fullmatch('[a-f0-9]{64}',ref['png_sha256'])):
+                    raise ValueError('传播底稿需要确切版本和帧图摘要')
+                if previous.get('bases',{}).get(frame)!=ref:
+                    suggest_png(store,previous,ref['run_id'],int(frame),ref['png_sha256'])
         if (
             type(body.get("revision")) is int
             and body["revision"] == previous["revision"] - 1
             and strokes == previous["strokes"]
+            and bases == previous.get('bases',{})
         ):
             return previous  # Explicit retry after an unconfirmed save reply.
         if (
@@ -146,6 +157,10 @@ def save_author(store, project_id, film_id, index, author_id, body):
         ):
             raise ValueError("遮罩已在别处更新；本稿未覆盖，请先保留并重开核对")
         saved = {**previous, "strokes": strokes, "revision": previous["revision"] + 1}
+        if bases:
+            saved['bases'] = deepcopy(bases)
+        else:
+            saved.pop('bases',None)
         saved.pop("sha256", None)
         saved["sha256"] = sha(saved)
         atomic_json(_path(store, author_id), saved)
@@ -174,8 +189,8 @@ def preview_frame(store, project_id, film_id, index, frame):
     }
 
 
-def rasterize(strokes, width, height):
-    mask = Image.new("L", (width, height), 0)
+def rasterize(strokes, width, height, base=None):
+    mask = Image.new("L", (width, height), 0) if base is None else base.copy()
     draw = ImageDraw.Draw(mask)
     for stroke in strokes:
         size = max(1, round(stroke["width"] * min(width, height)))
@@ -190,6 +205,21 @@ def rasterize(strokes, width, height):
         for x, y in points:
             draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=color)
     return mask
+
+
+def render_authored(store,saved,frame):
+    base = None
+    ref = saved.get('bases',{}).get(str(frame))
+    width,height = saved['source']['width'],saved['source']['height']
+    if ref is not None:
+        from .director_mask_tracking import suggest_png
+
+        raw = suggest_png(store,saved,ref['run_id'],frame,ref['png_sha256'])
+        with Image.open(io.BytesIO(raw)) as image:
+            if image.mode!='L' or image.size!=(width,height):
+                raise ValueError('传播底稿与源画幅不一致')
+            base = image.copy()
+    return rasterize(saved['strokes'].get(str(frame),[]),width,height,base)
 
 
 def _source_rgb24_sha(path, source):
@@ -234,11 +264,7 @@ def export_author(store, project_id, film_id, index, author_id):
                     temp, "x", compression=zipfile.ZIP_DEFLATED
                 ) as archive:
                     for frame in range(source["frames"]):
-                        image = rasterize(
-                            saved["strokes"].get(str(frame), []),
-                            source["width"],
-                            source["height"],
-                        )
+                        image = render_authored(store,saved,frame)
                         data = io.BytesIO()
                         image.save(data, format="PNG")
                         raw = data.getvalue()

@@ -92,14 +92,24 @@ class MiniMaxH3ChunkedTwoPassPlanT8Advanced(io.ComfyNode):
                 io.Float.Input("max_anisotropy", optional=True, default=1.05, min=1.0, max=2.0, step=0.01, advanced=True),
                 io.Latent.Input("source_latent", optional=True,
                     tooltip="接一采LATENT（标准4+4用denoised_output），用于读取实际原始宽高；不是HIGH条件的LATENT，不改变输入视频或音频。"),
+                io.Boolean.Input("retry_cuda_oom", optional=True, default=False, advanced=True,
+                    display_name="CUDA显存不足时缩窗",
+                    tooltip="仅标准4+4：收到CUDA显存不足异常才切分失败窗口；保留模型、sigma、噪声与交叠区。默认关闭。"),
             ],
             outputs=[PLAN_TYPE.Output("plan"), io.String.Output("report_json"),
                      io.Int.Output("width"), io.Int.Output("height")],
         )
 
     @classmethod
-    def execute(cls, **kwargs):
+    def execute(cls, retry_cuda_oom=False, **kwargs):
         plan, report = build_chunked_two_pass_plan(**kwargs)
+        if retry_cuda_oom:
+            from .chunked_two_pass_parity import CONTRACT
+            if plan.get('sampling_contract') != CONTRACT:
+                raise ValueError('CUDA OOM window retry is only available for standard joint 4+4')
+            import json
+            plan['retry_cuda_oom'] = True
+            report = json.dumps(plan, ensure_ascii=False, indent=2, allow_nan=False)
         return io.NodeOutput(plan, report, plan["target_width"], plan["target_height"])
 
 

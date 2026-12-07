@@ -13,7 +13,10 @@ from tools import build_formal_face_refine_storage_workflows as storage
 @pytest.mark.parametrize("variant,mode", builder.FILES)
 def test_additive_pair_keeps_old_bytes_and_every_named_edge(variant, mode):
     before = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in storage.face.DESTINATION.glob("*.json")}
-    assert len(before) == 84
+    # Preserve the exact 84 published split/storage names. A directory-count
+    # assertion rejects additive plain-prompt editions without finding a lost file.
+    expected = set(storage.face.FILES.values()) | set(storage.FILES.values())
+    assert len(expected) == 84 and expected <= {p.name for p in before}
     frontend, api = builder.graph_for(variant, mode)
     mapped = {n["id"]: n for n in frontend["nodes"]}
     for link_id, source, source_slot, target, target_slot, dtype in frontend["links"]:

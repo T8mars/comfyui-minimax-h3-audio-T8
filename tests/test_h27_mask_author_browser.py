@@ -119,7 +119,8 @@ def test_unsaved_close_cancel_clear_and_undo_are_explicit(caption_page):
     page.locator("[data-mask-clear]").click()
     assert alpha(page) == 0
     page.locator("[data-mask-undo]").click()
-    assert alpha(page) == painted
+    assert alpha(page) == painted, (alpha(page), painted, page.locator('[data-mask-status]').inner_text(),
+                                   page.locator('[data-mask-position]').inner_text())
     page.locator("[data-mask-save]").click()
     expect(page.locator("[data-mask-status]")).to_contain_text("已保存")
     page.locator("[data-mask-close]").click()

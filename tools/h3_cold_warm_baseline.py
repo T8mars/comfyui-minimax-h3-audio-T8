@@ -19,7 +19,7 @@ import types
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CORE = ROOT.parents[1]
+DEFAULT_CORE = ROOT.parents[1] if len(ROOT.parents) > 1 else ROOT.parent
 
 
 def digest(path):

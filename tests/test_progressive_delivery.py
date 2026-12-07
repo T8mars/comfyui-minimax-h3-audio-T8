@@ -121,6 +121,15 @@ def test_real_two_segment_delivery_accept_and_compose_recovery(monkeypatch, tmp_
         controller.run()
     assert path.read_bytes() == original_bytes + b'changed'
     path.write_bytes(original_bytes)
+    path.unlink()
+    monkeypatch.setattr(delivery, 'compose_accepted_long_video', original_compose)
+    replacement, text = controller.run()
+    assert replacement != output
+    assert Path(replacement).is_file() and not path.exists()
+    repaired = json.loads(text)
+    assert repaired['redelivery_reason'] == 'final_missing' and repaired['current_segments'] == []
+    monkeypatch.setattr(delivery, 'compose_accepted_long_video', unexpected)
+    assert controller.run()[0] == replacement
     receipt = controller.root / 'progressive_delivery/segment_00001.json'
     payload = json.loads(receipt.read_text())
     payload['body']['expected']['seed'] += 1

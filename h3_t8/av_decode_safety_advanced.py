@@ -4,11 +4,13 @@ import inspect
 import json
 import math
 from collections.abc import Mapping
+from functools import partial
 from typing import Any
 
 import torch
 from comfy_extras.nodes_audio import vae_decode_audio
 
+from .av_failure import error_hint, failure_boundary, vae_file
 from .core import FPS, classify_h3_vae, nested_av_parts
 from .vram_policy import runtime_snapshot
 
@@ -229,7 +231,8 @@ def inspect_av_decode(
     if not math.isfinite(float(maximum_estimated_output_mib)) or maximum_estimated_output_mib <= 0:
         raise ValueError("maximum_estimated_output_mib must be finite and positive")
 
-    video, audio = nested_av_parts(av_latent)
+    with failure_boundary("latent_input", "invalid_latent", component="AV LATENT"):
+        video, audio = nested_av_parts(av_latent)
     hard: list[dict[str, Any]] = []
     high_risk: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
@@ -416,26 +419,32 @@ def decode_av_safely(
     video_tile_overlap: int = 8,
     video_tile_temporal: int = 999,
 ):
-    if enforcement not in ENFORCEMENT:
-        raise ValueError(f"unsupported AV decode enforcement: {enforcement!r}")
-    report = inspect_av_decode(
-        av_latent,
-        video_vae,
-        audio_vae,
-        mode=mode,
-        minimum_current_headroom_mib=minimum_current_headroom_mib,
-        maximum_estimated_output_mib=maximum_estimated_output_mib,
-    )
-    video, audio = nested_av_parts(av_latent)
-    video_latent, audio_latent = _split_latents(av_latent, video, audio)
-    should_block = report["status"] in {"blocked", "high_risk"}
-    if enforcement == "block_known_unsafe" and should_block:
+    with failure_boundary("preflight", "preflight_blocked", component="AV Decode Safety"):
+        if enforcement not in ENFORCEMENT:
+            raise ValueError(f"unsupported AV decode enforcement: {enforcement!r}")
+        report = inspect_av_decode(
+            av_latent,
+            video_vae,
+            audio_vae,
+            mode=mode,
+            minimum_current_headroom_mib=minimum_current_headroom_mib,
+            maximum_estimated_output_mib=maximum_estimated_output_mib,
+        )
+        with failure_boundary("latent_input", "invalid_latent", component="AV LATENT"):
+            video, audio = nested_av_parts(av_latent)
+            video_latent, audio_latent = _split_latents(av_latent, video, audio)
         codes = [
-            issue["code"]
-            for group in ("hard", "high_risk")
-            for issue in report["issues"][group]
+            issue["code"] for group in ("hard", "high_risk") for issue in report["issues"][group]
         ]
-        raise ValueError("MiniMax H3 AV decode safety blocked execution: " + ", ".join(codes))
+        latent_faults = [code for code in codes if code in {
+            "video_latent_nonfinite", "audio_latent_nonfinite",
+        }]
+        gate = enforcement == "block_known_unsafe" and report["status"] in {"blocked", "high_risk"}
+        if (mode != "preflight_only" or gate) and latent_faults:
+            with failure_boundary("latent_input", "invalid_latent", component="AV LATENT"):
+                raise ValueError("MiniMax H3 AV decode safety blocked execution: " + ", ".join(codes if gate else latent_faults))
+        if gate:
+            raise ValueError("MiniMax H3 AV decode safety blocked execution: " + ", ".join(codes))
 
     if mode == "preflight_only":
         frames, decoded_audio = _empty_outputs(video, audio)
@@ -443,36 +452,55 @@ def decode_av_safely(
         report["preflight_only"] = True
         return frames, decoded_audio, video_latent, audio_latent, _json(report)
 
-    if mode == "decode_regular":
-        images = video_vae.decode(video)
-    elif mode == "decode_tiled_exp":
-        if video_tile_size < 2 or video_tile_overlap < 0 or video_tile_overlap >= video_tile_size:
-            raise ValueError("video tile overlap must satisfy 0 <= overlap < tile size")
-        images = video_vae.decode_tiled(
-            video,
-            tile_x=int(video_tile_size),
-            tile_y=int(video_tile_size),
-            overlap=int(video_tile_overlap),
-            tile_t=max(2, int(video_tile_temporal)),
-            overlap_t=1,
-        )
-    else:
-        raise ValueError(f"unsupported AV decode mode: {mode!r}")
+    video_file = partial(vae_file, video_vae)
+    audio_file = partial(vae_file, audio_vae)
+    video_error = "component_missing" if video_vae is None else "vae_decode_failed"
+    audio_error = "component_missing" if audio_vae is None else "vae_decode_failed"
+    with failure_boundary("video_vae", video_error, component="video VAE", file=video_file):
+        if mode == "decode_regular":
+            images = video_vae.decode(video)
+        elif mode == "decode_tiled_exp":
+            if video_tile_size < 2 or video_tile_overlap < 0 or video_tile_overlap >= video_tile_size:
+                raise error_hint(ValueError("video tile overlap must satisfy 0 <= overlap < tile size"),
+                                 "invalid_decode_options")
+            images = video_vae.decode_tiled(
+                video,
+                tile_x=int(video_tile_size),
+                tile_y=int(video_tile_size),
+                overlap=int(video_tile_overlap),
+                tile_t=max(2, int(video_tile_temporal)),
+                overlap_t=1,
+            )
+        else:
+            raise ValueError(f"unsupported AV decode mode: {mode!r}")
 
-    if images.ndim == 5:
-        images = images.reshape(-1, *images.shape[-3:])
-    if images.ndim != 4 or not torch.isfinite(images).all().item():
-        raise ValueError(f"Video VAE returned invalid IMAGE data: {tuple(images.shape)}")
-    decoded_audio = vae_decode_audio(audio_vae, {"samples": audio})
-    waveform = decoded_audio.get("waveform") if isinstance(decoded_audio, Mapping) else None
-    if not isinstance(waveform, torch.Tensor) or not torch.isfinite(waveform).all().item():
-        raise ValueError("Audio VAE returned invalid/non-finite AUDIO data")
+    with failure_boundary("video_vae_output", "invalid_vae_output", component="video VAE", file=video_file):
+        if not isinstance(images, torch.Tensor):
+            raise ValueError("Video VAE returned invalid IMAGE data: expected a tensor")
+        if images.ndim == 5:
+            images = images.reshape(-1, *images.shape[-3:])
+        if images.ndim != 4 or images.numel() == 0 or images.shape[-1] not in (3, 4):
+            raise ValueError(f"Video VAE returned invalid IMAGE data: {tuple(images.shape)}")
+        if any(not bool(torch.isfinite(frame).all()) for frame in images):
+            raise error_hint(ValueError(f"Video VAE returned invalid IMAGE data: {tuple(images.shape)}"),
+                             "vae_nonfinite_output")
+    with failure_boundary("audio_vae", audio_error, component="audio VAE", file=audio_file):
+        decoded_audio = vae_decode_audio(audio_vae, {"samples": audio})
+    with failure_boundary("audio_vae_output", "invalid_vae_output", component="audio VAE", file=audio_file):
+        waveform = decoded_audio.get("waveform") if isinstance(decoded_audio, Mapping) else None
+        if not isinstance(waveform, torch.Tensor) or waveform.ndim != 3 or waveform.numel() == 0:
+            raise ValueError("Audio VAE returned invalid/non-finite AUDIO data")
+        if not bool(torch.isfinite(waveform).all()):
+            raise error_hint(ValueError("Audio VAE returned invalid/non-finite AUDIO data"), "vae_nonfinite_output")
+        rate = int(decoded_audio["sample_rate"])
+        if rate <= 0:
+            raise ValueError("Audio VAE returned an invalid sample rate")
 
     report["decoded"] = True
     report["preflight_only"] = False
     report["actual"] = {
         "frames_shape": list(images.shape),
         "audio_waveform_shape": list(waveform.shape),
-        "audio_sample_rate": int(decoded_audio["sample_rate"]),
+        "audio_sample_rate": rate,
     }
     return images, decoded_audio, video_latent, audio_latent, _json(report)

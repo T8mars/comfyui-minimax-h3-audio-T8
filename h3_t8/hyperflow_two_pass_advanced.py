@@ -64,7 +64,9 @@ def _validate_pair(model_low, model_high, av_latent, split_interval: int) -> tup
     return low, high
 
 
-@torch.inference_mode()
+# Quantized Core offload registers new Parameters and needs version counters.
+@torch.inference_mode(False)
+@torch.no_grad()
 def sample_hyperflow_split(model_low, model_high, positive, av_latent: dict, *,
                            seed: int, split_interval: int = 4, cfg: float = 1.0,
                            negative=None, callback=None, positive_high=None, negative_high=None) -> tuple[dict, str]:

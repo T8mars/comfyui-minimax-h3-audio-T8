@@ -155,6 +155,37 @@ def save_stage(result, storage_root, prefix="stage"):
     return manifest_path.relative_to(root).as_posix(), file_sha(manifest_path), canonical(manifest)
 
 
+def probe_completed_stage(storage_root, artifact_path, artifact_sha256, expected_stage):
+    """Prequeue read-only presence/manifest check; no tensor load or sampling.
+
+    The runtime still reads the whole tensor, verifies its digest/receipt, and
+    binds the live request. This cheap check can neither authorize a hit nor
+    replace the selected immutable artifact.
+    """
+    root = _root(storage_root)
+    manifest_path = _path(root, artifact_path)
+    if manifest_path.name != "manifest.json":
+        raise ValueError("Select a completed manifest.json")
+    expected_sha = _digest(artifact_sha256)
+    if not manifest_path.is_file():
+        raise FileNotFoundError("Stage manifest does not exist")
+    if file_sha(manifest_path) != expected_sha:
+        raise ValueError("Stage manifest SHA mismatch")
+    manifest = _json_file(manifest_path)
+    if (manifest.get("schema") != SCHEMA or manifest.get("state_file") != "state.safetensors"
+            or manifest.get("portable_identity") is not True or manifest.get("automatic_cache_reuse") is not False):
+        raise ValueError("Stage manifest is not a completed portable artifact")
+    context = StageContext.from_dict(manifest.get("stage_context"))
+    if context.stage != expected_stage:
+        raise ValueError("Frozen artifact is not the expected stage")
+    state = _path(root, (manifest_path.parent / "state.safetensors").relative_to(root).as_posix())
+    if not state.is_file():
+        raise FileNotFoundError("Stage tensor file does not exist")
+    declared_size = manifest.get("state_bytes")
+    if type(declared_size) is not int or declared_size <= 8 or state.stat().st_size != declared_size:
+        raise ValueError("Stage tensor size no longer matches its manifest")
+
+
 def load_stage(storage_root, artifact_path, artifact_sha256, expected_stage):
     root = _root(storage_root)
     manifest_path = _path(root, artifact_path)

@@ -99,7 +99,11 @@ def _int8_backup_state(model, key, weight, state):
             or type(getattr(module, "_full_precision_mm_config", None)) is not bool):
         raise ValueError("Quantized backup layout or module configuration is outside the audited INT8 adapter")
     fields = {"scale", "orig_dtype", "orig_shape", "is_weight", "convrot", "convrot_groupsize", "transposed"}
-    if (set(vars(params)) != fields or params.is_weight is not True or params.transposed is not False
+    # Kitchen 0.2.42 added a tiled flag for a physically different HIP
+    # layout. Row-major backups still use the same original storage contract.
+    actual = set(vars(params))
+    layout_ok = actual == fields or (actual == fields | {"tiled"} and params.tiled is False)
+    if (not layout_ok or params.is_weight is not True or params.transposed is not False
             or type(params.convrot) is not bool or type(params.convrot_groupsize) is not int
             or params.convrot_groupsize <= 0 or params.convrot_groupsize & (params.convrot_groupsize - 1)
             or params.orig_dtype not in (torch.float32, torch.float16, torch.bfloat16)):
@@ -178,6 +182,12 @@ def _buffer_restoration(model, *, allow_unknown=False):
             raise ValueError("Cannot reconstruct original MODEL: backup is not a registered buffer")
         # Always check known live contents, including adjacent opaque backups.
         content_identity(live)
+        # Newer Core Dynamic stores (registered owner, original buffer);
+        # older releases stored only the Tensor. Bind the owner to this exact
+        # registered module before consuming its original bytes. Never use a
+        # foreign tuple or silently hash the currently-cast value as original.
+        if type(value) is tuple and len(value) == 2 and value[0] is module:
+            value = value[1]
         if not isinstance(value, torch.Tensor):
             unknown.add(key)
             continue
@@ -190,6 +200,50 @@ def _buffer_restoration(model, *, allow_unknown=False):
     if unknown and not allow_unknown:
         raise UnknownBufferBackupSchema("MODEL buffer backup entries use an unknown original-storage schema")
     return restored, nonpersistent, unknown
+
+
+def project_dormant_sampling(model, view, dormant):
+    """Project a read-only MODEL view after its native sampler was authenticated."""
+    selected = model.model.model_sampling
+    saved = getattr(model, "backup_buffers", {})
+    if type(saved) is not dict:
+        raise UnknownBufferBackupSchema("MODEL buffer backups use an unknown container schema")
+    remaining = dict(saved)
+    for key, value in saved.items():
+        if type(key) is not str or not key.startswith("model_sampling."):
+            continue
+        # New Core tags a buffer with its actual registered owner. A backup of
+        # the selected branch is not a backup of the dormant branch. Validate
+        # it against the selected tree before excluding it from this view.
+        if type(value) is not tuple or len(value) != 2:
+            continue  # Legacy Core: keep the existing plain-Tensor contract.
+        owner, original = value
+        prefix, _, name = key[len("model_sampling."):].rpartition(".")
+        try:
+            current_owner = selected.get_submodule(prefix)
+        except AttributeError as error:
+            raise UnknownBufferBackupSchema("Active sampling buffer owner is unregistered") from error
+        if owner is not current_owner:
+            try:
+                previous_owner = dormant.get_submodule(prefix)
+            except AttributeError:
+                previous_owner = None
+            if owner is previous_owner and previous_owner is not None:
+                continue
+            raise UnknownBufferBackupSchema("Active sampling buffer has a foreign owner")
+        live = current_owner._buffers.get(name)
+        if (not isinstance(live, torch.Tensor) or not isinstance(original, torch.Tensor)
+                or isinstance(original, QuantizedTensor) or original.shape != live.shape):
+            raise ValueError("Active sampling buffer original tensor is inconsistent")
+        content_identity(original)
+        content_identity(live)
+        del remaining[key]
+    view.model = copy(model.model)
+    view.model._modules = dict(model.model._modules)
+    view.model._modules["model_sampling"] = dormant
+    view.object_patches_backup = dict(model.object_patches_backup)
+    view.object_patches_backup.pop("model_sampling")
+    view.backup_buffers = remaining
 
 
 def _original_buffers(model, *, allow_unknown=False):

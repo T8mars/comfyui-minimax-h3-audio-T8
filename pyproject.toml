@@ -1,6 +1,6 @@
 [project]
 name = "minimax-h3-audio-t8"
-version = "1.108.0"
+version = "1.109.0"
 description = "MiniMax H3 joint AV, audio refine, long-video, reference control, motion analysis, temporal restoration, and acceleration nodes for ComfyUI"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -21,6 +21,23 @@ PublisherId = "t8star"
 DisplayName = "MiniMax H3 Audio T8"
 Icon = "https://avatars.githubusercontent.com/u/96167788"
 includes = [
+    "docs/RELEASE_1.109.0.md", "docs/PI_H3.md",
+    "docs/ADALN_LORA_REBASE.md", "docs/DUAL_CLOCK_HEUN.md", "docs/LONG_VIDEO_REDELIVERY.md",
+    "docs/H3_MOTION_REFERENCE_STEER.md",
+    "docs/H3_REFERENCE_ISOLATION.md",
+    "docs/H3_VIDEO_CONDITION_PROJECTION.md",
+    "docs/ANYFLOW2_H3.md", "THIRD_PARTY_NOTICES/ANYFLOW2-SOURCES.md", "THIRD_PARTY_NOTICES/ANYFLOW2-APACHE2.txt",
+    "docs/PASS2_EQUAL_BUDGET.md", "tools/check_pass2_equal_budget.py",
+    "docs/SHOT_STABILITY.md",
+    "docs/BLOCKING_CUES.md",
+    "docs/PERFORMANCE_TRANSFER.md",
+    "docs/REFRAME_WORKFLOW.md",
+    "docs/DIRECTOR_TRANSITION.md",
+    "docs/SPRITE_ATLAS.md", "tools/t8_sprite_atlas.py", "h3_t8/sprite_preview.html",
+    "docs/AV_FAILURE_DIAGNOSTICS.md",
+    "docs/RUNTIME_DIAGNOSTICS.md", "tools/h3_runtime_matrix.py", "tools/render_h3_runtime_diagnostics.py",
+    "docs/PROMPT_EDIT_SCOPE.md", "docs/LATENT_SPATIAL_GEOMETRY.md",
+    "docs/HYPERFLOW_FLASH_CREATIVE_LORA.md",
     "docs/RELEASE_1.108.0.md",
     "docs/RELEASE_1.107.0.md",
     "docs/SULPHUR3_CORRECTOR.md", "docs/MOTION_QNORM.md", "THIRD_PARTY_NOTICES/SULPHUR3-SOURCES.md",

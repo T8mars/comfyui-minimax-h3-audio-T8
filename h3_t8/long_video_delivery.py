@@ -23,6 +23,7 @@ import folder_paths
 from safetensors import safe_open
 from safetensors.torch import save_file
 
+from .av_failure import cleanup_note, process_error
 from .core import AUDIO_LATENT_FPS, FPS, nested_av_parts, validate_audio
 from .ffmpeg_utils import resolve_ffmpeg
 from .long_video import (
@@ -95,6 +96,36 @@ def _cleanup_temporary(path: Path, active_error: BaseException | None = None) ->
         raise
 
 
+def _ffmpeg_failure(log_path, operation, returncode, attempts, pipe_error=None):
+    log_error = None
+    try:
+        tail = log_path.read_text(encoding="utf-8", errors="replace")[-4000:]
+    except OSError as error:
+        log_error = error
+        tail = ""
+    pipe_detail = f"\nraw-video pipe error: {pipe_error}" if pipe_error else ""
+    failure = process_error(
+        f"FFmpeg {operation} failed with exit code {returncode} after {attempts} attempt(s):\n{tail}{pipe_detail}",
+        returncode=returncode, operation=operation, attempts=attempts, stderr_tail=tail,
+    )
+    if log_error is not None:
+        cleanup_note(failure, log_error, log_path)
+    return failure
+
+
+def _stop_failed_child(process, error, log_path):
+    try:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+    except Exception as cleanup:
+        cleanup_note(error, cleanup, log_path)
+
+
 def _run_isolated_ffmpeg(
     args: list[str], log_path: Path, operation: str = "AAC mux"
 ) -> None:
@@ -115,13 +146,8 @@ def _run_isolated_ffmpeg(
                 while process.poll() is None:
                     _interruption_check()
                     time.sleep(0.1)
-            except BaseException:
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=5)
+            except BaseException as error:
+                _stop_failed_child(process, error, log_path)
                 raise
         returncode = int(process.returncode or 0)
         if returncode == 0:
@@ -130,11 +156,7 @@ def _run_isolated_ffmpeg(
         if attempt == 0 and normalized_returncode in _RETRYABLE_FFMPEG_NATIVE_EXIT_CODES:
             _interruption_check()
             continue
-        tail = log_path.read_text(encoding="utf-8", errors="replace")[-4000:]
-        raise RuntimeError(
-            f"FFmpeg {operation} failed with exit code "
-            f"{returncode} after {attempt + 1} attempt(s):\n{tail}"
-        )
+        raise _ffmpeg_failure(log_path, operation, returncode, attempt + 1)
 
 
 def _run_isolated_ffmpeg_with_input(
@@ -183,10 +205,15 @@ def _run_isolated_ffmpeg_with_input(
                 except BrokenPipeError as error:
                     pipe_error = error
                 finally:
+                    active = sys.exc_info()[1]
                     try:
                         process.stdin.close()
                     except BrokenPipeError as error:
                         pipe_error = pipe_error or error
+                    except OSError as error:
+                        if active is None and pipe_error is None:
+                            raise
+                        cleanup_note(active or pipe_error, error, log_path)
                 if pipe_error is None and written_chunks != int(expected_chunks):
                     raise ValueError(
                         f"raw-video source yielded {written_chunks} frames; "
@@ -195,14 +222,8 @@ def _run_isolated_ffmpeg_with_input(
                 while process.poll() is None:
                     _interruption_check()
                     time.sleep(0.1)
-            except BaseException:
-                if process.poll() is None:
-                    process.terminate()
-                    try:
-                        process.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait(timeout=5)
+            except BaseException as error:
+                _stop_failed_child(process, error, log_path)
                 raise
         returncode = int(process.returncode or 0)
         if returncode == 0 and pipe_error is None:
@@ -211,12 +232,7 @@ def _run_isolated_ffmpeg_with_input(
         if attempt == 0 and normalized_returncode in _RETRYABLE_FFMPEG_NATIVE_EXIT_CODES:
             _interruption_check()
             continue
-        tail = log_path.read_text(encoding="utf-8", errors="replace")[-4000:]
-        pipe_detail = f"\nraw-video pipe error: {pipe_error}" if pipe_error else ""
-        raise RuntimeError(
-            f"FFmpeg {operation} failed with exit code "
-            f"{returncode} after {attempt + 1} attempt(s):\n{tail}{pipe_detail}"
-        )
+        raise _ffmpeg_failure(log_path, operation, returncode, attempt + 1, pipe_error)
 
 
 def _encode_rgb_frames_isolated(
@@ -229,8 +245,20 @@ def _encode_rgb_frames_isolated(
     fps: int,
     bit_depth: int,
     crf: int,
+    output_mode: str = "legacy",
 ) -> None:
     ffmpeg = resolve_ffmpeg()
+    if output_mode not in ("legacy", "bt709_sdr") or (output_mode == "bt709_sdr" and bit_depth != 8):
+        raise ValueError("invalid isolated video colour mode/bit depth")
+    colour_args = []
+    if output_mode == "bt709_sdr":
+        # Safe AV has already applied sRGB EOTF + BT.709 OETF to RGB24.
+        # Apply the real RGB-to-YUV matrix and range conversion before tagging.
+        colour_args = [
+            "-vf", "scale=in_range=full:out_range=limited:out_color_matrix=bt709:flags=accurate_rnd,format=yuv420p,"
+                   "setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+            "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+        ]
     if int(bit_depth) not in {8, 10}:
         raise ValueError("bit_depth must be 8 or 10")
     input_pixel_format = "rgb48le" if int(bit_depth) == 10 else "rgb24"
@@ -263,6 +291,7 @@ def _encode_rgb_frames_isolated(
                 "-frames:v",
                 str(int(frame_count)),
                 "-an",
+                *colour_args,
                 "-c:v",
                 "libx264",
                 "-threads",

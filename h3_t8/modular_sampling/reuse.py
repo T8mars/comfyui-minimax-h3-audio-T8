@@ -53,6 +53,17 @@ def _reply(values, status, *, path=None, digest=None, reason=None):
     return output, denoised, stage_result, results.canonical(report)
 
 
+def load_selected_stage(noise, guider, sampler, sigmas, source, context, root, path, digest):
+    """Use the chosen immutable artifact, never the mutable latest index."""
+    identity = request_identity(noise, guider, sampler, sigmas, source, context)
+    output, denoised, _, restored, report = storage.load_stage(root, path, digest, context.stage)
+    receipt = restored.verify()
+    if (not receipt["verified_recipe_completion"] or _projection(receipt) != identity
+            or request_identity(noise, guider, sampler, sigmas, source, context) != identity):
+        raise ValueError("所选试镜的 LOW 输入已变化；未复用，也未自动重跑一采。请恢复原输入或另做试镜。")
+    return _reply((output, denoised, restored, report), "verified_hit", path=path, digest=digest)
+
+
 def sample_or_reuse(noise, guider, sampler, sigmas, latent_image, stage_context, storage_root, mode="disabled",
                     *, _prepared_identity=None):
     args = noise, guider, sampler, sigmas, latent_image, stage_context

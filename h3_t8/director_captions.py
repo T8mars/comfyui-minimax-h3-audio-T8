@@ -15,6 +15,7 @@ import tempfile
 import threading
 
 from .director_film import film_media, load_film
+from .director_caption_words import render_tracks
 from .director_project import atomic_json, contained, file_sha, identity, sha
 from .subtitle_text import render_subtitles
 
@@ -39,6 +40,11 @@ def _fps(entry):
             raise ValueError("冻结成片帧率与实测时钟不一致")
         return rate
     return Fraction(str(value))
+
+
+def film_basis(film):
+    return [(row['shot_id'],row['version_id'],row['media_sha256'],row['in_frame'],row['out_frame'],_fps(row))
+            for row in film['entries']]
 
 
 def _integer(value, label, *, positive=False):
@@ -156,7 +162,8 @@ def _compile(film, payload):
                 clipped = left != start or right != end
                 if clipped:
                     notices.append({**tag, "reason": "partially_trimmed_text_needs_review"})
-                cues.append({**tag, "version_id": entry["version_id"], "media_sha256": entry["media_sha256"],
+                word_fields = {key:deepcopy(raw[key]) for key in ('word_span','manual_speaker') if key in raw}
+                cues.append({**tag, **word_fields, "version_id": entry["version_id"], "media_sha256": entry["media_sha256"],
                              "text": text, "start": _rational(absolute_start), "end": _rational(absolute_end),
                              "source": deepcopy(source), "partially_trimmed": clipped})
         cursor += finish - begin  # A shot without dialogue still advances the film clock.
@@ -172,22 +179,36 @@ def _compile(film, payload):
 
 
 def _build(film, caption_id, payload):
-    cues, notices, duration = _compile(film, payload)
-    renderable = [{"text": cue["text"],
-                   "start_seconds": Fraction(cue["start"]["num"], cue["start"]["den"]),
-                   "end_seconds": Fraction(cue["end"]["num"], cue["end"]["den"])} for cue in cues]
-    texts = {format: render_subtitles(renderable, format, literal_text=True) for format in ("srt", "vtt")}
+    original, translation = render_tracks(payload)
+    cues, notices, duration = _compile(film, original)
+    texts = _formats(cues)
+    extra={}
+    if translation['tracks']:
+        translated, flagged, _ = _compile(film,translation)
+        extra={'translation_cues':translated,'translation_notices':flagged}
+        texts.update(_formats(translated,'translation-'))
     result = {"schema": SCHEMA, "id": identity(caption_id), "project_id": film["project_id"],
               "film_id": film["id"], "film_sha256": film["sha256"], "input": deepcopy(payload),
               "input_sha256": sha(payload), "cues": cues, "notices": notices, "duration": _rational(duration),
               "text_status": "planned_text_not_asr_or_spoken_alignment_verified", "media_modified": False,
-              "serializer": "literal_text_v1", "formats": {
+              "serializer": "literal_text_v1", **extra, "formats": {
                   format: {"sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
                            "bytes": len(text.encode("utf-8"))} for format, text in texts.items()}}
     if any(track['source']['kind'] == 'recognized_audio' for track in payload['tracks']):
         result['text_status'] = 'recognized_audio_draft_editable_not_speaker_or_lipsync_verified'
     result["sha256"] = sha(result)
     return result, texts
+
+
+def _formats(cues,prefix=''):
+    renderable = [{"text": cue["text"],
+                   "start_seconds": Fraction(cue["start"]["num"], cue["start"]["den"]),
+                   "end_seconds": Fraction(cue["end"]["num"], cue["end"]["den"])} for cue in cues]
+    return {prefix+format:render_subtitles(renderable,format,literal_text=True) for format in ('srt','vtt')}
+
+
+FILENAMES={'srt':'captions.srt','vtt':'captions.vtt',
+           'translation-srt':'captions-translation.srt','translation-vtt':'captions-translation.vtt'}
 
 
 def _root(store, caption_id):
@@ -209,7 +230,7 @@ def load_captions(store, project_id, film_id, caption_id):
     for index in range(len(film["entries"])):
         film_media(store, project_id, film_id, index)
     for format, evidence in result["formats"].items():
-        path = contained(root, f"captions.{format}")
+        path = contained(root, FILENAMES[format])
         if not path.is_file() or path.stat().st_size != evidence["bytes"] or file_sha(path) != evidence["sha256"]:
             raise ValueError("字幕文件已缺失或变化，不发布半文件")
     return result
@@ -237,7 +258,7 @@ def prepare_captions(store, project_id, film_id, caption_id, payload):
             stage = Path(temporary) / "ready"
             stage.mkdir()
             for format, text in texts.items():
-                (stage / f"captions.{format}").write_text(text, encoding="utf-8", newline="\n")
+                (stage / FILENAMES[format]).write_text(text, encoding="utf-8", newline="\n")
             atomic_json(stage / "manifest.json", result)
             # Publish the complete manifest and both formats in one directory rename.
             try:
@@ -262,7 +283,32 @@ def _verify_recognized_tracks(store, film, payload):
 
 
 def caption_file(store, project_id, film_id, caption_id, format):
-    if format not in {"srt", "vtt"}:
+    if format not in FILENAMES:
         raise ValueError("字幕格式必须是 srt 或 vtt")
-    load_captions(store, project_id, film_id, caption_id)
-    return contained(_root(store, caption_id), f"captions.{format}")
+    result=load_captions(store, project_id, film_id, caption_id)
+    if format not in result['formats']:
+        raise FileNotFoundError('该附件没有单独译文轨')
+    return contained(_root(store, caption_id), FILENAMES[format])
+
+
+def reopen_draft(store, project_id, film_id, body):
+    if not isinstance(body,dict) or set(body)!= {'source_film_id','caption_id','film_sha256'}:
+        raise ValueError('重开字幕稿须提供已保存附件和当前冻结整片身份')
+    previous_id=identity(body['source_film_id'])
+    old=load_captions(store,project_id,previous_id,identity(body['caption_id']))
+    previous=load_film(store,project_id,previous_id)
+    film=load_film(store,project_id,film_id)
+    if film['sha256']!=body['film_sha256'] or film_basis(previous)!=film_basis(film):
+        raise ValueError('采用顺序、版本、源文件、剪辑范围或时钟已变化；原字幕附件保留，不自动套用')
+    draft=deepcopy(old['input'])
+    draft['film_sha256']=film['sha256']
+    for track in draft['tracks']:
+        source=track['source']
+        if source['kind']=='recognized_audio':
+            origin=source.get('source_asr_film_id',previous_id)
+            if origin!=film_id:
+                source['source_asr_film_id']=origin
+            else:
+                source.pop('source_asr_film_id',None)
+    _verify_recognized_tracks(store,film,draft)
+    return {'draft':draft,'source_caption_sha256':old['sha256'],'source_film_id':previous_id,'media_modified':False}

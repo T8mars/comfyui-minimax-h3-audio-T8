@@ -15,7 +15,7 @@ import comfy.utils
 import folder_paths
 
 from . import learned_latent_upscale_advanced as shared
-from .latent_upscale import _nested_parts, _resize_mask_tensor
+from . import latent_spatial_geometry as spatial
 from .vendor.lbh_upscale2d import VideoLatentResizer, _detect_arch
 
 
@@ -146,14 +146,15 @@ def upscale_2d(
         )
     if not isinstance(latent, dict) or "samples" not in latent:
         raise ValueError("Expected a LATENT dictionary with H3 AV samples")
-    video, audio = _nested_parts(latent["samples"], "samples")
+    video, audio = spatial.video_audio(latent["samples"])
     if video.shape[1] != 24:
         raise ValueError(
             f"H3 normalization requires 24 visual channels, got {video.shape[1]}"
         )
-    if not torch.isfinite(video).all() or not torch.isfinite(audio).all():
+    if not torch.isfinite(video).all() or (audio is not None and not torch.isfinite(audio).all()):
         raise ValueError("Input H3 AV latent contains NaN or Inf")
-    geometry = shared.learned_upscale_geometry(
+    plan = spatial.pending(latent,video)
+    geometry = spatial.explicit_geometry(video,plan) if plan is not None else shared.learned_upscale_geometry(
         int(video.shape[-1]),
         int(video.shape[-2]),
         size_mode,
@@ -165,14 +166,19 @@ def upscale_2d(
         max_anisotropy,
         legacy_bounds=False,
     )
-    height, width = geometry["output_latent_height"], geometry["output_latent_width"]
+    target_height, target_width = geometry["output_latent_height"], geometry["output_latent_width"]
+    source_shape = tuple(video.shape)
+    if plan is not None:
+        video = spatial.crop_source(video,plan)
+    height,width=plan["content_yxhw"][-2:] if plan is not None else (target_height,target_width)
     report = {
         "schema": "t8.h3.upscale2d.v1",
         "geometry": geometry,
         "sharpness": sharpness,
-        "audio_preserved": True,
+        "audio_preserved": audio is not None,
+        "video_only": audio is None,
     }
-    if (height, width) == tuple(video.shape[-2:]):
+    if plan is None and (height, width) == tuple(video.shape[-2:]):
         report.update(status="noop", model_loaded=False)
         return (
             latent,
@@ -182,14 +188,11 @@ def upscale_2d(
         )
 
     # Validate mask before allocating weights or running a partial result.
-    output = latent.copy()
-    mask_status = "absent"
-    if latent.get("noise_mask") is not None:
-        video_mask, audio_mask = shared._nested_mask_parts(latent["noise_mask"])
-        resized, mask_status = _resize_mask_tensor(
-            video_mask, int(video.shape[-1]), int(video.shape[-2]), width, height
-        )
-        output["noise_mask"] = comfy.nested_tensor.NestedTensor((resized, audio_mask))
+    mask,mask_status=spatial.resized_noise_mask(latent,audio,plan,target_height,target_width,source_shape)
+    if plan is not None and (height,width)==tuple(video.shape[-2:]):
+        result=spatial.pad_content(video,plan)
+        report.update(status="geometry_only",model_loaded=False,noise_mask=mask_status)
+        return spatial.finish(latent,result,audio,plan,mask),geometry["output_width"],geometry["output_height"],json.dumps(report)
     entry = None
     failed = True
     try:
@@ -244,7 +247,9 @@ def upscale_2d(
                 calls += 1
                 del work, normalized, predicted, restored
             mm.throw_exception_if_processing_interrupted()
-        output["samples"] = comfy.nested_tensor.NestedTensor((result, audio))
+        if plan is not None:
+            result=spatial.pad_content(result,plan)
+        output=spatial.finish(latent,result,audio,plan,mask)
         report.update(
             status="ok",
             model_loaded=True,
@@ -257,7 +262,7 @@ def upscale_2d(
             temporal_halo=halo,
             actual_network_calls=calls,
             precision=precision,
-            source_video_shape=list(video.shape),
+            source_video_shape=list(source_shape),
             output_video_shape=list(result.shape),
             tier_consumed=bool(network.resizer.tier_dim),
             release_policy=release_policy,

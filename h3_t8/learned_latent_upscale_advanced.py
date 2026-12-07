@@ -20,7 +20,8 @@ import comfy.samplers
 import comfy.utils
 import folder_paths
 
-from .latent_upscale import _nested_parts, _resize_mask_tensor
+from .latent_upscale import _nested_parts
+from . import latent_spatial_geometry as spatial
 from .sampling import shift_sigma
 
 
@@ -527,15 +528,16 @@ def learned_upscale_h3_av_latent(
         )
     if not isinstance(latent, dict) or "samples" not in latent:
         raise ValueError("Expected a MiniMax H3 LATENT dictionary containing samples")
-    video, audio = _nested_parts(latent["samples"], "samples")
-    if tuple(video.shape[:2]) != (1, 24) or tuple(audio.shape[:3]) != (1, 32, 2):
+    video, audio = spatial.video_audio(latent["samples"])
+    if tuple(video.shape[:2]) != (1, 24) or (audio is not None and tuple(audio.shape[:3]) != (1, 32, 2)):
         raise ValueError(
             "Learned H3 latent upscale currently requires batch-1 native H3 AV shapes; "
-            f"video={tuple(video.shape)}, audio={tuple(audio.shape)}"
+            f"video={tuple(video.shape)}, audio={None if audio is None else tuple(audio.shape)}"
         )
-    if not torch.isfinite(video).all() or not torch.isfinite(audio).all():
+    if not torch.isfinite(video).all() or (audio is not None and not torch.isfinite(audio).all()):
         raise ValueError("Input H3 AV latent contains NaN or Inf")
-    geometry = learned_upscale_geometry(
+    plan=spatial.pending(latent,video)
+    geometry = spatial.explicit_geometry(video,plan) if plan is not None else learned_upscale_geometry(
         int(video.shape[-1]),
         int(video.shape[-2]),
         size_mode,
@@ -546,7 +548,8 @@ def learned_upscale_h3_av_latent(
         aspect_policy,
         max_anisotropy,
     )
-    if tuple(video.shape[-2:]) == (
+    source_shape=tuple(video.shape)
+    if plan is None and tuple(video.shape[-2:]) == (
         geometry["output_latent_height"],
         geometry["output_latent_width"],
     ):
@@ -556,7 +559,8 @@ def learned_upscale_h3_av_latent(
             "status": "noop",
             "geometry": geometry,
             "model_loaded": False,
-            "audio_preserved": True,
+            "audio_preserved": audio is not None,
+            "video_only": audio is None,
         }
         return (
             latent,
@@ -564,6 +568,17 @@ def learned_upscale_h3_av_latent(
             int(geometry["output_height"]),
             json.dumps(report, ensure_ascii=False, sort_keys=True),
         )
+
+    target_h,target_w=geometry["output_latent_height"],geometry["output_latent_width"]
+    if plan is not None:
+        video=spatial.crop_source(video,plan)
+    height,width=plan["content_yxhw"][-2:] if plan is not None else (target_h,target_w)
+    mask,mask_status=spatial.resized_noise_mask(latent,audio,plan,target_h,target_w,source_shape)
+    if plan is not None and (height,width)==tuple(video.shape[-2:]):
+        output=spatial.finish(latent,spatial.pad_content(video,plan),audio,plan,mask)
+        report={"schema_version":1,"status":"geometry_only","geometry":geometry,"model_loaded":False,
+                "noise_mask":mask_status,"audio_preserved":audio is not None,"video_only":audio is None}
+        return output,geometry["output_width"],geometry["output_height"],json.dumps(report)
 
     entry: _CachedModel | None = None
     cache_hit = False
@@ -574,15 +589,13 @@ def learned_upscale_h3_av_latent(
     before = _memory_snapshot(device)
     try:
         entry, cache_hit = _load_cached_model(model_name, precision)
-        target_h = int(geometry["output_latent_height"])
-        target_w = int(geometry["output_latent_width"])
         dtype = _precision_dtype(precision)
         activation_estimate = (
             int(video.shape[0])
             * 512
             * int(video.shape[2])
-            * target_h
-            * target_w
+            * height
+            * width
             * torch.empty((), dtype=dtype).element_size()
             * 4
         )
@@ -600,7 +613,7 @@ def learned_upscale_h3_av_latent(
             output_video = entry.patcher.model(
                 normalized,
                 float(geometry["effective_scale"]),
-                (int(video.shape[2]), target_h, target_w),
+                (int(video.shape[2]), height, width),
             )
             output_video = output_video * std + mean
         if not torch.isfinite(output_video).all():
@@ -609,21 +622,9 @@ def learned_upscale_h3_av_latent(
             device=model_management.intermediate_device(), dtype=video.dtype
         )
         del work, normalized, mean, std
-        output = latent.copy()
-        output["samples"] = comfy.nested_tensor.NestedTensor((output_video, audio))
-        mask_status = "absent"
-        if latent.get("noise_mask") is not None:
-            video_mask, audio_mask = _nested_mask_parts(latent["noise_mask"])
-            resized_mask, mask_status = _resize_mask_tensor(
-                video_mask,
-                int(video.shape[-1]),
-                int(video.shape[-2]),
-                target_w,
-                target_h,
-            )
-            output["noise_mask"] = comfy.nested_tensor.NestedTensor(
-                (resized_mask, audio_mask)
-            )
+        if plan is not None:
+            output_video=spatial.pad_content(output_video,plan)
+        output=spatial.finish(latent,output_video,audio,plan,mask)
         failed = False
         if release_policy != "keep_loaded":
             model_management.unload_model_and_clones(entry.patcher)
@@ -647,10 +648,11 @@ def learned_upscale_h3_av_latent(
                 "contract": entry.contract,
             },
             "geometry": geometry,
-            "source_video_shape": list(video.shape),
+            "source_video_shape": list(source_shape),
             "output_video_shape": list(output_video.shape),
-            "audio_shape": list(audio.shape),
-            "audio_preserved": True,
+            "audio_shape": None if audio is None else list(audio.shape),
+            "audio_preserved": audio is not None,
+            "video_only": audio is None,
             "noise_mask": mask_status,
             "release_policy": release_policy,
             "gpu_weights_released": released,
@@ -739,8 +741,8 @@ def reconcile_two_pass_h3_latent(
     second_pass_audio_strength = float(second_pass_audio_strength)
     if not math.isfinite(second_pass_audio_strength) or not 0.0 <= second_pass_audio_strength <= 1.0:
         raise ValueError("second_pass_audio_strength must be finite and between 0 and 1")
-    learned_video, learned_audio = _nested_parts(learned_latent["samples"], "learned samples")
-    template_video, template_audio = _nested_parts(
+    learned_video, learned_audio = spatial.video_audio(learned_latent["samples"], "learned samples")
+    template_video, template_audio = spatial.video_audio(
         highres_template["samples"], "high-resolution template samples"
     )
     if tuple(learned_video.shape) != tuple(template_video.shape):
@@ -760,6 +762,23 @@ def reconcile_two_pass_h3_latent(
             "height outputs directly to the high-resolution H3 Conditioning width and height "
             "inputs; do not maintain a second manual size."
         )
+    if (learned_audio is None)!=(template_audio is None):
+        raise ValueError("二采模板与一采必须同为纯视频或同为 Nested AV；不会偷偷增减音轨")
+    if learned_audio is None:
+        if not torch.isfinite(learned_video).all():
+            raise ValueError("Learned first-pass latent contains NaN or Inf")
+        positive_out = _clone_conditioning(positive)
+        counts=_validate_conditioning_spatial_contract(positive_out,*learned_video.shape[-2:])
+        output={**highres_template,"samples":learned_video}
+        if getattr(output.get("noise_mask"),"is_nested",False):
+            raise ValueError("纯视频二采模板不能含有 Nested AV noise_mask")
+        if spatial.APPLIED in learned_latent:
+            output[spatial.APPLIED]=spatial.applied(learned_latent)
+            if learned_latent.get("noise_mask") is not None:
+                output["noise_mask"]=learned_latent["noise_mask"]
+        return output,positive_out,json.dumps({"schema_version":2,"status":"ok","video_only":True,
+            "audio_source":None,"audio_shape":None,"conditioning":counts,
+            "video_shape":list(learned_video.shape)},sort_keys=True)
     if tuple(learned_audio.shape) != tuple(template_audio.shape):
         raise ValueError(
             "First-pass and high-resolution template audio shapes differ: "
@@ -798,6 +817,12 @@ def reconcile_two_pass_h3_latent(
         selected_audio_source = "first_pass"
     output = highres_template.copy()
     output["samples"] = comfy.nested_tensor.NestedTensor((learned_video, selected_audio))
+    explicit=spatial.applied(learned_latent) if spatial.APPLIED in learned_latent else None
+    inherited_video_mask=None
+    if explicit is not None:
+        output[spatial.APPLIED]=explicit
+        if learned_latent.get("noise_mask") is not None:
+            inherited_video_mask,_=_nested_mask_parts(learned_latent["noise_mask"])
     if second_pass_audio_source == "legacy_policy" and template_mask is not None:
         output["noise_mask"] = comfy.nested_tensor.NestedTensor(
             (template_video_mask, template_audio_mask)
@@ -817,6 +842,13 @@ def reconcile_two_pass_h3_latent(
         video_mask_source = "none"
     if second_pass_audio_source == "legacy_policy" and template_mask is not None:
         video_mask_source = "highres_template"
+    if inherited_video_mask is not None:
+        # Never change the user's second-pass audio policy. The video geometry
+        # receipt is authoritative only for its own transformed mask.
+        if template_audio_mask is None:
+            template_audio_mask=torch.ones_like(selected_audio)
+        output["noise_mask"]=spatial.repack(inherited_video_mask,template_audio_mask)
+        video_mask_source="planned_first_pass"
     audio_mask_min = None
     audio_mask_max = None
     if template_audio_mask is not None:

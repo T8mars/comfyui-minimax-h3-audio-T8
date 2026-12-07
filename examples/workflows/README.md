@@ -1,5 +1,7 @@
 # MiniMax H3 T8 工作流目录
 
+本轮新增： [粗剪扩画](105-reframe/README.md) · [保背景换人／保动作换景](106-performance-transfer/README.md) · [双角色走位](107-blocking/README.md) · [分镜稳定](108-shot-stability/README.md)；另有 [AnyFlow 2](101-anyflow2/README.md)、[Pi-H3](../../docs/PI_H3.md)、[投影编码](../../docs/H3_VIDEO_CONDITION_PROJECTION.md) 和 [CodecOPSD 长参考研究](../../docs/H3_CODECOPSD_RESEARCH.md)。旧图区和旧文件保持不变。
+
 最新已审：[11套长片、PDD／PDMD／DMAD、局修、静帧、参考窗口和四VAE工作流](97-nov09-reviewed/README.md)；[11月实验接线](96-nov05-exp/README.md)。此前[Compact 4步、周期音画循环、Solar结构重渲染](91-h24-reviewed/README.md)保留。
 
 普通提示词入口：[全部原版→普通版对照](PLAIN_PROMPTS.md)。各分类的 `*_普通提示词.json`（按功能、采样和阶段命名，与原图同目录） 可一次输入完整描述，双采和多阶段文字仍可独立编辑；原 Relay 图保留。
@@ -14,6 +16,7 @@ Windows 命名预算：仓库相对路径≤140、JSON文件名≤96字符；新
 
 | 目录 | 主要用途 |
 |---|---|
+| [101-anyflow2](101-anyflow2/README.md) | AnyFlow 2.0 完整包／拆分包，文字／双参考图，单采 4 步及保留一采声音的 4+3 实验双采 |
 | [89-h14-reviewed](89-h14-reviewed/README.md) | 两项已审普通LoRA／生成音频行作用域同条件来源图；参数与接线保持，非声纹隔离或提速认证 |
 | [88-h13-reviewed](88-h13-reviewed/README.md) | 两项已审AudioFirst同条件先音后画／Wuli普通Hybrid原生八步来源图；不覆盖旧图，参考素材自行选择 |
 | [87-h11-reviewed](87-h11-reviewed/README.md) | 七项审核通过的八份Spark／Wuli／audio-only及只读接口来源图；资源配置与边界见目录说明 |

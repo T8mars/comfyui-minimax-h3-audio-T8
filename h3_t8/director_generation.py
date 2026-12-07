@@ -229,6 +229,8 @@ def _relay_plan_inputs(shot: Mapping[str, Any]) -> dict[str, Any]:
     events = list(shot.get("events") or [])
     if not global_prompt:
         global_prompt = local_prompt or "Cinematic continuous shot with coherent subject and stable lighting."
+    if shot.get("reference_board_prompt"):
+        global_prompt = f"{global_prompt}\n\n{shot['reference_board_prompt']}"
     if str(shot.get("writing_mode")) != "advanced" or not events:
         local_prompts = ""
         time_ranges = ""

@@ -18,8 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_actual_compare_play_seek_audio_and_copy_version_does_not_replace_draft(tmp_path):
     store, output, project, records = setup(tmp_path)
-    video(output/'0.mp4', frames=48, tone=440)
-    video(output/'1.mp4', frames=48, tone=880)
+    video(output/'0.mp4', frames=72, tone=440, width=896, height=512)
+    video(output/'1.mp4', frames=32, tone=880, width=896, height=512)
     record = deepcopy(records[1])
     record.update(shot_id=project['current'], prompt_id='second-version')
     records.insert(0, record)
@@ -94,6 +94,8 @@ def test_actual_compare_play_seek_audio_and_copy_version_does_not_replace_draft(
             print('COMPARE_SCREENSHOT', tmp_path/'compare.png')
             a, b = page.locator('[data-compare-video-a]'), page.locator('[data-compare-video-b]')
             assert len(manifests) == 2 and all(item['ready'] for item in manifests)
+            assert a.evaluate('v=>v.videoWidth*v.videoHeight') >= 400_000
+            assert b.evaluate('v=>v.videoWidth*v.videoHeight') >= 400_000
             assert a.evaluate('v=>v.muted') is False and b.evaluate('v=>v.muted') is True
             page.locator('[data-compare-audio]').select_option('b')
             assert a.evaluate('v=>v.muted') is True and b.evaluate('v=>v.muted') is False
@@ -107,6 +109,18 @@ def test_actual_compare_play_seek_audio_and_copy_version_does_not_replace_draft(
             a.evaluate('v=>v.pause()')
             assert b.evaluate('v=>v.paused') is True
             assert abs(a.evaluate('v=>v.currentTime')-b.evaluate('v=>v.currentTime')) < 0.15
+            page.locator('[data-compare-offset]').fill('12')
+            page.locator('[data-compare-offset]').press('Tab')
+            a.evaluate('v=>v.currentTime=0.25')
+            page.wait_for_function("Math.abs(document.querySelector('[data-compare-video-b]').currentTime-0.75)<0.05")
+            page.locator('[data-compare-step="1"]').click()
+            expect(page.locator('[data-compare-frames]')).to_contain_text('A #7')
+            page.locator('[data-compare-zoom]').select_option('1.5')
+            assert a.evaluate('v=>v.style.transform') == 'scale(1.5)'
+            a.evaluate('v=>{v.currentTime=2;return v.play()}')
+            page.wait_for_function("document.querySelector('[data-compare-video-a]').currentTime>2.3")
+            expect(page.locator('[data-compare-frames]')).to_contain_text('无对应帧')
+            assert b.evaluate('v=>v.paused') is True
             page.locator('[data-compare-close]').click()
             expect(page.locator('[data-compare-dialog]')).not_to_be_visible()
             expect(page.locator('[data-adopt-version]')).to_have_text('已采用')

@@ -218,3 +218,14 @@ def test_plain_legacy_identity_import_does_not_require_core_quantized_tensor_cla
     assert module._original_state(model, state) is state
     assert module.stage_model_identity(model)['sha256'] == identity.stage_model_identity(model)['sha256']
     assert not torch.cuda.is_initialized()
+
+def test_additional_tiled_field_does_not_certify_non_row_major_backup():
+    from dataclasses import fields, replace
+    if "tiled" not in {f.name for f in fields(TensorWiseINT8Layout.Params)}:
+        pytest.skip("Core Kitchen version predates tiled layout")
+    model, layer = _model()
+    previous = _hot(model, layer)
+    tiled = QuantizedTensor(previous._qdata, previous._layout_cls, replace(previous.params, tiled=True))
+    model.backup[KEY] = Backup(tiled, False)
+    with pytest.raises(ValueError, match="audited immutable weight schema"):
+        identity._original_state(model, model.model_state_dict())

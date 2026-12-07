@@ -22,17 +22,21 @@ class MiniMaxH3StageReuseEXPT8(io.ComfyNode):
                                    advanced=True, tooltip="Only used without stage_context; does not change sampler math."),
                     io.Custom("H3_T8_CREATOR_WORKSPACE").Input("creator_workspace", optional=True, advanced=True),
                     io.Int.Input("run_position", default=0, min=0, optional=True, advanced=True),
-                    io.Int.Input("variant_index", default=0, min=0, optional=True, advanced=True)],
+                    io.Int.Input("variant_index", default=0, min=0, optional=True, advanced=True),
+                    io.String.Input("selected_artifact", default="", optional=True, advanced=True),
+                    io.String.Input("selected_sha256", default="", optional=True, advanced=True)],
             outputs=[io.Latent.Output("output"), io.Latent.Output("denoised_output"),
                      io.Custom("T8_STAGE_RESULT").Output("stage_result"), io.String.Output("report_json")])
 
     @classmethod
     def execute(cls, noise, guider, sampler, sigmas, latent_image, stage_context=None, mode="disabled",
-                stage_role="native_low", creator_workspace=None, run_position=0, variant_index=0):
+                stage_role="native_low", creator_workspace=None, run_position=0, variant_index=0,
+                selected_artifact="", selected_sha256=""):
         values = sample(noise, guider, sampler, sigmas, latent_image, _stage_store_root(),
                         mode=mode, stage_context=stage_context, stage_role=stage_role,
                         creator_workspace=creator_workspace, run_position=run_position,
-                        variant_index=variant_index)
+                        variant_index=variant_index, selected_artifact=selected_artifact,
+                        selected_sha256=selected_sha256)
         return io.NodeOutput(*values, ui={"t8_stage_reuse": [ui_report(values[3])]})
 
     @classmethod

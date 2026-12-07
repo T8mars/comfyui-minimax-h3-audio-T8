@@ -8,6 +8,7 @@ import copy
 import csv
 from datetime import datetime, timezone
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -1266,7 +1267,7 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument("template", type=Path, help="Hybrid Advanced API-format template")
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--server", default="http://127.0.0.1:8188")
-    parser.add_argument("--comfy-root", type=Path, default=Path(__file__).resolve().parents[3])
+    parser.add_argument("--comfy-root", type=Path, help="Core directory; auto-detected for in-tree or configured local installations")
     parser.add_argument("--profiles", default=",".join(DEFAULT_PROFILES))
     parser.add_argument("--seeds", default="2608125201")
     parser.add_argument("--output-prefix", default="MiniMaxH3_T8/Hybrid_Matrix")
@@ -1294,7 +1295,7 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--face-model-root",
         type=Path,
-        default=Path(__file__).resolve().parents[3] / "models" / "insightface",
+        help="InsightFace directory; defaults to <comfy-root>/models/insightface",
     )
     parser.add_argument("--face-model-name", default="buffalo_l")
     parser.add_argument("--face-sample-count", type=int, default=12)
@@ -1312,6 +1313,17 @@ def make_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _local_core_root():
+    roots = list(Path(__file__).resolve().parents)
+    try:
+        spec = importlib.util.find_spec("folder_paths")
+    except (ImportError, ValueError):
+        spec = None
+    if spec is not None and spec.origin:
+        roots.append(Path(spec.origin).resolve().parent)
+    return next((root for root in roots if (root/"folder_paths.py").is_file() and (root/"comfy").is_dir()), None)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = make_parser().parse_args(argv)
     try:
@@ -1327,6 +1339,12 @@ def main(argv: list[str] | None = None) -> int:
             raise ValidationError(
                 f"Local WavLM X-Vector directory does not exist: {args.speaker_model}"
             )
+        if not args.dry_run:
+            args.comfy_root = args.comfy_root or _local_core_root()
+            if args.comfy_root is None:
+                raise ValidationError("Core directory was not detected; pass --comfy-root explicitly")
+            if args.face_model_root is None:
+                args.face_model_root = args.comfy_root / "models" / "insightface"
         template_path = args.template.resolve()
         template = load_api_prompt(template_path)
         profiles = parse_csv_values(args.profiles)

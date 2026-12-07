@@ -228,8 +228,8 @@ def test_measured_source_evidence_confirm_override_save_and_reload(
                 == "改成蓝色衣服，镜头缓慢推近"
             )
             assert not any(
-                "/generate" in path or "/batches" in path or "/prompt" in path
-                for _method, path in requests
+                method == "POST" and path.split("?",1)[0].rstrip("/").rsplit("/",1)[-1] in {"generate","batches","prompt"}
+                for method, path in requests
             )
             assert errors == []
             browser.close()

@@ -5,6 +5,7 @@ stable even when a Core output with the same filename is later replaced.
 """
 from __future__ import annotations
 
+from fractions import Fraction
 import json
 from pathlib import Path
 import shutil
@@ -93,7 +94,9 @@ def prepare_film(store, project, records, output_root):
             if not entry['version_id']:
                 raise ValueError('尚未采用成片版本；请先为此镜选择并采用一版')
             matches = [record for record in records if record.get('shot_id') == shot['id'] and result_key(record) == entry['version_id']]
-            if len(matches) != 1 or matches[0].get('state') != 'success':
+            from .director_stage_reuse import is_low_preview
+            if (len(matches) != 1 or matches[0].get('state') != 'success'
+                    or is_low_preview(matches[0].get('recipe'))):
                 raise ValueError('采用版本缺失或未成功，不会自动改用最新版')
             videos = output_videos(matches[0])
             if len(videos) != 1:
@@ -157,6 +160,106 @@ def load_film(store, project_id, film_id):
             or manifest.get('project_id') != identity(project_id) or sha(payload) != manifest.get('sha256')):
         raise ValueError('整片清单身份或校验失败')
     return manifest
+
+
+def _repair_time(value):
+    if not isinstance(value, dict) or set(value) != {"num", "den"}:
+        raise ValueError("返修区间须提交精确时间分数")
+    n, d = value["num"], value["den"]
+    if type(n) is not int or type(d) is not int or not 0 <= n <= 2**53-1 or not 1 <= d <= 2**31:
+        raise ValueError("返修时间分数超出范围")
+    return Fraction(n, d)
+
+
+def _time_wire(value):
+    return {"num": value.numerator, "den": value.denominator}
+
+
+def map_repair_range(film, start_wire, end_wire):
+    """Split [start,end) at cuts and pin the exact adopted source frames."""
+    start, end = _repair_time(start_wire), _repair_time(end_wire)
+    if end <= start:
+        raise ValueError("返修区间的结束时间必须晚于开始")
+    cursor, spans = Fraction(0), []
+    for entry in film["entries"]:
+        fps = Fraction(str(entry["media"]["fps"])).limit_denominator(100_000)
+        left, right = entry["in_frame"], entry["out_frame"]
+        if fps <= 0 or not 0 <= left < right:
+            raise ValueError("冻结镜头的帧率或范围无效")
+        cut = cursor + (right-left)/fps
+        lower, upper = max(start, cursor), min(end, cut)
+        if lower < upper:
+            first = left + (lower-cursor)*fps
+            last = left + (upper-cursor)*fps
+            spans.append({"shot_id": entry["shot_id"], "shot_number": entry["shot_number"],
+                          "version_id": entry["version_id"], "media_sha256": entry["media_sha256"],
+                          "in_frame": first.numerator // first.denominator,
+                          "out_frame": -(-last.numerator // last.denominator),
+                          "fps": _time_wire(fps), "film_start": _time_wire(lower), "film_end": _time_wire(upper)})
+        cursor = cut
+    if end > cursor or not spans:
+        raise ValueError("返修区间超出冻结整片；没有自动截短")
+    return spans
+
+
+def make_repair_note(film, *, text, start, end):
+    if not isinstance(text, str) or not text.strip() or len(text) > 10_000:
+        raise ValueError("请填写1–10000字的返修说明")
+    start, end = _time_wire(_repair_time(start)), _time_wire(_repair_time(end))
+    note = {"schema": "t8.director.repair_note.v1", "project_id": film["project_id"],
+            "film_id": film["id"], "film_sha256": film["sha256"],
+            "start": start, "end": end, "text": text,
+            "spans": map_repair_range(film, start, end)}
+    return {**note, "sha256": sha(note)}
+
+
+def repair_mark_time(film, mark):
+    if not isinstance(mark, dict) or set(mark) != {"index", "frame"}:
+        raise ValueError("返修标记必须包含镜头序号和源帧")
+    index, frame = mark["index"], mark["frame"]
+    entries = film["entries"]
+    if type(index) is not int or type(frame) is not int or not 0 <= index < len(entries):
+        raise ValueError("返修标记的镜头序号或源帧无效")
+    target = entries[index]
+    if not target["in_frame"] <= frame <= target["out_frame"]:
+        raise ValueError("返修标记不在采用的源帧区间")
+    def fps(entry):
+        return Fraction(str(entry["media"]["fps"])).limit_denominator(100_000)
+    elapsed = sum(((entry["out_frame"]-entry["in_frame"])/fps(entry) for entry in entries[:index]), Fraction(0))
+    return _time_wire(elapsed+(frame-target["in_frame"])/fps(target))
+
+
+def save_repair_note(store, project_id, film_id, body):
+    film = load_film(store, project_id, film_id)
+    if body["film_sha256"] != film["sha256"]:
+        raise ValueError("原整片清单已变化；没有写入返修单")
+    note = make_repair_note(film, text=body["text"], start=repair_mark_time(film, body["start"]),
+                            end=repair_mark_time(film, body["end"]))
+    with _LOCK:
+        for span in note["spans"]:
+            film_media(store, project_id, film_id, span["shot_number"]-1)
+        atomic_json(contained(store.root, f"film_repairs/{project_id}/{note['sha256']}.json"), note)
+    return note
+
+
+def read_repair_notes(store, project_id, film_id):
+    film = load_film(store, project_id, film_id)
+    folder = contained(store.root, f"film_repairs/{project_id}")
+    result = []
+    for path in sorted(folder.glob("*.json")):
+        note = json.loads(path.read_text(encoding="utf-8"))
+        if (not isinstance(note, dict) or note.get("project_id") != project_id
+                or note.get("schema") != "t8.director.repair_note.v1"
+                or path.stem != note.get("sha256")
+                or sha({k:v for k,v in note.items() if k != "sha256"}) != note["sha256"]):
+            raise ValueError("返修单内容或归属校验失败；没有把旧记录重新签名")
+        try:
+            current = map_repair_range(film, note["start"], note["end"])
+            state = "current" if current == note["spans"] else "stale"
+        except ValueError:
+            state = "stale"
+        result.append({**note, "state": state})
+    return {"film_sha256": film["sha256"], "notes": result}
 
 
 def film_media(store, project_id, film_id, index):

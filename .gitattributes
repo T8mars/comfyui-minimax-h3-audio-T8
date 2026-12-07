@@ -23,6 +23,7 @@ examples/workflows/97-nov09-reviewed/*.json -text whitespace=blank-at-eol,blank-
 examples/workflows/97-nov09-reviewed/api/*.json -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 
 # Preserve verbatim upstream license/notice bytes, including their whitespace.
+THIRD_PARTY_NOTICES/ANYFLOW2-APACHE2.txt -text -whitespace
 THIRD_PARTY_NOTICES/NAG-H3-LICENSE.txt -text -whitespace
 THIRD_PARTY_NOTICES/TAOMATE-HD-LICENSE.txt -text -whitespace
 THIRD_PARTY_NOTICES/TAOMATE-HD-NOTICE.txt -text -whitespace

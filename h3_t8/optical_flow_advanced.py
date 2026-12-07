@@ -251,8 +251,9 @@ def _estimate_sequence(
     precision: str,
     pair_batch_size: int,
     bidirectional: bool,
+    device_override: torch.device | None = None,
 ) -> tuple[list[torch.Tensor], list[torch.Tensor] | None]:
-    device = _device()
+    device = _device() if device_override is None else device_override
     dtype = _dtype_for(precision, device)
     entry.model.to(device=device, dtype=dtype)
     forward: list[torch.Tensor] = []
@@ -458,6 +459,7 @@ def propagate_masks_with_flows(
     consistency_threshold: float,
     minimum_confidence: float,
     extend_edges: bool,
+    visibility_frames: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     frame_count = len(forward) + 1
     if len(backward) != len(forward):
@@ -476,7 +478,8 @@ def propagate_masks_with_flows(
 
     valid_pair = [float(value) < float(scene_cut_threshold) for value in scene_deltas]
 
-    def step(source_mask, source_conf, target_to_source, source_to_target, pair_ok):
+    def step(source_mask, source_conf, target_to_source, source_to_target, source, target):
+        pair_ok = valid_pair[min(source, target)]
         if not pair_ok:
             return torch.zeros_like(source_mask), torch.zeros_like(source_conf)
         warped_mask = _sample_with_flow(source_mask, target_to_source)[0, 0].cpu()
@@ -484,6 +487,10 @@ def propagate_masks_with_flows(
         pair_conf = _pair_confidence(
             target_to_source, source_to_target, consistency_threshold
         )[0].cpu()
+        if visibility_frames is not None:
+            warped_rgb = _sample_with_flow(visibility_frames[source], target_to_source)[0].cpu()
+            residue = (warped_rgb - visibility_frames[target]).abs().mean(dim=0)
+            pair_conf = pair_conf * torch.exp(-torch.square(residue / .14))
         return warped_mask, (warped_conf * pair_conf).clamp(0.0, 1.0)
 
     for interval in range(len(keyframe_indices) - 1):
@@ -497,7 +504,7 @@ def propagate_masks_with_flows(
                 left_conf[target - 1],
                 backward[target - 1],
                 forward[target - 1],
-                valid_pair[target - 1],
+                target - 1, target,
             )
         right_masks = {right: masks[right].clone()}
         right_conf = {right: confidence[right].clone()}
@@ -507,7 +514,7 @@ def propagate_masks_with_flows(
                 right_conf[target + 1],
                 forward[target],
                 backward[target],
-                valid_pair[target],
+                target + 1, target,
             )
         span = max(1, right - left)
         for target in range(left + 1, right):
@@ -529,7 +536,7 @@ def propagate_masks_with_flows(
                 confidence[target + 1],
                 forward[target],
                 backward[target],
-                valid_pair[target],
+                target + 1, target,
             )
         last = keyframe_indices[-1]
         for target in range(last + 1, frame_count):
@@ -538,7 +545,7 @@ def propagate_masks_with_flows(
                 confidence[target - 1],
                 backward[target - 1],
                 forward[target - 1],
-                valid_pair[target - 1],
+                target - 1, target,
             )
 
     masks = torch.where(confidence >= minimum_confidence, masks, 0.0).clamp(0.0, 1.0)
