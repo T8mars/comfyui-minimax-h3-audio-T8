@@ -94,6 +94,21 @@ class CommunityAdmission(unittest.TestCase):
             report = gate.guard(self.root, self.base)
             self.assertEqual((report["status"], report["new_sites"], report["removed_sites"]), ("fail", 1, 1))
 
+    def test_d02_rehashed_builder_still_cannot_add_a_sampler_change(self):
+        name = "h3_t8/director_generation.py"
+        with self.mutate(name, successor.RECORD):
+            target = self.root / name
+            text = target.read_text(encoding="utf8")
+            old = '"steps": 4 if lora_names and legacy_turbo_route else 8'
+            self.assertEqual(text.count(old), 1)
+            data = text.replace(old, old.replace("else 8", "else 9")).encode("utf8")
+            target.write_bytes(data)
+            row = copy.deepcopy(self.review)
+            row["replacements"][name]["current"] = sha256(data).hexdigest()
+            self.set_review(row)
+            report = gate.guard(self.root, self.base)
+            self.assertEqual((report["status"], report["new_sites"], report["removed_sites"]), ("fail", 1, 1))
+
     def test_layout_and_full_source_drift_cannot_inherit_review(self):
         for name in ("h3_t8/long_video_in_node_loop_effects_advanced.py", "h3_t8/director_hyperflow.py"):
             with self.subTest(name=name), self.mutate(name):

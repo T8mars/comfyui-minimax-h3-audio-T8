@@ -16,11 +16,14 @@ import uuid
 from .director_keyframes import FIELD as KEYFRAME_FIELD, keyframe_asset_ids, resolve_keyframes, shot_clock, validate_keyframes
 from .director_controls import FIELD as CONTROL_FIELD, control_asset_ids, resolve_controls, validate_controls
 from .director_sampling_settings import lora_interpretation, lora_strength
+from .director_reference_scope import (FIELD as SCOPE_FIELD, REFERENCE_ROLES,
+                                       apply_reference_scopes, project_windows, validate_scopes)
 
 SCHEMA = "t8.minimax_h3.director_project"
 VERSION = 2
 ALIAS = re.compile(r"@(image|video|audio)([0-9]+)\b")
 NATIVE_MEDIA = re.compile(r"<(Picture|Video|Audio) ([0-9]+)>")
+SCOPED_MEDIA_TOKEN = re.compile(ALIAS.pattern + "|" + NATIVE_MEDIA.pattern)
 RATIOS = {"16:9", "9:16", "2:3", "1:1", "原图"}
 _LOCK = threading.RLock()
 
@@ -420,6 +423,8 @@ def validate_project(value):
         validate_ledger(doc[CONTINUITY_FIELD])
     from .director_reference_board import validate as validate_reference_boards
     validate_reference_boards(project, identity)
+    if SCOPE_FIELD in doc:
+        validate_scopes(doc[SCOPE_FIELD], identity)
     if 'rhythmCutDraft' in doc:
         from .director_rhythm_film import validate_draft
         validate_draft(doc['rhythmCutDraft'])
@@ -780,6 +785,18 @@ def compile_project(value, store=None, *, shot_id=None, candidate_context=None):
                 {"asset_id": asset_id, "message": "资产种类无效"}
             )
     doc = project["doc"]
+    scopes = validate_scopes(doc.get(SCOPE_FIELD, []), identity)
+    full_assets = {item["id"]: item for item in candidate_project["assets"]}
+    full_assets.update(assets)
+    full_shots = candidate_project["doc"]["shots"]
+    scope_windows = project_windows(full_shots, full_assets) if scopes else {}
+    known_scope_shots = {item["id"] for item in full_shots} if scopes else set()
+    if scopes:
+        for aid, row in scopes.items():
+            removed_shots = set(row.get("shot_ids", ())) - known_scope_shots
+            if removed_shots or aid not in full_assets:
+                warnings.append({"asset_id": aid, "field": SCOPE_FIELD,
+                    "message": "参考范围中有已移除的素材或镜头；保留原 UUID，不自动换绑，请在参考范围里修订。"})
     timeline_start = 0
     for shot in doc["shots"]:
         sid = shot["id"]
@@ -887,20 +904,6 @@ def compile_project(value, store=None, *, shot_id=None, candidate_context=None):
             kind = assets.get(aid, {}).get("kind")
             if kind in typed:
                 typed[kind].append(aid)
-        for kind, limit in (("image", 9), ("video", 3), ("audio", 3)):
-            if len(typed[kind]) > limit:
-                fail(f"参考{kind}超过原生槽 {limit}；请调整用途，素材不截断")
-        for aid in typed["video"]:
-            if assets[aid].get("duration", 0) < 2:
-                fail("参考视频需至少2秒，当前配方按24fps准备；超15秒仅提示、不设置上限")
-            elif assets[aid]["duration"] > 15:
-                warnings.append(
-                    {
-                        "shot_id": sid,
-                        "asset_id": aid,
-                        "message": "参考视频超过训练建议15秒；不截断禁止，内存与质量需后续实测",
-                    }
-                )
         media, id_to_native = [], {}
         timeline_images = ([(first, "first_frame", None, clock["delivery_start_frame"])] if first else [])
         timeline_images += [(item["asset_id"], "middle_keyframe", item["id"], item["frame_index"]) for item in middle]
@@ -909,6 +912,7 @@ def compile_project(value, store=None, *, shot_id=None, candidate_context=None):
         picture_entries = [(aid, role, uid) for aid, role, uid, _ in timeline_images]
         picture_entries += [(aid, "ref_image", None) for aid in typed["image"]]
         pictures = [aid for aid, _, _ in picture_entries]
+        original_canvas_picture = pictures[0] if pictures else None
         for index, (aid, role, keyframe_id) in enumerate(picture_entries, 1):
             if assets.get(aid, {}).get("kind") != "image":
                 fail("首尾或图片参考不是图片")
@@ -946,6 +950,49 @@ def compile_project(value, store=None, *, shot_id=None, candidate_context=None):
             native = f"<Audio {audio_ordinal}>"
             id_to_native[aid] = native
             media.append({"asset_id": aid, "role": "ref_audio", "native": native})
+        original_refs = bool(refs)
+        scope_info = None
+        if scopes:
+            old_native = id_to_native.copy()
+            window = scope_windows.get(sid)
+            media, remap, decisions = apply_reference_scopes(
+                media, scopes, sid, window,
+                keep_voice=selected_audio if shot["sound"] == "voice" else None)
+            if decisions:
+                scope_info = {"clock": "project_delivery_24fps", "window": list(window) if window else None,
+                              "boundary": "whole_shot", "state": "compiled_inputs_not_gpu",
+                              "decisions": decisions, "omitted_prompt_tokens": [],
+                              "delivery_audio_asset_id": selected_audio if shot["sound"] == "record" else None}
+                for row in decisions:
+                    if row["role"] == "ref_video_audio":
+                        continue  # A paired track shares the video decision.
+                    aid = row["asset_id"]
+                    name = assets[aid].get("name") or aid
+                    if row["state"] == "partial":
+                        fail(f"「{name}」的参考范围只覆盖第 {shot_positions[sid][0]} 镜的一部分。"
+                             "当前后端每镜只提交一次引用；请按完整镜头边界调整范围或拆镜，不会自动裁参考。",
+                             SCOPE_FIELD)
+                    elif row["state"] == "clock_unavailable":
+                        fail(f"「{name}」的全片帧范围无法计算：请修复本镜或之前镜头的交付时长，或改用按镜头范围。",
+                             SCOPE_FIELD)
+                    elif row["state"] == "selected_voice":
+                        warnings.append({"shot_id": sid, "asset_id": aid, "field": SCOPE_FIELD,
+                            "message": f"「{name}」在本镜为明确选择的参考声线；此用途不按通用参考范围关闭。"})
+                id_to_native = {aid: remap[tag] for aid, tag in old_native.items() if remap[tag] is not None}
+                active_refs = {item["asset_id"] for item in media if item["role"] in REFERENCE_ROLES}
+                refs = [aid for aid in refs if aid in active_refs]
+                typed = {kind: [aid for aid in ids if aid in active_refs] for kind, ids in typed.items()}
+        for kind, limit in (("image", 9), ("video", 3), ("audio", 3)):
+            if len(typed[kind]) > limit:
+                fail(f"参考{kind}超过原生槽 {limit}；请调整用途，素材不截断")
+        for aid in typed["video"]:
+            if assets[aid].get("duration", 0) < 2:
+                fail("参考视频需至少2秒，当前配方按24fps准备；超15秒仅提示、不设置上限")
+            elif assets[aid]["duration"] > 15:
+                warnings.append({
+                    "shot_id": sid, "asset_id": aid,
+                    "message": "参考视频超过训练建议15秒；不截断禁止，内存与质量需后续实测",
+                })
         for item in media:
             item["server_path"] = assets.get(item["asset_id"], {}).get("server_path")
             item["sha256"] = assets.get(item["asset_id"], {}).get("sha256")
@@ -962,6 +1009,30 @@ def compile_project(value, store=None, *, shot_id=None, candidate_context=None):
                     fail(f"{token} 没有生效用途，请先分配首尾／参考／声音用途")
                     return token
                 return native
+
+            if scope_info is not None:
+                # A literal native tag belongs to its saved full-layout slot,
+                # not to whichever asset happens to reuse that number today.
+                def scoped_replacement(match):
+                    token = match.group(0)
+                    if token.startswith("@"):
+                        aid = alias_to_id.get(token)
+                        old = old_native.get(aid)
+                        if old is None:
+                            return replacement(match)
+                    else:
+                        old = token
+                        if old not in remap:
+                            fail(f"{token} 没有对应的已分配素材槽，请核对引用", "prompt")
+                            return token
+                    new = remap[old]
+                    if new is None:
+                        if token not in scope_info["omitted_prompt_tokens"]:
+                            scope_info["omitted_prompt_tokens"].append(token)
+                        return ""
+                    return new
+
+                return SCOPED_MEDIA_TOKEN.sub(scoped_replacement, text)
 
             translated = ALIAS.sub(replacement, text)
             available = {item["native"] for item in media}
@@ -1025,7 +1096,7 @@ def compile_project(value, store=None, *, shot_id=None, candidate_context=None):
                 }
             )
         ratio = doc["ratio"] if doc["sharedRatio"] else shot["ownRatio"]
-        source = assets.get(first or last or (pictures[0] if pictures else None), {})
+        source = assets.get(first or last or original_canvas_picture, {})
         if ratio == "原图":
             if not source.get("width") or not source.get("height"):
                 fail("原图画幅需要生效图片", "timing")
@@ -1095,6 +1166,16 @@ def compile_project(value, store=None, *, shot_id=None, candidate_context=None):
             if last
             else "t2va"
         )
+        if scope_info:
+            # Scope changes only conditioning. Keep the original route's
+            # automatic loader / Turbo selection, as well as all explicit picks.
+            scope_info["model_route_task"] = (
+                "hybrid" if (original_refs or source_audio_ref) and (first or last)
+                else "ref2va" if (original_refs or source_audio_ref) else task)
+            if scope_info["omitted_prompt_tokens"]:
+                warnings.append({"shot_id": sid, "field": SCOPE_FIELD,
+                    "message": "本镜不生效的参考标记："
+                    + "、".join(scope_info["omitted_prompt_tokens"]) + "。只从实际提交文本移除，原稿未改。"})
         recipe = (
             "avatar_single_segment_progressive_lock_source"
             if shot["sound"] == "record" and first and not last and not refs
@@ -1163,6 +1244,8 @@ def compile_project(value, store=None, *, shot_id=None, candidate_context=None):
                 ],
             }
         )
+        if scope_info is not None:
+            shots[-1]["reference_scope"] = scope_info
         if first or last:
             shots[-1]["keyframe_endpoints"] = {
                 "first_frame_index": clock["delivery_start_frame"] if first else -1,
@@ -1218,6 +1301,12 @@ def compile_project(value, store=None, *, shot_id=None, candidate_context=None):
     }
     if any("middle_keyframes" in shot for shot in shots):
         report["extensions"] = {"middle_keyframes": 1}
+    if scopes:
+        report.setdefault("extensions", {})["reference_scope_v1"] = 1
+        report["reference_windows"] = [
+            {"shot_id": current_id, "frames": list(span) if span else None}
+            for current_id, span in scope_windows.items()
+        ]
     if any(shot.get("control_regions") for shot in shots):
         report.setdefault("extensions", {})["control_regions_v1"] = True
     report["compilation_sha256"] = sha(report)

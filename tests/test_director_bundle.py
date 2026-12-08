@@ -19,7 +19,7 @@ from h3_audio_t8_pkg.director_film import prepare_film
 from h3_audio_t8_pkg.director_routes import director_project_results
 
 
-def bundle_fixture(tmp_path, *, draft_flags=None):
+def bundle_fixture(tmp_path, *, draft_flags=None, scoped=False):
     store, output, project, records = setup(tmp_path)
     media = asset(store)
     project['assets'] = [media]
@@ -38,6 +38,8 @@ def bundle_fixture(tmp_path, *, draft_flags=None):
             else:
                 shot.pop('simpleInitialized', None)
                 shot.pop('advancedInitialized', None)
+    if scoped:
+        project['doc']['referenceScope']=[{'asset_id':media['id'],'shot_ids':[first['id']]}]
     store.save(project, 0)
     plan = prepare_bundle(store, project, records, output)
     assert plan['ready'], plan
@@ -285,3 +287,25 @@ def test_bundle_registered_http_download_multipart_preview_apply_and_result_reco
             await client.close()
 
     asyncio.run(scenario())
+
+
+def test_bundle_scope_remaps_asset_and_shot_and_compiles_same_roles(tmp_path):
+    store, output, project, _, _, archive = bundle_fixture(tmp_path, scoped=True)
+    target=ProjectStore(tmp_path/'scope-user',tmp_path/'scope-input')
+    out=tmp_path/'scope-output'
+    out.mkdir()
+    bid=upload(target,archive)
+    inspect_bundle(target,bid)
+    pid=str(uuid.uuid4())
+    result=import_bundle(target,out,bid,pid)
+    loaded=target.load(result['id'])
+    scope=loaded['doc']['referenceScope'][0]
+    assert scope=={'asset_id':loaded['assets'][0]['id'],'shot_ids':[loaded['doc']['shots'][0]['id']]}
+    assert scope['asset_id']!=project['doc']['referenceScope'][0]['asset_id']
+    assert scope['shot_ids']!=project['doc']['referenceScope'][0]['shot_ids']
+    from h3_audio_t8_pkg.director_project import compile_project
+    before=compile_project(project,store)
+    after=compile_project(loaded,target)
+    assert [list((m['role'],m['native'],m['sha256']) for m in shot['media_map']) for shot in before['shots']]==[
+        list((m['role'],m['native'],m['sha256']) for m in shot['media_map']) for shot in after['shots']]
+    assert store.load(project['id'])['doc']['referenceScope']==project['doc']['referenceScope']

@@ -304,6 +304,7 @@ def build_director_generation_prompt(
     resolve_ffmpeg()
 
     task = shot["task_type"].lower()
+    model_route_task = shot.get("reference_scope", {}).get("model_route_task", task)
     sound = raw_shot["sound"]
     if task not in {"t2va", "i2va", "fl2va", "l2va", "ref2va", "hybrid"}:
         raise ValueError(f"导演台暂不支持任务类型：{task}")
@@ -362,7 +363,7 @@ def build_director_generation_prompt(
         _FAST_H3_UNET_CANDIDATES
         if fast_enabled
         else _REF2VA_UNET_CANDIDATES
-        if task in {"ref2va", "hybrid"}
+        if model_route_task in {"ref2va", "hybrid"}
         else _UNET_CANDIDATES
     )
     unet = _pick_requested("diffusion_models", generation["unet"], unet_candidates, "H3 diffusion model")
@@ -404,7 +405,7 @@ def build_director_generation_prompt(
     # FastH3 V2 is already a trained 8-step diffusion checkpoint; applying the
     # ordinary H3 Turbo LoRA on top changes its learned-gate contract.
     lora_entries = []
-    legacy_turbo_route = task in {"t2va", "i2va"} and sound == "native" and not relay_enabled and not fast_enabled
+    legacy_turbo_route = model_route_task in {"t2va", "i2va"} and sound == "native" and not relay_enabled and not fast_enabled
     if sampling["mode"] in {"two_pass", "hyperflow"}:
         pass  # Stage-specific LoRA stacks are built from the unpatched base below.
     elif legacy_turbo_route:

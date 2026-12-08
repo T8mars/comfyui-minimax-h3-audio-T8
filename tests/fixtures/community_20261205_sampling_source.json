@@ -24,7 +24,7 @@
     "h3_t8/nodes_pih3_locked_picture.py": "60db01a4d408fa43b9484117c0fc95ee9cd415050bc7ce9e7618ec59e0ac92e5",
     "h3_t8/pih3_dwd.py": "62e135c523e901cd9874e218fcad7cb4b04fb4f30558cdf745397e316f4247e4",
     "h3_t8/prompt_edit_scope.py": "ddc3faa5d0b38637053f24bd9c24ca572d2dc8bfb2d9896072a90305e2feb974",
-    "tests/test_community_sampling_admission_ci.py": "51115db99c40344e0a77438e567f17ee3a8bb2d20a62b0bbba14d83c55a3618d",
+    "tests/test_community_sampling_admission_ci.py": "bfa8e920094538883938f52a20d9252516ac56d01f847dd7ccc2259c57f7358e",
     "tools/sampling_admission_successor.py": "ff1f945e259f78e3e3c98e4378602f43c288d64cc50f582cd2a23059deafb251",
     "tools/verify_sampling_history.py": "bcb6e258968c9ff2a34251c6c52a92cfee43133d648518de2d6df54216b9ef38"
   },
@@ -194,7 +194,7 @@
       "previous": "a937184835a819c0fab04873ddd3f3ed3194fde2f98db26557e3c7e682b6dca5"
     },
     "h3_t8/director_generation.py": {
-      "current": "cf4c5a7f596f8dae5b2a249eaf1d84215b43e050da398a8b1899bdfb23d2c73d",
+      "current": "b97aa4f7b1b106125437bb5495b74656eabbd7cb023de9437d154e3daf70adce",
       "previous": "ee359fca32d4a2edea4adb351c9bbd6b163e4023de40ae4a059ee7f52247c466"
     },
     "h3_t8/director_hyperflow.py": {
@@ -206,7 +206,7 @@
       "previous": "4db88db42daf1cd0729b79a4029535c7c066aabb8d4a1695ed230c6e3147e7f9"
     },
     "h3_t8/director_project.py": {
-      "current": "6d18910e330607d954ebf45fc4d124133198058c77f6daeba88b75b934947193",
+      "current": "331eee36d95abe57a21fd2de609f5e42a6dd97eb09ba5b7f226b91a7ea7025c9",
       "previous": "bc75b351cd6803d565de6576cf39dfdeb363fbcb5b627956cad156c73b5944e4"
     },
     "h3_t8/director_radar.py": {
@@ -306,7 +306,7 @@
       "previous": "e580ff42cecdf991b3fa3b302623a2e57bf19500258841352fdd70f62e9e602c"
     },
     "tools/audit_modular_new_sampling.py": {
-      "current": "b45ed93b24d5cafeb17ee891362b90042aed19dfb9c12f5db13f5d03c6c784a7",
+      "current": "d1e803a55a734ab66e1f8eb48c163327e49dfb1424a342b98ad816aa30c6adb9",
       "previous": "96a3cf8645034eaee3b8ff33e92eacab022d8ef10e3de3e7515d6807c99b3a56"
     },
     "web/director/caption_ui.mjs": {
@@ -318,7 +318,7 @@
       "previous": "d773b573ebe86d37764a2821f085a0adb29de423f79a4de1da0d64949db097c3"
     },
     "web/director/index.html": {
-      "current": "e75aeccbd99331b14a0306bec3b262f924e0b7c5a5aa762e42bd2d851ab54907",
+      "current": "9866b0783ab4501f52fd7a7a07832564002f2865dedba644576e35c3819d602c",
       "previous": "13883431542786949ca9c4e4dd7a9d5f10dff3ab580d62f998f4eecb361f0858"
     },
     "web/director/mask_author_ui.mjs": {
@@ -326,7 +326,7 @@
       "previous": "2e85088e025ce5e12503a133df3d817d2fdaf1a38c0c88d8215ded413542432c"
     },
     "web/director/session.mjs": {
-      "current": "724f9d14b245c65312b8f7e81ac180ba06e3b3721343dbf2735c22990ee6098b",
+      "current": "2179169bc505d87232f00e5f8f986df136ef73518013864d220349b6e8646372",
       "previous": "f813ee5043a7d6164fba6a8e7ff56e4dabdfec66ff66e3a0ba1007498745c37e"
     },
     "web/director/workbench.mjs": {

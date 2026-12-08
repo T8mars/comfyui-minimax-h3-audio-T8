@@ -57,7 +57,7 @@ def _input(path):
 
 
 def _probe(ffprobe, args, path):
-    return json.loads(_run(ffprobe, ["-v", "error", *args, "-of", "json", *_input(path)]))
+    return json.loads(_run(ffprobe, ["-v", "error", "-threads", "1", *args, "-of", "json", *_input(path)]))
 
 
 def _depth(stream):
@@ -251,13 +251,13 @@ def convert(source, target, mapping, selected):
             tag = {"color_range": "-color_range", "color_space": "-colorspace",
                    "color_transfer": "-color_trc", "color_primaries": "-color_primaries"}
             _run(ffmpeg, ["-v", "error", "-nostdin", "-n", "-copyts",
-                           "-noautorotate", "-display_rotation:v:0", "0", *_input(source),
+                           "-threads", "1", "-noautorotate", "-display_rotation:v:0", "0", *_input(source),
                            "-map", f"0:{meta['video_stream']}", "-an", "-map_metadata", "-1",
                            "-vf", ",".join(filters), "-fps_mode", "passthrough", "-c:v", "libx264",
-                           "-crf", "16", "-bf", "0", "-pix_fmt", pix_fmt,
+                           "-crf", "16", "-bf", "0", "-pix_fmt", pix_fmt, "-threads:v", "2",
                            *(v for k, val in colour.items() for v in (tag[k], val)),
                            "-stats_mux_pre:v", stats, "-stats_mux_pre_fmt:v", "{ni} {ptsi} {tbi} {pts} {tb}",
-                           "-movflags", "+faststart", "-f", "mp4", video])
+                           "-movflags", "+faststart+write_colr", "-f", "mp4", video])
             rows, used = _map(stats, pts, fps)
             if track is None:
                 shutil.copyfile(video, target)

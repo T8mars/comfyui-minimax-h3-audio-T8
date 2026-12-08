@@ -132,6 +132,14 @@ export function directorShotInputKey(doc, shot, assets = []) {
         d3:shot.d3Inherit===false?shot.d3:doc.d3 || shot.d3,
         assets:ids.map(id=>{const a=media.get(id)||{};return {id,sha256:a.sha256,kind:a.kind,width:a.width,height:a.height,duration:a.duration,has_audio:a.has_audio};}),
     };
+    const scopeRules = doc.referenceScope || [];
+    if (scopeRules.length) {
+        value.referenceScope = scopeRules;
+        if (scopeRules.some(row=>row.ranges)) value.referenceScopeClock = doc.shots.map(s=>({
+            id:s.id, manualDuration:s.manualDuration, autoDuration:s.autoDuration, writingMode:s.writingMode,
+            eventEnds:(s.events || []).map(e=>e.end),sound:s.sound,audio:s.audio,start:s.start,end:s.end,
+        }));
+    }
     const candidate = radarCandidateInputState(doc, shot, assets);
     const middle = middleInputState(shot);
     if (middle !== undefined) value.middleKeyframes = middle;
@@ -551,9 +559,100 @@ export function makeDirectorServices(ctx) {
             ${submission.audio_selection ? `<p>声音选用区间：${esc(submission.audio_selection.start)}–${esc(submission.audio_selection.end)} 秒</p>` : ''}
             <pre style="white-space:pre-wrap">${esc(submission.prompt)}</pre>
             ${submission.content_sha256 ? `<small title="${esc(submission.content_sha256)}">本次素材与提示词身份 ${esc(submission.content_sha256.slice(0,12))}</small>` : ''}</details>` : "";
-        showDialog("当前镜头编译预检", `<p data-preflight-status role="status">${latest.ready ? "项目与素材检查通过" : "请先解决当前镜头的问题"} · 不代表依赖、GPU 或画质已验收。</p>${geometry}${issues ? `<ul class="w-preflight-issues">${issues}</ul>` : ""}${warnings ? `<details open><summary>提醒（不等于禁止生成）</summary><ul>${warnings}</ul></details>` : ""}${inputs}${currentInputs}<p>其他镜头的未完成草稿不会阻止当前镜头。</p><details><summary>技术详情与原始报告</summary><pre>${esc(JSON.stringify({ errors: latest.errors, warnings: latest.warnings, current_shot: shot, compilation_sha256: latest.compilation_sha256 }, null, 2))}</pre></details>`);
+        const window = shot.reference_scope;
+        const states = {active:'本镜生效',outside:'本镜不生效',partial:'只覆盖部分镜头，不能提交',
+            clock_unavailable:'全片帧坐标待修复',selected_voice:'指定声线，保持使用'};
+        const scopeInputs = window ? `<details open data-reference-scope-report><summary>参考生效范围</summary>
+            <p>${window.window ? `全片帧 [${esc(window.window[0])}, ${esc(window.window[1])}) · 24fps` : '全片帧坐标暂不可计算'} · 不裁参考源。</p>
+            <ul>${window.decisions.map(row=>`<li>${esc(ctx.assets().get(row.asset_id)?.name||row.asset_id)} · ${esc(roleNames[row.role]||row.role)} · ${esc(states[row.state]||row.state)}${row.effective_slot?` · ${esc(row.effective_slot)}`:''}</li>`).join('')}</ul>
+            ${window.delivery_audio_asset_id ? '<p>交付原音仍单独使用所选录音，不受参考范围影响。</p>' : ''}
+            <button data-service="reference-scope">修改生效范围</button></details>` : "";
+        showDialog("当前镜头编译预检", `<p data-preflight-status role="status">${latest.ready ? "项目与素材检查通过" : "请先解决当前镜头的问题"} · 不代表依赖、GPU 或画质已验收。</p>${geometry}${issues ? `<ul class="w-preflight-issues">${issues}</ul>` : ""}${warnings ? `<details open><summary>提醒（不等于禁止生成）</summary><ul>${warnings}</ul></details>` : ""}${inputs}${scopeInputs}${currentInputs}<p>其他镜头的未完成草稿不会阻止当前镜头。</p><details><summary>技术详情与原始报告</summary><pre>${esc(JSON.stringify({ errors: latest.errors, warnings: latest.warnings, current_shot: shot, compilation_sha256: latest.compilation_sha256 }, null, 2))}</pre></details>`);
         notify(latest.ready ? "当前镜头预检通过，可生成这一镜。" : "当前镜头预检未通过，素材和草稿仍保留。");
         return latest;
+    }
+    function openReferenceScope() {
+        const doc = ctx.doc(), token = contextToken();
+        const activeIds = new Set(doc.sharedRefs || []);
+        const boardCells = new Map((doc.referenceBoards || []).flatMap(board=>board.cells.map(cell=>[cell.id,cell.asset_id])));
+        for (const shot of doc.shots) {
+            if (shot.mode !== 'text') for (const id of shot.refs || []) activeIds.add(id);
+            for (const id of Object.values(shot.referenceBoardCells || {})) if (boardCells.has(id)) activeIds.add(boardCells.get(id));
+        }
+        const rules = new Map((doc.referenceScope || []).map(row=>[row.asset_id,row]));
+        const ids = [...new Set([...activeIds,...rules.keys()])];
+        const scopeJSON = stableJSON(doc.referenceScope || []);
+        let cursor = 0;
+        const shotRows = doc.shots.map((s,i)=>{
+            const events = s.writingMode === 'advanced' ? s.events || [] : [];
+            const seconds = !s.autoDuration ? s.manualDuration : events.length ? Math.max(...events.map(e=>e.end))
+                : s.sound === 'record' && s.audio ? s.end-s.start : s.manualDuration;
+            const end = cursor === null ? NaN : cursor + Math.ceil(seconds*24);
+            const span = Number.isSafeInteger(end) && end>cursor ? `[${cursor}, ${end})` : '待修正镜头时长';
+            cursor = span.startsWith('[') ? end : null;
+            return {id:s.id,name:s.name,span,index:i+1};
+        });
+        const kindNames = {image:'图',video:'视频',audio:'音频'};
+        const options = ids.map(id=>{const a=ctx.assets().get(id)||{};return `<option value="${esc(id)}">${esc(a.name || '已移除素材')} · ${esc(kindNames[a.kind] || '参考')} · ${esc(id.slice(0,8))}${rules.has(id)?' · 已设范围':''}</option>`;}).join('');
+        showDialog('参考生效范围', `<p>只限制已用为参考的素材，不设置新用途。按镜头或全片帧区间选；只在完整镜头生效，不能在单次采样中途切换。视频配对声随视频，首尾／关键帧、指定声线和原音照常。</p>
+            ${options ? `<form data-ref-scope-form><label>素材 <select data-ref-scope-asset>${options}</select></label>
+            <label>生效方式 <select data-ref-scope-mode><option value="all">不限范围（默认）</option><option value="shots">只在指定镜头</option><option value="frames">按全片帧区间</option></select></label>
+            <fieldset data-ref-scope-shots hidden><legend>选择镜头</legend><div class="o-grid">${shotRows.map(row=>`<label><input type="checkbox" data-ref-scope-shot="${esc(row.id)}"> 第 ${row.index} 镜 ${esc(row.name)} · ${esc(row.span)}</label>`).join('')}</div></fieldset>
+            <div data-ref-scope-frame-box hidden><label>全片帧区间（24 fps，每行一段，含开始不含结束）<textarea rows="4" data-ref-scope-frames placeholder="0-96&#10;192-288"></textarea></label>
+            <details><summary>查看各镜帧边界</summary><ol>${shotRows.map(row=>`<li>${esc(row.name)} · ${esc(row.span)}</li>`).join('')}</ol></details></div>
+            <p data-ref-scope-note role="status"></p><button type="submit">应用范围</button> <small>先应用再切换素材；应用后可撤销，不提交生成。</small></form>`
+            : '<p>暂无已分配的参考素材。先在镜头素材或参考板里分配用途。</p>'}`);
+        const form = $('[data-ref-scope-form]');
+        if (!form) return;
+        const input = form.querySelector('[data-ref-scope-asset]'), mode = form.querySelector('[data-ref-scope-mode]');
+        const frames = form.querySelector('[data-ref-scope-frames]'), note = form.querySelector('[data-ref-scope-note]');
+        const checks = [...form.querySelectorAll('[data-ref-scope-shot]')];
+        function display() {
+            form.querySelector('[data-ref-scope-shots]').hidden = mode.value !== 'shots';
+            form.querySelector('[data-ref-scope-frame-box]').hidden = mode.value !== 'frames';
+        }
+        function loadRule() {
+            const row = rules.get(input.value);
+            mode.value = !row ? 'all' : row.shot_ids ? 'shots' : 'frames';
+            frames.value = (row?.ranges || []).map(([a,b])=>`${a}-${b}`).join('\n');
+            for (const item of checks) item.checked = !!row?.shot_ids?.includes(item.dataset.refScopeShot);
+            note.textContent = !activeIds.has(input.value) ? '此素材目前未分配参考用途；可清除旧规则，不会删素材。'
+                : row?.shot_ids?.some(id=>!shotRows.some(shot=>shot.id===id)) ? '有镜头已移除，请确认剩余镜头后重新应用。' : '';
+            display();
+        }
+        input.onchange = loadRule;
+        mode.onchange = display;
+        loadRule();
+        form.onsubmit = event=>{
+            event.preventDefault();
+            try {
+                if (token !== contextToken() || ctx.doc() !== doc || stableJSON(doc.referenceScope || []) !== scopeJSON
+                    || !form.isConnected || !$('[data-dialog]').open) throw Error('项目已改变，请重开参考范围再应用。');
+                let row = null;
+                if (mode.value === 'shots') {
+                    const shot_ids=checks.filter(item=>item.checked).map(item=>item.dataset.refScopeShot);
+                    if (!shot_ids.length) throw Error('请选择至少一个镜头；清除规则请改为“不限范围”。');
+                    row = {asset_id:input.value,shot_ids};
+                } else if (mode.value === 'frames') {
+                    const ranges=frames.value.trim().split(/[\n,，;；]+/).map(value=>{
+                        const hit = value.trim().match(/^(\d+)\s*[-–]\s*(\d+)$/);
+                        const span = hit ? [Number(hit[1]),Number(hit[2])] : [];
+                        if (span.length!==2 || !span.every(Number.isSafeInteger) || span[0]>=span[1])
+                            throw Error('请输入有效整数区间，例如 0-96（结束大于开始，末帧不含）。');
+                        return span;
+                    });
+                    row = {asset_id:input.value,ranges};
+                }
+                const next = (doc.referenceScope || []).filter(previous=>previous.asset_id!==input.value);
+                if (row) next.push(row);
+                ctx.checkpoint();
+                if (next.length) doc.referenceScope = next; else delete doc.referenceScope;
+                editEpoch++;
+                ctx.render(); draft();
+                $('[data-dialog]').close();
+                notify('参考范围已写入草稿，可撤销；运行前请查看编译预检。');
+            } catch (error) { note.textContent = error.message; }
+        };
     }
     function viewURL(item) {
         if (!item || !item.filename) return "";
@@ -1033,6 +1132,7 @@ export function makeDirectorServices(ctx) {
             const first=p.first_time,flags=[p.variable_rate?'变帧率':'固定帧率',p.rotation_degrees?`显示旋转 ${p.rotation_degrees}°`:'无显示旋转',p.sar?.num!==p.sar?.den?'非方形像素':'方形像素'];
             panel.innerHTML=`<p><strong>转换预览：</strong>${esc(p.width)} × ${esc(p.height)} · ${esc(p.bit_depth)} 位 · ${esc(flags.join(' / '))} · ${esc(p.frames)} 帧 · 首帧 ${esc(first.num)}/${esc(first.den)} 秒</p>
                 <p>只写新的衍生件，可稍后撤回。帧可能重复或丢弃，会保存实际映射；选定音轨对齐画面起点、补缺／截尾并重新封装为 AAC。已经匹配的普通 24 fps MP4 可保留原字节。</p>
+                ${p.bit_depth===10?'<p class="o-warn">另存保留 10 位色彩。部分浏览器无法播放 10 位 H.264；遇到这种情况请下载用本地播放器查看原精度，整片标准导出仍是 8 位。</p>':''}
                 <label>目标固定帧率<select data-normalize-fps><option value="24">24 fps（与标准整片兼容）</option><option value="48">48 fps</option><option value="72">72 fps</option></select></label>
                 <label>显示方向<select data-normalize-rotation required>${p.rotation_degrees?'<option value="">请选择方向</option>':''}<option value="apply">按相机显示方向</option><option value="ignore">保留编码画面的方向</option></select></label>
                 <label>唯一交付音轨<select data-normalize-audio required>${p.audio_tracks.length?'<option value="">请选择音轨</option>':''}<option value="silent">不带音轨</option>${p.audio_tracks.map(t=>`<option value="${esc(t.index)}">轨道 ${esc(t.index)} · ${esc(t.language||'语言未标')} ${esc(t.title||'')} · ${esc(t.channels)} 声道</option>`).join('')}</select></label>
@@ -1409,6 +1509,7 @@ export function makeDirectorServices(ctx) {
     $(".o-footer .o-row").insertAdjacentHTML("beforeend", '<button data-service="resume-batch" hidden>继续剩余镜头</button>');
     $(".o-footer .o-row").insertAdjacentHTML("beforeend", '<button data-service="pause-batch" hidden>本镜完成后暂停</button>');
     $(".o-project .o-row").insertAdjacentHTML("beforeend", '<button data-service="reconnect" title="重新关联缺失的图片、视频或录音；不会删除文件或成品">重连素材</button>');
+    $(".o-project .o-row").insertAdjacentHTML("beforeend", '<button data-service="reference-scope">参考生效范围</button>');
     const importer = document.createElement("input"); importer.type = "file"; importer.accept = ".json"; importer.hidden = true; ctx.root.append(importer);
     importer.onchange = async () => {
         const ticket = beginProjectLoad();
@@ -1467,6 +1568,7 @@ export function makeDirectorServices(ctx) {
                 if (!issue) { notify("检查已过时，请重新检查当前镜头。"); return; }
                 $("[data-dialog]").close();
                 ctx.locateIssue?.(issue);
+                if(issue.field==="referenceScope") openReferenceScope();
             }
             else if (b.dataset.action === "generate-all") await generateAll();
             else if (action === "generate-selected") await generateAll({scope:'selected'});
@@ -1583,6 +1685,7 @@ export function makeDirectorServices(ctx) {
             else if (action === "split-workflow") await exportEditableSplit();
             else if (action === "import") { importer.value = ""; importer.click(); }
             else if (action === "original") downloadBytes(importFile.name, importFile.bytes);
+            else if (action === "reference-scope") openReferenceScope();
             else if (action === "reconnect") showDialog("按文件内容重连素材", `<p>先选本项目的原素材，再选择一个文件。改名或移到别处不影响原件核对；同名但内容不同会单独提示。不会覆盖旧文件，可撤销。</p><div class="o-grid">${[...ctx.assets().values()].map(a => `<button data-reconnect-asset="${a.id}">${esc(a.name)} · ${a.id.slice(0,8)}${a.missing?' · 缺失':''}</button>`).join("")}</div>`);
         } catch (error) { notify(error.message); if (error.data?.report) showDialog("导出未完成 · 可以修正后重试", `<pre>${esc(JSON.stringify(error.data.report.errors, null, 2))}</pre>`); }
     }, true);
@@ -1617,6 +1720,7 @@ export function makeDirectorServices(ctx) {
             const remap = ids => ids.map(a => a === target.id ? next.id : a);
             const shared = doc.sharedRefs.includes(target.id);
             doc.sharedRefs = remap(doc.sharedRefs);
+            for (const row of doc.referenceScope || []) if(row.asset_id===target.id) row.asset_id=next.id;
             let audioRangeNeedsReview = false;
             for (const s of doc.shots) {
                 const before = stableJSON(s), audioReplaced = s.audio === target.id;

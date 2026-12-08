@@ -982,6 +982,27 @@ def _admission_issues(site, entry, root, routes, live_ids):
     return issues
 
 
+def reviewed_dec09_reference_scope_sites(root, sites, successor):
+    """D02 changes default route selection, not the set or wiring of samplers.
+
+    Reversing the one assignment and two route-variable references gives the
+    previous whole-module AST. Pin both full builder identities; neither the
+    community manifest's recalculated file SHA nor this receipt admits any
+    other builder or any further change to the sampled route.
+    """
+    scope = Path(root) / "h3_t8/director_reference_scope.py"
+    if successor is None or not scope.is_file():
+        return sites
+    if scope.is_symlink() or hashlib.sha256(scope.read_bytes()).hexdigest() != "89c869e4f944c0cf9405d37367a37c6f085b3b9cc81a0a30c523a704358b9f0f":
+        raise ValueError("D02 reviewed reference scope source changed")
+    base = ("h3_t8/director_generation.py", "build_director_generation_prompt",
+            "<director_graph_builder>", "c42e6bae72a9c557c19c7dc70a6dcb8f42569adfab948b4baf4e70a766c8099a")
+    reviewed = "94e44fdaecc1c34b320adb66c63262206607210658960da4d856c15f40e52ceb"
+    if sum(_key(row) == base for row in sites) != 1:
+        raise ValueError("D02 must inherit the exact previous Director builder")
+    return [{**row, "call_sha256": reviewed} if _key(row) == base else row for row in sites]
+
+
 def audit(root, baseline, admissions, routes, live_ids=None):
     if baseline.get("schema") != SCHEMA or set(baseline) != {"schema", "scope", "sites"}:
         raise ValueError("Invalid new-sampling baseline schema")
@@ -996,6 +1017,7 @@ def audit(root, baseline, admissions, routes, live_ids=None):
     baseline_sites = reviewed_h21_sites(root, baseline_sites)
     baseline_sites = reviewed_h24_sites(root, baseline_sites)
     baseline_sites = reviewed_h27_sites(root, baseline_sites)
+    baseline_sites = reviewed_dec09_reference_scope_sites(root, baseline_sites, successor)
     old = Counter(_key(site) for site in baseline_sites)
     now = Counter(_key(site) for site in current)
     new = now - old

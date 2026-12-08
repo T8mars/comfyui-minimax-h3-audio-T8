@@ -102,6 +102,9 @@ def portable_project(value, *, include_radar=False):
             for entry in ledger['shots'].values():
                 entry['reviewed'] = {}
         target[CONTINUITY_FIELD] = ledger
+    from .director_reference_scope import FIELD as SCOPE_FIELD
+    if SCOPE_FIELD in doc:
+        target[SCOPE_FIELD] = deepcopy(doc[SCOPE_FIELD])
     if 'rhythmCutDraft' in doc:
         target['rhythmCutDraft']=deepcopy(doc['rhythmCutDraft'])
     from .director_reference_board import FIELD as BOARD_FIELD, LINKS as BOARD_LINKS, cell_ids
@@ -146,6 +149,7 @@ def portable_project(value, *, include_radar=False):
                            for row in _packet_media(evidence['packet'])}
         keep = referenced_assets(result)
         keep.update(cell_ids(result))
+        keep.update(row["asset_id"] for row in target.get(SCOPE_FIELD, []))
         keep.update(binding['asset_id'] for binding in target.get('rhythmCutDraft',{}).get('tracks',{}).values()
                     if binding is not None)
         def library_references(node):
@@ -545,6 +549,11 @@ def import_bundle(store, output_root, upload_id, new_project_id):
                         provenance_category=row['external']['provenance_category'],
                         provenance_is_user_label_not_generation_proof=True, **measured)
         project['doc']['sharedRefs'] = [asset_map[value] for value in project['doc']['sharedRefs']]
+        from .director_reference_scope import FIELD as SCOPE_FIELD
+        for row in project['doc'].get(SCOPE_FIELD, []):
+            row['asset_id'] = asset_map.get(row['asset_id'], row['asset_id'])
+            if 'shot_ids' in row:
+                row['shot_ids'] = [shot_map.get(sid, sid) for sid in row['shot_ids']]
         for shot in project['doc']['shots']:
             old_id = shot['id']
             shot['id'] = shot_map[old_id]

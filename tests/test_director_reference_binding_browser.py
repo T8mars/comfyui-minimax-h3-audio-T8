@@ -28,6 +28,7 @@ def test_reference_reconnect_explicitly_distinguishes_exact_and_same_name_differ
     p["assets"] = [original]
     shot = p["doc"]["shots"][0]
     shot.update(mode="first", first=original["id"], tray=[original["id"]], simplePrompt="@image1 Keep framing")
+    p['doc']['referenceScope']=[{'asset_id':original['id'],'shot_ids':[shot['id']]}]
     server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=str(root)))
     Thread(target=server.serve_forever, daemon=True).start()
     try:
@@ -53,6 +54,7 @@ def test_reference_reconnect_explicitly_distinguishes_exact_and_same_name_differ
 
             def compile_preview(route):
                 req = route.request.post_data_json
+                assert req["project"]["doc"]["referenceScope"]==[{"asset_id":exact["id"],"shot_ids":[p["current"]]}]
                 shot = req["project"]["doc"]["shots"][0]
                 source = next(a for a in req["project"]["assets"] if a["id"] == shot["first"])
                 route.fulfill(json={"ready": True, "shots": [{"id": p["current"],
