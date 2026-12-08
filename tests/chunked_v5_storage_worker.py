@@ -3,12 +3,16 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 
 
 PROJECT = Path(__file__).resolve().parents[1]
-COMFY = PROJECT.parents[1]
+COMFY = Path(os.environ["T8_TEST_CORE"]).resolve() if os.environ.get("T8_TEST_CORE") else (
+    next((root for root in PROJECT.parents if (root / "comfy" / "context_windows.py").is_file()), None))
+if COMFY is None or not (COMFY / "comfy" / "context_windows.py").is_file():
+    raise SystemExit("Set T8_TEST_CORE to a verified ComfyUI source directory for a standalone checkout.")
 sys.path.insert(0, str(COMFY))
 sys.path.insert(0, str(PROJECT / "tests"))
 import comfy.cli_args  # noqa: E402

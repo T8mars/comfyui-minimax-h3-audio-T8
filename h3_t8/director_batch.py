@@ -404,6 +404,27 @@ def validate_attempt_outputs(receipt, project_id, shot_id, request_id, outputs, 
         paths = _video_paths(outputs, output_root)
         if not paths or any(path.parent != directory or not path.stem.startswith(f"{shot}_") for path in paths):
             raise ValueError("输出不属于当前生成尝试")
+    return owns_destination
+
+
+def _pending_delivery(receipt, item, prompt_id):
+    saved = receipt.get("pending_delivery")
+    if saved is None:
+        return None
+    if not isinstance(saved, dict) or set(saved) != {"attempt", "observed", "digest"}:
+        raise ValueError("待交付回执形状已损坏")
+    body = {"attempt": [item["request_id"], prompt_id, receipt.get("snapshot_sha256")],
+            "observed": terminal_payload(saved["observed"])}
+    if (body["observed"] is None or body["observed"]["state"] != "success"
+            or body["attempt"] != saved["attempt"] or sha(body) != saved["digest"]):
+        raise ValueError("待交付的保存回执与此镜头尝试不符")
+    return body["observed"]
+
+
+def _remember_delivery(receipt, item, prompt_id, observed):
+    body = {"attempt": [item["request_id"], prompt_id, receipt.get("snapshot_sha256")],
+            "observed": terminal_payload(observed)}
+    receipt["pending_delivery"] = {**body, "digest": sha(body)}
 
 
 def _previous_attempts(store, project_id, item, receipts, prompts, expected):
@@ -450,7 +471,7 @@ def batch_status(store, batch_id, status_lookup, output_root, *, core_epoch=None
                         "seed": item["seed"], "shot_id": item["shot_id"]})
         row["previous_attempts"] = _previous_attempts(
             store, batch["project_id"], item, receipts, prompts, expected)
-        pending_write, prompt_ambiguous = None, False
+        pending_write, prompt_ambiguous, owns_completed_delivery = None, False, False
         if receipt_path in receipts:
             receipt = {}
             try:
@@ -468,7 +489,23 @@ def batch_status(store, batch_id, status_lookup, output_root, *, core_epoch=None
                 if receipt.get("state") not in {"queued", "submitting"}:
                     raise ValueError("生成回执状态已损坏")
                 terminal = receipt.get("terminal")
-                observed = terminal if terminal is not None else status_lookup(prompt_id)
+                # A sealed pending delivery is not a successful media result.
+                # Its exact request/prompt/graph can however survive a restart
+                # and prove which path to recheck without re-running inference.
+                owns_completed_delivery = "pending_delivery" in receipt
+                pending = _pending_delivery(receipt, item, prompt_id)
+                if terminal is not None:
+                    observed = terminal
+                elif pending is not None:
+                    live = status_lookup(prompt_id)
+                    if (not isinstance(live, dict) or
+                            ("prompt_id" in live and live["prompt_id"] != prompt_id)
+                            or live.get("state") not in {"success", "unknown"}
+                            or (live["state"] == "success" and live.get("outputs", {}) != pending["outputs"])):
+                        raise ValueError("当前任务记录与已保存的待交付身份冲突")
+                    observed = pending
+                else:
+                    observed = status_lookup(prompt_id)
                 if (not isinstance(observed, dict)
                         or ("prompt_id" in observed and observed["prompt_id"] != prompt_id)):
                     raise ValueError("生成回执终态形状或任务身份已损坏")
@@ -482,8 +519,17 @@ def batch_status(store, batch_id, status_lookup, output_root, *, core_epoch=None
                 if state == "success":
                     expected_delivery = _delivery_contract(item)
                     paths = _video_paths(outputs, output_root)
-                    validate_attempt_outputs(receipt, batch["project_id"], item["shot_id"],
-                                             item["request_id"], outputs, output_root)
+                    owned = validate_attempt_outputs(receipt, batch["project_id"], item["shot_id"],
+                                                     item["request_id"], outputs, output_root)
+                    if pending is not None and not owned:
+                        raise ValueError("待交付不能通过旧的非独占目录恢复")
+                    if owned:
+                        owns_completed_delivery = True
+                        if terminal is None:
+                            row["delivery_pending"] = True
+                            if pending is None:
+                                _remember_delivery(receipt, item, prompt_id, observed)
+                                pending_write = receipt
                     if not paths or not all(path.is_file() and path.stat().st_size > 0 for path in paths):
                         row["state"] = "needs_review"
                     else:
@@ -507,11 +553,13 @@ def batch_status(store, batch_id, status_lookup, output_root, *, core_epoch=None
                         else:
                             row["state"] = "success"
                             row["media"] = media
+                            row.pop("delivery_pending", None)
                             if terminal is None or frozen is None or digest is None or legacy_upgrade:
                                 if terminal is None:
                                     receipt["terminal"] = terminal_payload(observed)
                                 receipt["media_evidence"] = media
                                 receipt["media_evidence_digest"] = sha(media)
+                                receipt.pop("pending_delivery", None)
                                 pending_write = receipt
                 elif state in {"queued", "running", "error", "cancelled"}:
                     row["state"] = state
@@ -529,7 +577,7 @@ def batch_status(store, batch_id, status_lookup, output_root, *, core_epoch=None
                 row["state"] = "needs_review"
             if row["state"] in {"error", "cancelled"}:
                 row["retry_available"] = True
-            elif row["state"] == "needs_review" and not prompt_ambiguous:
+            elif row["state"] == "needs_review" and not prompt_ambiguous and not owns_completed_delivery:
                 # A damaged receipt must not permit an in-flight job to be
                 # queued again merely because the parser could not read it.
                 try:

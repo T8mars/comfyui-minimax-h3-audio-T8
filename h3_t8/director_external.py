@@ -4,6 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 import json
 import math
+import os
 from pathlib import Path
 import re
 import shutil
@@ -20,7 +21,40 @@ SCHEMA = 't8.director.external_take.v1'
 PROVENANCE = {'external', 'local_mux', 'upscaled', 'repaired'}
 EXTENSIONS = {'.mp4', '.mov', '.mkv', '.webm'}
 MAX_BYTES = 1024**3
-_LOCK = threading.RLock()
+_TAKE_LOCKS = tuple(threading.RLock() for _ in range(64))
+
+
+def _take_lock(take_id):
+    return _TAKE_LOCKS[uuid.UUID(identity(take_id)).int % len(_TAKE_LOCKS)]
+
+
+def _artifact_path(root, project_id, take_id):
+    return contained(Path(root), f"T8_Director_External/{identity(project_id)}/{identity(take_id)}.frame-map.jsonl")
+
+
+def _withdrawal_path(store, project_id, take_id):
+    return contained(store.root, f"external_take_withdrawals/{identity(project_id)}/{identity(take_id)}.json")
+
+
+def _withdrawn(store, receipt):
+    path = _withdrawal_path(store, receipt["project_id"], receipt["take_id"])
+    if not path.exists():
+        return False
+    desired = {"schema": "t8.director.external_take.withdrawal.v1", "take_sha256": receipt["sha256"]}
+    if json.loads(path.read_text(encoding="utf-8")) != desired:
+        raise ValueError("外片撤回记录与登记回执不匹配。")
+    return True
+
+
+def conversion_preview(store, project_id, asset_id):
+    project_id, asset_id = identity(project_id), identity(asset_id)
+    if not any(row["id"] == asset_id for row in store.load(project_id)["assets"]):
+        raise ValueError("先保存工程；转换素材须属于此工程。")
+    asset = store.asset(asset_id, verify=True)
+    if asset["kind"] != "video":
+        raise ValueError("先上传实拍视频。")
+    from .director_external_convert import preview
+    return preview(contained(store.input_root, asset["server_path"]), asset["sha256"])
 
 
 def browser_project_sha(project):
@@ -48,9 +82,12 @@ def browser_project_sha(project):
 def _request(value):
     fields = {'project_id', 'shot_id', 'asset_id', 'take_id', 'expected_revision',
               'project_sha256', 'label', 'provenance_category'}
-    if not isinstance(value, dict) or set(value) != fields:
+    if not isinstance(value, dict) or set(value) not in (fields, fields | {"conversion"}):
         raise ValueError('外部take请求字段不完整或包含未知生成参数')
     result = deepcopy(value)
+    if "conversion" in result:
+        from .director_external_convert import options
+        result["conversion"] = options(result["conversion"])
     for key in ('project_id', 'shot_id', 'asset_id', 'take_id'):
         result[key] = identity(result[key])
     if type(result['expected_revision']) is not int or result['expected_revision'] < 1:
@@ -92,6 +129,18 @@ def _read_receipt(path, project_id, take_id):
         raise ValueError('外部take输出路径不符')
     from .director_media import _result
     _result('external', {key: body[key] for key in ('media', 'source_timing', 'decoded_clock')})
+    conversion = body.get("conversion")
+    if (conversion is None) != ("conversion" not in request):
+        raise ValueError("转换申请与固定回执缺少绑定。")
+    if conversion is not None:
+        from .director_external_convert import SCHEMA as conversion_schema
+        if (not isinstance(conversion, dict) or conversion.get("schema") != conversion_schema
+                or conversion.get("settings") != request["conversion"]
+                or conversion.get("source_sha256") != request["conversion"]["source_sha256"]
+                or conversion.get("converted_sha256") != body["media_sha256"]
+                or not isinstance(conversion.get("map_sha256"), str)
+                or not re.fullmatch("[0-9a-f]{64}", conversion["map_sha256"])):
+            raise ValueError("转换件的来源、映射或成片身份不符。")
     return value
 
 
@@ -99,6 +148,11 @@ def _record(receipt, output_root):
     source = contained(Path(output_root), receipt['output_file'])
     if source.stat().st_size != receipt['size'] or file_sha(source) != receipt['media_sha256']:
         raise ValueError('外部take成片已缺失或字节改变，不替换其它版本')
+    conversion = receipt.get("conversion")
+    if conversion is not None:
+        mapping = _artifact_path(output_root, receipt["project_id"], receipt["take_id"])
+        if not mapping.is_file() or file_sha(mapping) != conversion["map_sha256"]:
+            raise ValueError("转换件的时间映射已丢失或改变。")
     return {'shot_id': receipt['shot_id'], 'prompt_id': None,
             'external_take_id': receipt['take_id'], 'origin': 'external',
             'can_resample': False, 'snapshot_available': False,
@@ -112,7 +166,8 @@ def _record(receipt, output_root):
             'decoded_clock': deepcopy(receipt['decoded_clock']),
             'provenance_category': receipt['request']['provenance_category'],
             'provenance_is_user_label_not_generation_proof': True,
-            'source_asset_id': receipt['asset_id'], 'receipt_sha256': receipt['sha256']}
+            'source_asset_id': receipt['asset_id'], 'receipt_sha256': receipt['sha256'],
+            **({'conversion': deepcopy(conversion)} if conversion is not None else {})}
 
 
 def register_external_take(store, value, output_root):
@@ -134,12 +189,14 @@ def register_external_take(store, value, output_root):
             raise ValueError('外部take素材不属于当前已保存项目')
         return project, shot
 
-    with _LOCK:
+    settings = request.get("conversion")
+    with _take_lock(take_id):
         if receipt_path.exists():
             receipt = _read_receipt(receipt_path, project_id, take_id)
             if receipt['request_fingerprint'] != sha(request):
                 raise ValueError('同一个take UUID已对应不同内容，拒绝覆盖')
-            return {'record': _record(receipt, output_root), 'already_registered': True}
+            return {'record': _record(receipt, output_root), 'already_registered': True,
+                    **({'withdrawn': True} if _withdrawn(store, receipt) else {})}
         _, shot = saved_project()
         asset = store.asset(asset_id, verify=True)
         if asset['kind'] != 'video':
@@ -148,44 +205,103 @@ def register_external_take(store, value, output_root):
         suffix = source.suffix.lower()
         if suffix not in EXTENSIONS or not 0 < asset['size'] <= MAX_BYTES:
             raise ValueError('外部take须为支持格式、最多1GiB的视频')
+        if settings is not None:
+            if settings['source_sha256'] != asset['sha256']:
+                raise ValueError('已选择素材和预览原片身份不符。')
+            suffix = '.mp4'
         relative = f'T8_Director_External/{project_id}/{take_id}{suffix}'
         target = contained(output_root, relative)
-        if target.exists():
+        map_path = _artifact_path(output_root, project_id, take_id)
+        if target.exists() or map_path.exists():
             raise ValueError('外部take输出已存在但无匹配回执，拒绝覆盖；请保留证据')
         target.parent.mkdir(parents=True, exist_ok=True)
         if shutil.disk_usage(target.parent).free < asset['size'] + 64 * 1024**2:
             raise ValueError('空间不足以保存不可变外部take副本')
-        temporary = target.with_name(take_id + '.' + uuid.uuid4().hex + '.tmp')
+        token = uuid.uuid4().hex
+        temporary = target.with_name(take_id + '.' + token + ('.mp4' if settings is not None else '.tmp'))
+        temp_map = target.with_name(take_id + '.' + token + '.jsonl')
         try:
-            shutil.copyfile(source, temporary)
-            if file_sha(temporary) != asset['sha256'] or file_sha(source) != asset['sha256']:
-                raise ValueError('外部take素材在复制时改变，未登记')
-            # Explicit exact-clock operation; no header-only approval fallback.
-            from .director_media import run_media
-            evidence = run_media('external', temporary.resolve())
-            if file_sha(temporary) != asset['sha256'] or file_sha(source) != asset['sha256']:
-                raise ValueError('外部take素材在解码时改变，未登记')
+            conversion = None
+            if settings is None:
+                shutil.copyfile(source, temporary)
+                if file_sha(temporary) != asset['sha256'] or file_sha(source) != asset['sha256']:
+                    raise ValueError('外部take素材在复制时改变，未登记')
+                # Explicit exact-clock operation; no header-only approval fallback.
+                from .director_media import run_media
+                evidence = run_media('external', temporary.resolve())
+                if file_sha(temporary) != asset['sha256'] or file_sha(source) != asset['sha256']:
+                    raise ValueError('外部take素材在解码时改变，未登记')
+                media_hash, size = asset['sha256'], asset['size']
+            else:
+                from .director_external_convert import convert
+                conversion, evidence = convert(source, temporary, temp_map, settings)
+                media_hash, size = conversion['converted_sha256'], temporary.stat().st_size
             receipt = {'schema': SCHEMA, 'project_id': project_id, 'shot_id': shot_id,
                        'asset_id': asset_id, 'take_id': take_id, 'extension': suffix,
                        'request': request, 'request_fingerprint': sha(request),
                        'registered_at': time.time(), 'shot_rev': shot['rev'],
                        'origin': 'external', 'can_resample': False, 'snapshot_available': False,
-                       'media_sha256': asset['sha256'], 'size': asset['size'], 'output_file': relative,
+                       'media_sha256': media_hash, 'size': size, 'output_file': relative,
                        'media': evidence['media'], 'source_timing': evidence['source_timing'],
                        'decoded_clock': evidence['decoded_clock']}
+            if conversion is not None:
+                receipt['conversion'] = conversion
             receipt['sha256'] = sha(receipt)
             # Use the existing project CAS lock for the final check+commit;
             # don't hold it while decoding or mutate the project revision.
             with PROJECT_LOCK:
                 saved_project()
                 store.asset(asset_id, verify=True)
-                if target.exists() or receipt_path.exists():
+                if target.exists() or receipt_path.exists() or (conversion is not None and map_path.exists()):
                     raise ValueError('外部take目标已占用，拒绝覆盖')
-                temporary.replace(target)
-                atomic_json(receipt_path, receipt)
+                linked = []
+                try:
+                    # Both scratch outputs share the destination volume. A
+                    # competing process must never overwrite a sealed take.
+                    if conversion is None:
+                        temporary.replace(target)
+                    else:
+                        os.link(temporary, target)
+                        linked.append((target, temporary))
+                        os.link(temp_map, map_path)
+                        linked.append((map_path, temp_map))
+                    atomic_json(receipt_path, receipt)
+                except BaseException:
+                    if not receipt_path.exists():
+                        for path, source_file in reversed(linked):
+                            if path.exists() and os.path.samefile(path, source_file):
+                                path.unlink()
+                    raise
             return {'record': _record(receipt, output_root), 'already_registered': False}
         finally:
             temporary.unlink(missing_ok=True)
+            temp_map.unlink(missing_ok=True)
+
+
+def withdraw_conversion(store, project_id, take_id, expected_receipt):
+    # Withdraw the non-adopted derived version without deleting bytes.
+    project_id, take_id = identity(project_id), identity(take_id)
+    with _take_lock(take_id), PROJECT_LOCK:
+        receipt = _read_receipt(_receipt_path(store, project_id, take_id), project_id, take_id)
+        if not receipt.get('conversion') or receipt['sha256'] != expected_receipt:
+            raise ValueError('只能撤回当前已核对的衍生转换件。')
+        project = store.load(project_id)
+        if any(s.get('adoptedResultId') == 'external:' + take_id for s in project['doc']['shots']):
+            raise ValueError('该件已被采用，请先更换镜头采用版本。')
+        path = _withdrawal_path(store, project_id, take_id)
+        if not _withdrawn(store, receipt):
+            atomic_json(path, {"schema": "t8.director.external_take.withdrawal.v1", "take_sha256": receipt["sha256"]})
+        return {'take_id': take_id, 'withdrawn': True, 'files_deleted': False}
+
+
+def conversion_map_file(store, project_id, take_id, output_root):
+    receipt = _read_receipt(_receipt_path(store, project_id, take_id), project_id, take_id)
+    if not receipt.get('conversion'):
+        raise ValueError('原字节登记没有转换时间映射。')
+    mapping = _artifact_path(output_root, project_id, take_id)
+    if file_sha(mapping) != receipt['conversion']['map_sha256']:
+        raise ValueError('转换时间映射不再匹配已保存回执。')
+    return mapping
 
 
 def external_results(store, project_id, output_root):
@@ -202,7 +318,8 @@ def external_results(store, project_id, output_root):
             take_id = identity(path.stem)
             path = contained(store.root, path.relative_to(store.root))
             receipt = _read_receipt(path, project_id, take_id)
-            records.append(_record(receipt, output_root))
+            if not _withdrawn(store, receipt):
+                records.append(_record(receipt, output_root))
         except (OSError, ValueError, TypeError, KeyError):
             # A corrupt receipt has no trustworthy shot owner; report a
             # project-level diagnostic, never invent a playable take.
@@ -217,8 +334,8 @@ def external_results(store, project_id, output_root):
 def registration_absent(store, project_id, take_id, output_root):
     """Proof at response time only; a partial/orphan output stays ambiguous."""
     project_id, take_id = identity(project_id), identity(take_id)
-    with _LOCK:
-        if _receipt_path(store, project_id, take_id).exists():
+    with _take_lock(take_id):
+        if _receipt_path(store, project_id, take_id).exists() or _artifact_path(output_root, project_id, take_id).exists():
             return False
         return not any(contained(Path(output_root),
             f'T8_Director_External/{project_id}/{take_id}{suffix}').exists() for suffix in EXTENSIONS)

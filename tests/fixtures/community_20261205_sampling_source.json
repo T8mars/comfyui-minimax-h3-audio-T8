@@ -178,7 +178,7 @@
       "previous": "91c96b99d60dc31ee203ca856119b7455ec4b6b6ed66941839e71367e642c8c6"
     },
     "h3_t8/director_batch.py": {
-      "current": "03a0e555e4e3e0add28c13cb8f7bfba705a61900aa62d63365ffc1eebaa4c4cf",
+      "current": "7f3752e7dc3c9d8123910a3bfe0ef2d223080d65800900cb778f9af1363b4e52",
       "previous": "6ed7e6a3eda55e40e356d9e4a408578e27f014c78742c4ec1842cb53b24c32fb"
     },
     "h3_t8/director_caption_asr.py": {
@@ -214,7 +214,7 @@
       "previous": "08a8cf5e9dd07d8d7c8f5c7f0c23519a0de4b6eb665159078d4149dda209b451"
     },
     "h3_t8/director_routes.py": {
-      "current": "19ad5a064d183bb21959d19f2903d0187081073b023c69c32c9cb6460bbad59a",
+      "current": "a33f78068062150f4ebccafa96ef97d40b974babf13f4b44efe1072fc22681ed",
       "previous": "54e4efa553f90855ba671c5ee19fc380cb61289ba221c1dccbebcfbb779f44eb"
     },
     "h3_t8/director_stage_reuse.py": {
@@ -326,7 +326,7 @@
       "previous": "2e85088e025ce5e12503a133df3d817d2fdaf1a38c0c88d8215ded413542432c"
     },
     "web/director/session.mjs": {
-      "current": "830cbd68d6a11c0c870b8e8210329b1c78bf98cb7e9c07ffe8a65c11da89aa3d",
+      "current": "724f9d14b245c65312b8f7e81ac180ba06e3b3721343dbf2735c22990ee6098b",
       "previous": "f813ee5043a7d6164fba6a8e7ff56e4dabdfec66ff66e3a0ba1007498745c37e"
     },
     "web/director/workbench.mjs": {

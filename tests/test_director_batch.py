@@ -583,3 +583,42 @@ def test_batch_freezes_dedicated_hyperflow_file_not_generic_lora(tmp_path):
     weight.write_bytes(b"replaced-hf-artifact")
     with pytest.raises(ValueError, match="模型已变化"):
         verify_resources(store, resources, resolver)
+
+def test_scoped_success_survives_partial_copy_reconnect_and_core_restart(tmp_path):
+    """Never invent a second queue item when the identified job already rendered."""
+    from h3_audio_t8_pkg.director_project import ProjectStore
+    store,batch_id,project,output=_setup(tmp_path)
+    batch=_create(store,batch_id,project,77)
+    receipt_path, receipt=_receipt(store,batch,0)
+    item=batch['items'][0]
+    owner=project['id']
+    shot=item['shot_id']
+    rid=item['request_id']
+    prefix=f'T8_Director/{owner[:8]}/attempts/{rid}/{shot[:8]}'
+    receipt['snapshot']={'project':project,'shot_id':shot,'prompt':{'77':{
+        'class_type':'MiniMaxH3SafeAVSaveT8Advanced','inputs':{'filename_prefix':prefix}}}}
+    receipt['snapshot_sha256']=sha(receipt['snapshot'])
+    receipt['core_epoch']='before-restart'
+    atomic_json(receipt_path,receipt)
+    local=output/(prefix+'_00001_.mp4')
+    local.parent.mkdir(parents=True)
+    done={'prompt_id':receipt['prompt_id'],'state':'success','outputs':{'save':{'videos':[
+        {'filename':local.name,'subfolder':str(local.parent.relative_to(output)).replace('\\','/'),'type':'output'}]}}}
+    missing=batch_status(store,batch_id,lambda pid:done,output,core_epoch='before-restart')
+    assert missing['items'][0]['state']=='needs_review' and not missing['items'][0]['retry_available']
+    assert missing['items'][0]['delivery_pending'] is True
+    # A fresh controller receives no history. An incomplete file must not pass.
+    local.write_bytes(b'interrupted copy')
+    restarted=ProjectStore(store.root.parent,store.input_root)
+    lookup=lambda _id:{'state':'unknown'}
+    waiting=batch_status(restarted,batch_id,lookup,output,core_epoch='fresh-core')
+    assert waiting['items'][0]['delivery_pending'] is True and not waiting['items'][0]['retry_available']
+    _write_av(local)
+    final=batch_status(restarted,batch_id,lookup,output,core_epoch='fresh-core')
+    assert final['items'][0]['state']=='success' and final['items'][0]['request_id']==rid and final['next_index']==1
+    sealed=json.loads(receipt_path.read_text(encoding='utf-8'))
+    assert sealed['terminal']['state']=='success' and 'pending_delivery' not in sealed
+    # The now-sealed path accepting a different same-name file is forbidden.
+    _write_video(local,value=170)
+    changed=batch_status(restarted,batch_id,lookup,output,core_epoch='fresh-core')
+    assert changed['items'][0]['state']=='needs_review' and not changed['items'][0]['retry_available']

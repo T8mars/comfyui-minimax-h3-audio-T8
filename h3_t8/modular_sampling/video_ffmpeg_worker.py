@@ -1,5 +1,6 @@
 """Trusted, data-only raw-YUV encoder worker. No ComfyUI, PyAV or torch imports."""
 from fractions import Fraction
+from math import lcm
 from collections import deque
 import hashlib
 import json
@@ -100,12 +101,23 @@ def execute(request, expected_sha):
     color, transfer = ("bt709", "iec61966-2-1") if data["color_space"] == "sRGB" else (
         "bt2020", "arib-std-b67" if data["color_space"] == "HDR" else "smpte2084")
     matrix = "bt709" if color == "bt709" else "bt2020nc"
+    # MP4's default 1000-Hz movie/edit clock truncates audio presentation
+    # endpoints (35 frames at 24 fps became 69,984 instead of 70,000
+    # samples). Preserve an exact supported tick grid; AAC packet priming
+    # and decoder tail padding are unaffected by this container setting.
+    movie_clock = []
+    if data["audio"]:
+        rate = int(data["audio"]["sample_rate"])
+        timescale = lcm(Fraction(fps).numerator, rate)
+        # FFmpeg stores this option in a signed int. An exact sample clock
+        # still fits when an exotic requested frame numerator does not.
+        movie_clock = ["-movie_timescale", str(timescale if timescale <= 2**31-1 else rate)]
     command += ["-map_metadata", "2" if data["audio"] else "1", "-c:v", "libx264", "-threads:v", "1",
                 "-filter_threads", "1", "-vf", f"setparams=range=limited:color_primaries={color}:color_trc={transfer}:colorspace={matrix}",
                 "-pix_fmt", pix_fmt, "-crf", "23", "-preset", "medium", "-color_range", "tv",
                 "-color_primaries", color, "-color_trc", transfer,
                 "-colorspace", matrix,
-                "-movflags", "use_metadata_tags+faststart", str(partial)]
+                *movie_clock, "-movflags", "use_metadata_tags+faststart", str(partial)]
     run(command, "encode_h264_aac")
     details = json.loads(run([data["ffprobe"], "-v", "error", "-show_streams", "-of", "json", str(partial)], "probe_streams"))
     video = [s for s in details["streams"] if s["codec_type"] == "video"]
@@ -117,6 +129,17 @@ def execute(request, expected_sha):
         raise ValueError("Encoded media geometry, depth/color, fps or audio presence changed")
     if sound and (int(sound[0]["sample_rate"]), sound[0]["channels"]) != (data["audio"]["sample_rate"], data["audio"]["channels"]):
         raise ValueError("Encoded audio rate or channels changed")
+    if sound:
+        a = data["audio"]
+        count = a["bytes"] // (4 * a["channels"])
+        try:
+            tick = Fraction(sound[0]["time_base"])
+            duration = int(sound[0]["duration_ts"]) * tick
+            origin = int(sound[0]["start_pts"]) * tick
+        except (KeyError, TypeError, ValueError, ZeroDivisionError) as exc:
+            raise ValueError("Encoded audio does not publish its exact presentation clock") from exc
+        if origin != 0 or duration != Fraction(count, a["sample_rate"]):
+            raise ValueError("Encoded audio presentation shifted or rounded the input samples")
     decoded = {}
     decoded_format = "rgb48le" if data["bit_depth"] == 10 else "rgb24"
     for kind, options in (("video", ["-map", "0:v:0", "-pix_fmt", decoded_format]),

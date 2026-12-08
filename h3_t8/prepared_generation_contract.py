@@ -1,5 +1,6 @@
 """Prepared-job manifest and cache identities. No model/framework imports."""
 from copy import deepcopy
+from fractions import Fraction
 import hashlib
 import importlib.metadata
 import json
@@ -53,11 +54,45 @@ def read_bundle(path):
     return bundle
 
 
+_AUDIO_TIME_KEYS = ("source_video_origin", "source_audio_origin", "model_audio_shift", "delivery_trim_origin")
+
+
+def source_audio_timing(bundle):
+    """Evidence only: signed exact seconds (null means unknown, not zero).
+
+    Do not inject a shift into a prepared Core worker or reinterpret latents.
+    A declared shift is an input claim, not observed sync or output success.
+    """
+    if "source_audio_timing" not in bundle:
+        return {"state": "not_reported", "asset_sha256": None,
+                **dict.fromkeys(_AUDIO_TIME_KEYS), "applied_by_t8": False}
+    raw = bundle["source_audio_timing"]
+    if not isinstance(raw, dict) or not set(raw) <= {*_AUDIO_TIME_KEYS, "asset_sha256"} or "asset_sha256" not in raw:
+        raise ValueError("Prepared source audio timing requires an exact source identity and named clocks")
+    digest = raw["asset_sha256"]
+    if (not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest)
+            or digest not in {row["sha256"] for row in bundle["assets"]}):
+        raise ValueError("Prepared source audio timing identity does not match the manifested asset")
+    clocks = {}
+    for key in _AUDIO_TIME_KEYS:
+        pair = raw.get(key)
+        if pair is not None:
+            if (not isinstance(pair, dict) or set(pair) != {"num", "den"}
+                    or any(type(x) is not int for x in pair.values())
+                    or not -(2**53-1) <= pair["num"] <= 2**53-1 or not 0 < pair["den"] <= 2**53-1):
+                raise ValueError(f"Prepared {key} must be a signed exact rational second value or null")
+            reduced = Fraction(pair["num"], pair["den"])
+            if (reduced.numerator, reduced.denominator) != (pair["num"], pair["den"]):
+                raise ValueError(f"Prepared {key} must be a reduced rational clock")
+        clocks[key] = pair
+    return {"state": "source_declared_not_measured", "asset_sha256": digest, **clocks, "applied_by_t8": False}
+
+
 def validate_bundle(bundle):
     if not isinstance(bundle, dict) or bundle.get('schema') != 't8_prepared_generation_bundle_v1' or bundle.get('kind') not in KINDS:
         raise ValueError('Expected a qualified Tao/LTX prepared generation bundle')
     required = {'schema', 'kind', 'generation', 'decode', 'assets', 'source_revisions', 'trees'}
-    if not required <= set(bundle) or set(bundle) - required - {'checkpoint', 'description'}:
+    if not required <= set(bundle) or set(bundle) - required - {'checkpoint', 'description', 'source_audio_timing'}:
         raise ValueError('Unknown or missing prepared bundle fields')
     gen, decode = bundle['generation'], bundle['decode']
     if not isinstance(gen, dict) or not isinstance(decode, dict):
@@ -118,6 +153,7 @@ def validate_bundle(bundle):
         if relay is not None and any(indexed[cache['path']]['sha256'] != cache['sha256']
                                      for cache in relay['caches']):
             raise ValueError('Prepared Relay cache SHA differs from the bundle asset identity')
+    source_audio_timing(bundle)
     # Explicit path-bearing fields cannot escape the identity list.
     file_fields = ('text_features', 'milestones', 'download_receipt', 'cpu_receipt', 'inputs', 'text_cache', 'vae', 'audio', 'original_video', 'lora', 'video_vae', 'audio_vae')
     for request in (gen, decode):

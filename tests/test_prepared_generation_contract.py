@@ -175,3 +175,27 @@ def test_dependency_change_invalidates_cache_without_loading_torch(bundle, monke
     first = contract.fingerprint(bundle, 8301, {})
     monkeypatch.setattr(contract, 'environment_identity', lambda: {'torch': 'B'})
     assert contract.fingerprint(bundle, 8301, {}) != first
+
+
+def test_prepared_external_audio_shift_unknown_zero_and_nonzero_are_distinct(bundle):
+    original=deepcopy(bundle)
+    base_request=generation_request(original,8301,'FIXTURE',{})
+    assert contract.source_audio_timing(original)['state']=='not_reported'
+    declared={'asset_sha256':bundle['assets'][-1]['sha256'],
+        'source_video_origin':{'num':2,'den':1},'source_audio_origin':{'num':1,'den':10},
+        'delivery_trim_origin':{'num':13,'den':24}}
+    hashes=set()
+    for model_shift in (None,{'num':0,'den':1},{'num':-1,'den':32}):
+        item={**bundle,'source_audio_timing':{**declared,'model_audio_shift':model_shift}}
+        validate_bundle(item)
+        receipt=contract.source_audio_timing(item)
+        assert receipt['model_audio_shift']==model_shift
+        assert receipt['source_audio_origin']!=receipt['delivery_trim_origin']
+        assert receipt['applied_by_t8'] is False
+        assert generation_request(item,8301,'FIXTURE',{})==base_request
+        hashes.add(contract.fingerprint(item,8301,{}))
+    assert len(hashes)==3
+    for wrong in ({**declared,'asset_sha256':'d'*64},{**declared,'model_audio_shift':{'num':0,'den':2}},
+                  {**declared,'model_audio_shift':0}):
+        with pytest.raises(ValueError,match='identity|clock|second'):
+            validate_bundle({**bundle,'source_audio_timing':wrong})

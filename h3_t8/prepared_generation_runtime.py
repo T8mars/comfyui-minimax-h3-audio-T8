@@ -9,7 +9,7 @@ import sys
 import uuid
 
 from .prepared_generation_contract import (BACKEND, engine_sources, fingerprint, generation_request,
-    decode_request, job_directory, validate_bundle)
+    decode_request, job_directory, source_audio_timing, validate_bundle)
 from .prepared_backend.backend_files import sha
 from .prepared_backend.resource_guard import SerialProbeLease, NvmlResourceReader, ResourceGuard, GuardPolicy
 from .prepared_process import execute_owned, note_original
@@ -224,6 +224,7 @@ def run_prepared(bundle, *, output_directory, chain_id, noise_seed, resume_exist
         report = {'status': 'prepared_video_ready_pending_review', 'fingerprint': identity,
             'kind': bundle['kind'], 'noise_seed': noise_seed, 'cache_hits': cache_hits,
             'movie': str(movie), 'sha256': sha(movie), 'generation_ran': 'generation' not in cache_hits,
+            'source_audio_timing': source_audio_timing(bundle),
             'decode_ran': 'decode' not in cache_hits, 'human_review': 'pending', 'state_path': str(state_file)}
         write_json(root / 'last_execution.json', report)
         return movie, report

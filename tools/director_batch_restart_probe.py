@@ -214,7 +214,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--run", action="store_true")
     parser.add_argument("--exclusive-gpu-ack", action="store_true")
-    parser.add_argument("--core", type=Path, default=ROOT.parents[1])
+    parser.add_argument("--core", type=Path, default=Path(os.environ["T8_TEST_CORE"]).resolve() if os.environ.get("T8_TEST_CORE") else
+        next((root for root in ROOT.parents if (root / "main.py").is_file() and (root / "comfy").is_dir()), ROOT))
     parser.add_argument("--port", type=int, default=8871)
     parser.add_argument("--seconds", type=float, default=1.0)
     parser.add_argument("--mp", type=float, default=.2)

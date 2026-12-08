@@ -176,7 +176,7 @@ export function makeDirectorServices(ctx) {
     let resultRequest = 0, compileRequest = 0, d3Request = 0, projectLoadRequest = 0, editEpoch = 0;
     let reconnectTarget = null, lastJobDialog = null;
     let activeBatch = null, pauseBatch = false, versionRequest = 0, tasksRequest = 0, versionCopy = null, configurationRequest = 0;
-    let externalTakeDialog = null;
+    let externalTakeDialog = null, conversionVersionDialog = null;
     const completedResults = new Map();
     const contextToken = () => `${projectId}:${projectEpoch}`;
     let latest = null, latestSnapshot = null, importFile = null, activeJobId = null, activeUpload = null, stopWatchingJob = null;
@@ -971,8 +971,14 @@ export function makeDirectorServices(ctx) {
     async function showVersion(record) {
         const sequence = ++versionRequest;
         versionCopy=null;
+        conversionVersionDialog=null;
         if (record?.origin === 'external') {
-            showDialog('外部成片版本', `<p>外部导入 · 不可精确重采样。来源类别只是人工标签，不证明模型、seed或采样祖先；仍可播放、采用、编辑范围与取帧。</p><pre>${esc(JSON.stringify({take_id:record.external_take_id,media_sha256:record.media_sha256,provenance_category:record.provenance_category,media:record.media,source_timing:record.source_timing,decoded_clock:record.decoded_clock},null,2))}</pre>`);
+            const conversion=record.conversion;
+            const link=`external-takes/${encodeURIComponent(projectId)}/${encodeURIComponent(record.external_take_id)}`;
+            const adopted=ctx.doc().shots.some(shot=>shot.adoptedResultId==='external:'+record.external_take_id);
+            const info=conversion?`<p><strong>衍生转换件</strong> · ${conversion.byte_copy?'原字节复制':'按所选时钟另存'} · ${esc(conversion.settings.fps)} fps · ${esc(conversion.output_depth)} 位</p><p>重复 ${esc(conversion.duplicated_frames)} 帧；未使用 ${esc(conversion.dropped_source_frames)} 个源帧。原素材保持不变。</p><a href="${esc(new URL(link+'/frame-map',base).href)}" download>保存源帧映射</a> ${adopted?'<p>请先更换当前采用版本，再撤回此件。</p>':'<button data-service="withdraw-external-conversion">撤回转换件</button>'}`:'';
+            showDialog('外部成片版本', `<p>外部导入 · 不可精确重采样。来源类别只是人工标签，不证明模型、seed或采样祖先；仍可播放、采用、编辑范围与取帧。</p>${info}<details><summary>来源和时钟详情</summary><pre>${esc(JSON.stringify({take_id:record.external_take_id,media_sha256:record.media_sha256,provenance_category:record.provenance_category,media:record.media,source_timing:record.source_timing,decoded_clock:record.decoded_clock,...(conversion?{conversion}:{})},null,2))}</pre></details>`);
+            if(conversion&&!adopted) conversionVersionDialog={context:contextToken(),sequence,link,project:projectId,receipt_sha256:record.receipt_sha256,button:$('[data-service="withdraw-external-conversion"]')};
             return;
         }
         if (!record?.snapshot_available || !record.request_id) {
@@ -1003,28 +1009,83 @@ export function makeDirectorServices(ctx) {
         if(!pending){try{pending=JSON.parse(storageRead('sessionStorage',key)||'null');}catch{throw Error('原外片登记缓存损坏，请先在版本列表核对，不会自动另起请求');}}
         if(pending&&(pending.input?.project?.id!==projectId||pending.input?.shot_id!==shotId||pending.input?.asset_id!==assetId||typeof pending.input?.take_id!=='string'))throw Error('原外片登记身份不一致，请先核对版本列表');
         externalTakeDialog={context:contextToken(),snapshot:JSON.stringify(project),project,shotId,assetId,key,pending};
-        showDialog('登记外部成片版本', `<p>仅将「${esc(asset.name)}」的完整原片登记到当前镜头版本列表。先保存项目；不会生成、采用、裁改原片或虚构模型/seed，来源类别只是人工标签。</p>${pending?'<p>上次响应未确认：以下保留原请求，点击重试；当前新编辑不会覆盖原请求。</p>':''}<label>版本名称<input data-external-label maxlength="200" required value="${esc(pending?.input?.label||asset.name.slice(0,200))}" ${pending?'disabled':''}></label><label>来源类别<select data-external-category ${pending?'disabled':''}>${[['external','外部原片'],['local_mux','本地音画合成'],['upscaled','后期放大'],['repaired','后期修复']].map(([value,label])=>`<option value="${value}" ${(pending?.input?.provenance_category||'external')===value?'selected':''}>${label}</option>`).join('')}</select></label><p>实测完整视频/音轨/PTS。变帧率、含多个音轨或缺少时钟时会拒绝，不静默转换；登记后仍须手动采用。非24fps或非零起点的导出另需明确处理。</p><button data-service="register-external-take">${pending?'重试原登记请求':'确认登记为外片版本'}</button>`);
+        showDialog('登记外部成片版本', `<p>仅将「${esc(asset.name)}」的完整原片登记到当前镜头版本列表。先保存项目；不会生成、采用、裁改原片或虚构模型/seed，来源类别只是人工标签。</p>${pending?'<p>上次响应未确认：以下保留原请求，点击重试；当前新编辑不会覆盖原请求。</p>':''}<label>版本名称<input data-external-label maxlength="200" required value="${esc(pending?.input?.label||asset.name.slice(0,200))}" ${pending?'disabled':''}></label><label>来源类别<select data-external-category ${pending?'disabled':''}>${[['external','外部原片'],['local_mux','本地音画合成'],['upscaled','后期放大'],['repaired','后期修复']].map(([value,label])=>`<option value="${value}" ${(pending?.input?.provenance_category||'external')===value?'selected':''}>${label}</option>`).join('')}</select></label><p>实测完整视频/音轨/PTS。变帧率、含多个音轨或缺少时钟时会拒绝，不静默转换；登记后仍须手动采用。非24fps或非零起点的导出另需明确处理。</p><button data-service="register-external-take">${pending?'重试原登记请求':'确认登记为外片版本'}</button>${pending?'':' <button data-service="preview-external-conversion">预览并另存转换件</button><div data-normalize-panel aria-live="polite"></div>'}`);
         externalTakeDialog.labelElement=$('[data-external-label]');
         externalTakeDialog.categoryElement=$('[data-external-category]');
     }
-    async function registerExternalTake() {
+    function externalTakeCurrent(ticket) {
+        return ticket&&ticket===externalTakeDialog&&ticket.context===contextToken()&&ticket.shotId===ctx.current()&&
+            $('[data-dialog]').open&&ticket.labelElement===$('[data-external-label]')&&ticket.categoryElement===$('[data-external-category]');
+    }
+    async function previewExternalConversion() {
+        const ticket=externalTakeDialog;
+        if(!externalTakeCurrent(ticket)||ticket.pending)throw Error('转换窗口已过时，请重新打开');
+        if(ticket.snapshot!==JSON.stringify(envelope()))throw Error('请先保存当前工程，再从视频素材预览转换');
+        const panel=$('[data-normalize-panel]');
+        panel.textContent='正在读取原片的实际画轨、音轨与逐帧时间…';
+        try {
+            const p=await request('external-takes/conversion-preview',{project_id:ticket.project.id,asset_id:ticket.assetId});
+            if(!externalTakeCurrent(ticket)||panel!==$('[data-normalize-panel]'))return;
+            const asset=ticket.project.assets.find(row=>row.id===ticket.assetId);
+            if(!p||p.source_sha256!==asset?.sha256||!/^[a-f0-9]{64}$/.test(p.preview_sha256||'')||!Array.isArray(p.audio_tracks))
+                throw Error('源素材与预览身份不符，未创建转换件');
+            ticket.preview=p;
+            const first=p.first_time,flags=[p.variable_rate?'变帧率':'固定帧率',p.rotation_degrees?`显示旋转 ${p.rotation_degrees}°`:'无显示旋转',p.sar?.num!==p.sar?.den?'非方形像素':'方形像素'];
+            panel.innerHTML=`<p><strong>转换预览：</strong>${esc(p.width)} × ${esc(p.height)} · ${esc(p.bit_depth)} 位 · ${esc(flags.join(' / '))} · ${esc(p.frames)} 帧 · 首帧 ${esc(first.num)}/${esc(first.den)} 秒</p>
+                <p>只写新的衍生件，可稍后撤回。帧可能重复或丢弃，会保存实际映射；选定音轨对齐画面起点、补缺／截尾并重新封装为 AAC。已经匹配的普通 24 fps MP4 可保留原字节。</p>
+                <label>目标固定帧率<select data-normalize-fps><option value="24">24 fps（与标准整片兼容）</option><option value="48">48 fps</option><option value="72">72 fps</option></select></label>
+                <label>显示方向<select data-normalize-rotation required>${p.rotation_degrees?'<option value="">请选择方向</option>':''}<option value="apply">按相机显示方向</option><option value="ignore">保留编码画面的方向</option></select></label>
+                <label>唯一交付音轨<select data-normalize-audio required>${p.audio_tracks.length?'<option value="">请选择音轨</option>':''}<option value="silent">不带音轨</option>${p.audio_tracks.map(t=>`<option value="${esc(t.index)}">轨道 ${esc(t.index)} · ${esc(t.language||'语言未标')} ${esc(t.title||'')} · ${esc(t.channels)} 声道</option>`).join('')}</select></label>
+                <p><button data-service="register-normalized-take">确认另存并登记为新版</button></p>`;
+        }catch(error){
+            if(externalTakeCurrent(ticket)&&panel===$('[data-normalize-panel]'))panel.textContent='未取得转换预览：'+error.message;
+            throw error;
+        }
+    }
+    async function withdrawExternalConversion(button) {
+        const ticket=conversionVersionDialog;
+        const dialog=$('[data-dialog]');
+        if(!ticket||ticket.button!==button||!dialog.open||ticket.context!==contextToken()||ticket.sequence!==versionRequest)
+            throw Error('当前不是可撤回的转换件');
+        const result=await request(ticket.link+'/withdraw',{receipt_sha256:ticket.receipt_sha256});
+        if(result?.withdrawn!==true||result.files_deleted!==false)throw Error('撤回结果未确认，请刷新版本列表');
+        if(ticket!==conversionVersionDialog||ticket.context!==contextToken()||!dialog.open||ticket.button!==$('[data-service="withdraw-external-conversion"]'))return;
+        dialog.close();conversionVersionDialog=null;
+        await loadResults(ticket.project,false);
+        notify('已撤回此转换件；原片、映射与已保存的文件未删除。');
+    }
+    async function registerExternalTake(convert = false) {
         const ticket=externalTakeDialog;
         if(!ticket||ticket.context!==contextToken()||ticket.shotId!==ctx.current()||!$('[data-dialog]').open||ticket.labelElement!==$('[data-external-label]')||ticket.categoryElement!==$('[data-external-category]'))throw Error('登记窗口已过时，请重新打开');
         if(!ticket.pending&&ticket.snapshot!==JSON.stringify(envelope()))throw Error('草稿已改变，保留当前编辑，请关闭后重新登记');
         const label=$('[data-external-label]');if(!label.reportValidity())return;
         let pending=ticket.pending;
-        if(!pending){pending={input:{project:structuredClone(ticket.project),shot_id:ticket.shotId,asset_id:ticket.assetId,take_id:id(),label:label.value,provenance_category:$('[data-external-category]').value}};ticket.pending=pending;}
+        if(!pending){
+            let conversion=null;
+            if(convert){
+                const fps=$('[data-normalize-fps]'),rotation=$('[data-normalize-rotation]'),audio=$('[data-normalize-audio]');
+                if(!ticket.preview||!fps||!rotation||!audio)throw Error('先读取实拍转换预览');
+                if(!rotation.reportValidity()||!audio.reportValidity())return;
+                conversion={source_sha256:ticket.preview.source_sha256,preview_sha256:ticket.preview.preview_sha256,
+                    fps:Number(fps.value),rotation:rotation.value,audio_index:audio.value==='silent'?null:Number(audio.value)};
+            }
+            pending={input:{project:structuredClone(ticket.project),shot_id:ticket.shotId,asset_id:ticket.assetId,
+                take_id:id(),label:label.value,provenance_category:$('[data-external-category]').value,...(conversion?{conversion}:{})}};
+            ticket.pending=pending;
+        }
         pendingRequests.set(ticket.key,pending);
         if(!storageWrite('sessionStorage',ticket.key,JSON.stringify(pending)))throw Error('浏览器无法保存原登记请求，未提交。请恢复本标签存储后重试，当前工程和原片保持不变。');
         let result;
         try{result=await request('external-takes',pending.input);}
         catch(error){if(error.data?.registration_state==='not_registered'){pendingRequests.delete(ticket.key);storageRemove('sessionStorage',ticket.key);ticket.pending=null;}throw error;}
         const record=result.record;
+        if(pending.input.conversion&&record?.conversion?.settings?.preview_sha256!==pending.input.conversion.preview_sha256)
+            throw Error('转换回执未绑定原预览；保留原请求，请核对版本列表');
         if(record?.external_take_id!==pending.input.take_id||record?.shot_id!==ticket.shotId||record?.origin!=='external'||record?.can_resample!==false||record?.snapshot_available!==false)throw Error('登记响应身份不完整，保留原请求，请先核对版本列表');
         pendingRequests.delete(ticket.key);storageRemove('sessionStorage',ticket.key);
         if(ticket!==externalTakeDialog||ticket.context!==contextToken()||ticket.shotId!==ctx.current()||ticket.labelElement!==$('[data-external-label]')){notify('先前项目的外片已登记；当前工程、镜头与编辑窗口保持不变。');return;}
         $('[data-dialog]').close();externalTakeDialog=null;
-        try{await loadResults(projectId,false);notify('外片版本已真实登记；未采用、未改动草稿、没有提交生成。可切到输出预览并手动采用。');}
+        try{await loadResults(projectId,false);notify(result.withdrawn?'该历史转换件已撤回；重试未另建结果。':pending.input.conversion?'转换件已另存且登记。原片未改；可在输出预览试听、采用或查源帧映射。':'外片版本已真实登记；未采用、未改动草稿、没有提交生成。可切到输出预览并手动采用。');}
         catch(error){notify('外片已登记，但版本列表暂未刷新：'+error.message+'；请重新打开当前项目核对，不用重复登记。');}
     }
     async function copyVersion(button) {
@@ -1100,10 +1161,10 @@ export function makeDirectorServices(ctx) {
     }
     function showBatchStatus(status) {
         const rows = (status.items || []).map((item, index) =>
-            `<li>批次 ${index + 1}：${esc(directorTaskLabel(item.state))}${ctx.doc().shots.some(shot=>shot.id===item.shot_id)?` <button data-service="locate-task" data-task-shot="${esc(item.shot_id)}">定位镜头</button>`:''}${item.prompt_id ? " · 任务 " + esc(item.prompt_id) : ""}</li>`).join("");
+            `<li>批次 ${index + 1}：${item.delivery_pending?'原任务已完成计算，等待核对该任务的成片':esc(directorTaskLabel(item.state))}${ctx.doc().shots.some(shot=>shot.id===item.shot_id)?` <button data-service="locate-task" data-task-shot="${esc(item.shot_id)}">定位镜头</button>`:''}${item.prompt_id ? " · 任务 " + esc(item.prompt_id) : ""}</li>`).join("");
         const note = status.complete ? "全部镜头的输出文件身份已核对；画面与声音仍需观看验收。" :
             "只会在明确点击继续后处理冻结批次；未知／损坏状态不会自动重发。";
-        const uncertain = (status.items || []).some(item => ["queued", "running", "unknown"].includes(item.state));
+        const uncertain = (status.items || []).some(item => item.delivery_pending || ["queued", "running", "unknown"].includes(item.state));
         const first = status.items?.[status.next_index];
         showDialog("全部生成批次", `<p>批次 ID：${esc(status.id)} · ${esc(note)}</p><ol>${rows}</ol>` +
             (status.complete ? "" : `<button data-service="resume-batch">继续剩余镜头</button>` +
@@ -1385,7 +1446,13 @@ export function makeDirectorServices(ctx) {
             else if (action === "new-variation") await generate(true);
             else if (action === "task-list") await showTasks();
             else if (action === "copy-version") await copyVersion(b);
-            else if (action === "register-external-take") { b.disabled=true; try { await registerExternalTake(); } finally { b.disabled=false; } }
+            else if (action === "preview-external-conversion") { b.disabled=true; try { await previewExternalConversion(); } finally { b.disabled=false; } }
+            else if (action === "withdraw-external-conversion") { b.disabled=true; try { await withdrawExternalConversion(b); } finally { b.disabled=false; } }
+            else if (action === "register-external-take" || action === "register-normalized-take") {
+                const buttons=[...$('[data-dialog]').querySelectorAll('[data-service="register-external-take"],[data-service="register-normalized-take"],[data-service="preview-external-conversion"]')];
+                for(const button of buttons)button.disabled=true;
+                try { await registerExternalTake(action==="register-normalized-take"); } finally { for(const button of buttons)button.disabled=false; }
+            }
             else if (action === "locate-task") {
                 if(!ctx.doc().shots.some(shot=>shot.id===b.dataset.taskShot)){notify('该镜头不在当前草稿，冻结任务仍保留。');return;}
                 $('[data-dialog]').close();ctx.locateIssue?.({shot_id:b.dataset.taskShot,field:'prompt'});

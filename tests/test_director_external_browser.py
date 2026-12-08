@@ -72,9 +72,15 @@ def actual_browser(external_route):
             path = urlparse(self.path).path
             body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             observed.append(('POST', path, deepcopy(body)))
+            path = path.removeprefix('/api').removeprefix(director_routes.PREFIX)
             api_path = director_routes.PREFIX + path
-            if api_path in handlers and path.endswith(('/external-takes', '/films/prepare')):
+            if api_path in handlers and path.endswith(('/external-takes', '/films/prepare', '/conversion-preview')):
                 code, result = dispatch(handlers[api_path], body)
+                return self.reply(result, code)
+            if path.startswith('/external-takes/') and path.endswith('/withdraw'):
+                _, _, project_id, take_id, _ = path.split('/')
+                route = director_routes.PREFIX+'/external-takes/{project_id}/{take_id}/withdraw'
+                code, result = dispatch(handlers[route], body, match_info={'project_id':project_id,'take_id':take_id})
                 return self.reply(result, code)
             if '/projects/' in path:
                 return self.reply(store.save(body['project'], body['expected_revision']))
@@ -97,7 +103,8 @@ def actual_browser(external_route):
                 expect(page.locator('[data-save]')).to_contain_text('已真实保存')
                 yield page, observed, errors
                 assert not errors
-                assert not any('/generate' in path or '/batches' in path or '/prompt' in path for _, path, _ in observed)
+                assert not [path for method, path, _ in observed if method == 'POST'
+                            and any(part in {'generate','batches','prompt'} for part in path.split('/'))]
             finally:
                 browser.close()
     finally:
@@ -237,3 +244,34 @@ def test_actual_ui_late_registration_response_never_overwrites_new_project(exter
         assert 'adoptedResultId' not in after['doc']['shots'][0]
         assert len(director_routes.director_project_results(store, original['project']['id'], output_root=output)['results']) == 1
         assert director_routes.director_project_results(store, replacement['id'], output_root=output)['results'] == []
+
+
+def test_actual_ui_converts_after_preview_and_withdraws_without_mutation(external_route):
+    from test_director_external_convert import _camera_project
+    camera = _camera_project(external_route, True)
+    store, output, source, original, _handlers = camera
+    source_bytes=source.read_bytes()
+    with actual_browser(camera) as (page, observed, _errors):
+        before=page.evaluate(DRAFT)
+        open_registration(page)
+        page.locator('[data-service="preview-external-conversion"]').click()
+        expect(page.locator('[data-normalize-panel]')).to_contain_text('变帧率')
+        assert not [b for m,p,b in observed if m=='POST' and p.endswith('/external-takes')]
+        page.locator('[data-service="register-normalized-take"]').click()
+        assert not [b for m,p,b in observed if m=='POST' and p.endswith('/external-takes')]
+        page.locator('[data-normalize-rotation]').select_option('apply')
+        page.locator('[data-normalize-audio]').select_option('2')
+        page.locator('[data-service="register-normalized-take"]').click()
+        expect(page.locator('[data-external-label]')).not_to_be_visible(timeout=15000)
+        assert [b['conversion']['audio_index'] for m,p,b in observed if m=='POST' and p.endswith('/external-takes')]==[2]
+        assert page.evaluate(DRAFT)==before
+        page.locator('[data-view="output"]').click()
+        expect(page.locator('[data-result-version]')).to_contain_text('外部成片')
+        page.locator('[data-version-details]').click()
+        expect(page.locator('[data-dialog]')).to_contain_text('衍生转换件')
+        page.locator('[data-service="withdraw-external-conversion"]').click()
+        expect(page.locator('[data-service="withdraw-external-conversion"]')).not_to_be_visible()
+        assert len([b for m,p,b in observed if m=='POST' and p.endswith('/withdraw')])==1
+        assert store.load(before['id'])==before and page.evaluate(DRAFT)==before
+        assert not director_routes.director_project_results(store,before['id'],output_root=output)['results']
+        assert len(list(output.rglob('*.mp4')))==1 and source.read_bytes()==source_bytes

@@ -1546,6 +1546,36 @@ def register_director_routes():
                                          request.match_info['request_id'], body['new_project_id'])
         return web.json_response(result)
 
+    @routes.post(PREFIX + "/external-takes/conversion-preview")
+    @guarded
+    async def external_conversion_preview(request):
+        from .director_external import conversion_preview
+        body = await request.json()
+        if not isinstance(body, dict) or set(body) != {"project_id", "asset_id"}:
+            raise ValueError("转换预览只接收已保存项目和视频素材的身份。")
+        return web.json_response(await asyncio.to_thread(
+            conversion_preview, get_store(), body["project_id"], body["asset_id"]))
+
+    @routes.get(PREFIX + "/external-takes/{project_id}/{take_id}/frame-map")
+    @guarded
+    async def external_conversion_frame_map(request):
+        from .director_external import conversion_map_file
+        import folder_paths
+        mapping = await asyncio.to_thread(conversion_map_file, get_store(), request.match_info["project_id"],
+                                          request.match_info["take_id"], folder_paths.get_output_directory())
+        return web.FileResponse(mapping, headers={"Content-Disposition": 'attachment; filename="source-frame-map.jsonl"'})
+
+    @routes.post(PREFIX + "/external-takes/{project_id}/{take_id}/withdraw")
+    @guarded
+    async def external_conversion_withdraw(request):
+        from .director_external import withdraw_conversion
+        body = await request.json()
+        if not isinstance(body, dict) or set(body) != {"receipt_sha256"}:
+            raise ValueError("撤回转换件需要选择该版本的保存回执。")
+        return web.json_response(await asyncio.to_thread(
+            withdraw_conversion, get_store(), request.match_info["project_id"], request.match_info["take_id"],
+            body["receipt_sha256"]))
+
     @routes.post(PREFIX + "/external-takes")
     @guarded
     async def register_external(request):
@@ -1554,11 +1584,12 @@ def register_director_routes():
         if request.content_length is not None and request.content_length > 2 * 1024**2:
             raise ValueError('外片登记请求超过2MiB')
         body = await request.json()
-        if not isinstance(body, dict) or set(body) != {'project', 'shot_id', 'asset_id', 'take_id', 'label', 'provenance_category'}:
+        fields = {'project', 'shot_id', 'asset_id', 'take_id', 'label', 'provenance_category'}
+        if not isinstance(body, dict) or set(body) not in (fields, fields | {'conversion'}):
             raise ValueError('外片登记字段不完整，不接受模型/seed等虚构生成配置')
         project = validate_project(body['project'])
         store, output_root = get_store(), folder_paths.get_output_directory()
-        value = {key: body[key] for key in ('shot_id', 'asset_id', 'take_id', 'label', 'provenance_category')}
+        value = {key: body[key] for key in set(body) - {'project'}}
         value.update(project_id=project['id'], expected_revision=project['revision'], project_sha256=browser_project_sha(project))
         try:
             result = await asyncio.to_thread(register_external_take, store, value, output_root)
