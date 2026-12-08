@@ -2,7 +2,7 @@
 
 用于 ComfyUI 的 MiniMax H3 视频与声音节点：参考图／音频、双采与长视频、人物口型、运镜编辑，以及可选高清后处理。
 
-简体中文 | [English](README_EN.md) · 当前版本：**1.109.0** · [更新日志](CHANGELOG.md)
+简体中文 | [English](README_EN.md) · 当前版本：**1.110.0** · [更新日志](CHANGELOG.md)
 
 本版新增可选 H3 动作增强节点，附单采与 Pika 6+3 示例。[版本说明](docs/RELEASE_1.108.0.md) · [22套已审创作工作流](examples/workflows/98-nov12-reviewed/README.md)
 
