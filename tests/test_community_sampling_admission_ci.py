@@ -54,13 +54,27 @@ class CommunityAdmission(unittest.TestCase):
     def set_review(self, row):
         (self.root / successor.RECORD).write_text(json.dumps(row), encoding="utf-8")
 
-    def test_live_exact_129_sites(self):
+    def test_live_exact_129_sites_plus_moback_input_posterior(self):
         report = gate.guard(ROOT, self.base)
         self.assertEqual(
             (report["status"], report["baseline_sites"], report["current_sites"],
              report["new_sites"], report["removed_sites"], report["reviewed_absent_root_alias_sites"]),
-            ("pass", 129, 129, 0, 0, 21),
+            ("pass", 130, 130, 0, 0, 21),
         )
+
+    def test_moback_posterior_and_turbo_schedule_are_bound(self):
+        for name, before, after in (
+            (successor.MOBACK_VAE, b"posterior.sample()", b"posterior.sample(None)"),
+            ("h3_t8/moback_vendor/runtime.py", b"LightX2VFourStep(device, shift=5)",
+             b"LightX2VFourStep(device, shift=6)"),
+        ):
+            with self.subTest(name=name), self.mutate(name):
+                target = self.root / name
+                data = target.read_bytes()
+                self.assertEqual(data.count(before), 1)
+                target.write_bytes(data.replace(before, after))
+                with self.assertRaisesRegex(ValueError, "MoBack reviewed source changed"):
+                    gate.guard(self.root, self.base)
 
     def test_current_tree_rejects_an_alternate_baseline(self):
         renamed = {**self.base, "scope": "not the reviewed historical baseline"}

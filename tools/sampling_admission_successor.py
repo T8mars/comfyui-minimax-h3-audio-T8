@@ -20,6 +20,22 @@ PARENT = "2820d285ce2b563008715a4a04b8b000727f3de7"
 REVIEW_SCOPE_SHA = "e3c2ea5abf70f7dc5af48342a35c55a4a60e1c1f06ef17399dc1aec3d332f283"
 KEYS = ("path", "symbol", "callee", "call_sha256")
 
+# v1.111.0 / 4b3ea34: this is the VAE posterior of the input video,
+# not an additional H3 sampler. Bind the encoder, the actual Turbo
+# schedule, and the postprocessing route, including calls outside discover().
+MOBACK_VAE = "h3_t8/moback_vendor/moback_core/models/vae.py"
+MOBACK_POSTERIOR = {
+    "path": MOBACK_VAE, "symbol": "encode_vae_video", "callee": "posterior.sample",
+    "call_sha256": "30a48c241cadfce551ce8716b338d6a8db19f21b48d7461e5a0f62a34ff5701b",
+}
+MOBACK_SOURCES = {
+    MOBACK_VAE: "17793dd83dfa5c46299607672a59837d6ae8464640e9e7348982b7d5125ab257",
+    "h3_t8/moback_vendor/moback_core/sampler.py": "1bdb3f1ff1ca3b5f09b74d51b47d49d9da537f76fc9ca40ce939a0b4a4347640",
+    "h3_t8/moback_vendor/runtime.py": "4cc5597b1824aad88e6225e05972a557d049c85992950f8b3a258f549d42a61b",
+    "h3_t8/moback.py": "7399b77b599e489c206ff6d454e4cadd854aef3a5c37af465e4979b6d5278aa4",
+    "h3_t8/nodes_moback.py": "1215150839a9c5a64d807f56b00a00dc2801227f8a5bf37d7a488677e6ed1e06",
+}
+
 
 def key(row):
     return tuple(row[k] for k in KEYS)
@@ -101,7 +117,10 @@ def effective_sites(row, sites):
     if (not prior <= seen or any(seen[k] != prior[k] for k in prior)
             or new & seen):
         raise ValueError("Community review cannot replace different sampling identities")
-    return [r for r in sites if key(r) not in prior] + row["reviewed_sites"]
+    reviewed = [r for r in sites if key(r) not in prior] + row["reviewed_sites"]
+    if any(r["path"] == MOBACK_VAE for r in reviewed):
+        raise ValueError("MoBack VAE must not replace a historical sampling identity")
+    return [*reviewed, MOBACK_POSTERIOR.copy()]
 
 
 def verify_inputs(root, row, graph, reaches):
@@ -114,6 +133,7 @@ def verify_inputs(root, row, graph, reaches):
         (row["history"], "Community historical fixture changed"),
         ({k: d["current"] for k, d in row["replacements"].items()}, "Community reviewed terminal source changed"),
         (row["additional_inputs"], "Community reviewed input changed"),
+        (MOBACK_SOURCES, "MoBack reviewed source changed"),
     ):
         for relative, digest in names.items():
             if sha256(_read(root, relative, error)).hexdigest() != digest:
