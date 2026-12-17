@@ -1,0 +1,13 @@
+# Minimal dependencies for ComfyUI-MoBack (reuses ComfyUI's existing PyTorch/Pillow/numpy).
+# On Linux CUDA, Triton is bundled with PyTorch.
+# On Windows, optional `triton-windows` accelerates VSA; otherwise MoBack automatically uses pure-PyTorch SDPA.
+transformers>=4.57.0
+# Manager installs one dependency at a time. Diffusers 0.40+ requires Hub 1.x, incompatible with Transformers 4.x.
+diffusers>=0.35.0,<0.40
+peft>=0.15.0
+accelerate>=1.0.0
+safetensors>=0.5.0
+av>=12.0.0
+imageio>=2.35.0
+imageio-ffmpeg>=0.5.0
+einops>=0.8.0

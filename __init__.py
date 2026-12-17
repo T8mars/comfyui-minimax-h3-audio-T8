@@ -510,8 +510,14 @@ class _MotionReferenceSteerExtension(_ReferenceIsolationExtension):
         return [*(await super().get_node_list()), *NODES]
 
 
+class _MoBackExtension(_MotionReferenceSteerExtension):
+    async def get_node_list(self):
+        from .nodes_moback import NODES
+        return [*(await super().get_node_list()), *NODES]
+
+
 def comfy_entrypoint():
-    return _MotionReferenceSteerExtension()
+    return _MoBackExtension()
 
 
 WEB_DIRECTORY = "./web"

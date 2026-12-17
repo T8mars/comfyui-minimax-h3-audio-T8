@@ -573,3 +573,17 @@ The optional long-reference comparison uses the separately installed upstream Co
 interface and separately acquired weights. No CodecOPSD/SelfLift source, codec binary,
 trained weights or reference media are included. The workflow research directory is
 excluded from the Comfy Registry archive. See [scope and external licenses](docs/H3_CODECOPSD_RESEARCH.md).
+
+## MoBack-Turbo background replacement and relighting
+
+The optional T8 MoBack nodes adapt [MoBack](https://github.com/Orange-3DV-Team/MoBack)
+and [ShaoDingBao/ComfyUI-MoBack](https://github.com/ShaoDingBao/ComfyUI-MoBack/tree/dea9942910ab5c14ba69bcf57b17f8b55cb15f0b)
+by Dingbao Shao and contributors. The private inference runtime and moback_core in
+`h3_t8/moback_vendor` are from commit dea9942910ab5c14ba69bcf57b17f8b55cb15f0b
+under [Apache-2.0](h3_t8/moback_vendor/LICENSE), including the retained
+[FastVideo license](h3_t8/moback_vendor/moback_core/ops/fastvideo/LICENSE).
+T8 changes: private packaging, short-lived model references in runtime.py,
+adapter-local PEFT dense LoRA compatibility in models/query.py, and independent
+V3 nodes, clip/audio handling and workflows. The public classes do not require
+the upstream plugin. No pretrained weights, demo footage or third-party model
+licenses are redistributed as part of this plugin.

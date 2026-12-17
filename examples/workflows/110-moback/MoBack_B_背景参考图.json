@@ -1,0 +1,309 @@
+{
+  "last_node_id": 8,
+  "last_link_id": 4,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "MiniMaxH3MoBackLoaderT8",
+      "pos": [
+        0,
+        0
+      ],
+      "size": [
+        385,
+        200
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "title": "01  ·  MoBack 模型  /  独立于 H3",
+      "properties": {
+        "Node name for S&R": "MiniMaxH3MoBackLoaderT8"
+      },
+      "widgets_values": [
+        "MoBack-Turbo",
+        "Qwen3-VL-8B-Instruct",
+        "Wan2.1_VAE.pth",
+        "(bundle)",
+        "(bundle)"
+      ],
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "moback_model",
+          "type": "T8_MOBACK_MODEL",
+          "slot_index": 0,
+          "links": [
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "LoadVideo",
+      "pos": [
+        0,
+        260
+      ],
+      "size": [
+        385,
+        310
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "title": "02  ·  载入待换景视频",
+      "properties": {
+        "Node name for S&R": "LoadVideo"
+      },
+      "widgets_values": [
+        "MoBack-source.mp4"
+      ],
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "VIDEO",
+          "type": "VIDEO",
+          "slot_index": 0,
+          "links": [
+            2
+          ]
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "MiniMaxH3MoBackEditT8",
+      "pos": [
+        455,
+        0
+      ],
+      "size": [
+        480,
+        690
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "title": "03  ·  背景参考图  /  Turbo 4 步",
+      "properties": {
+        "Node name for S&R": "MiniMaxH3MoBackEditT8"
+      },
+      "widgets_values": [
+        "B · 背景参考图",
+        "Use <Picture 1> as the new theater background. Relight the dancer with the stage lights and add grounded shadows on the wooden floor. Preserve her costume, identity, exact pose and movement.",
+        42,
+        "fixed",
+        49,
+        0,
+        1,
+        "0",
+        "strict",
+        "original",
+        896,
+        864,
+        480,
+        "auto",
+        "auto",
+        25.0
+      ],
+      "inputs": [
+        {
+          "name": "moback_model",
+          "type": "T8_MOBACK_MODEL",
+          "link": 1
+        },
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "link": 2
+        },
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "name": "reference_images",
+          "type": "IMAGE",
+          "link": 4
+        },
+        {
+          "name": "audio",
+          "type": "AUDIO",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "slot_index": 0,
+          "links": [
+            3
+          ]
+        },
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "slot_index": 1,
+          "links": []
+        },
+        {
+          "name": "fps",
+          "type": "FLOAT",
+          "slot_index": 2,
+          "links": []
+        },
+        {
+          "name": "report_json",
+          "type": "STRING",
+          "slot_index": 3,
+          "links": []
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "SaveVideo",
+      "pos": [
+        1010,
+        0
+      ],
+      "size": [
+        475,
+        445
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "title": "04  ·  保存成片",
+      "properties": {
+        "Node name for S&R": "SaveVideo"
+      },
+      "widgets_values": [
+        "video/T8-MoBack-B",
+        "auto",
+        "auto"
+      ],
+      "inputs": [
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "link": 3
+        }
+      ],
+      "outputs": [
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "slot_index": 0,
+          "links": []
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "LoadImage",
+      "pos": [
+        0,
+        635
+      ],
+      "size": [
+        385,
+        330
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "title": "参考素材  ·  背景参考图",
+      "properties": {
+        "Node name for S&R": "LoadImage"
+      },
+      "widgets_values": [
+        "MoBack-background.png",
+        "image"
+      ],
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "slot_index": 0,
+          "links": [
+            4
+          ]
+        },
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "slot_index": 1,
+          "links": []
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "Note",
+      "pos": [
+        1010,
+        515
+      ],
+      "size": [
+        475,
+        165
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "title": "使用提示  /  T8 MoBack",
+      "properties": {
+        "Node name for S&R": "Note"
+      },
+      "widgets_values": [
+        "加载不带人物的目标背景图，默认对应第 0 帧。多图请先按顺序合成 IMAGE 批次。\n示例取前 49 帧；短片请将 num_frames 设为 0。图片须与原片等尺寸，或选 resize。多图用原片帧号，如 0,24,48。H3 解码直连时，断开 video，接 images、audio 并填实际 fps。"
+      ],
+      "inputs": [],
+      "outputs": []
+    }
+  ],
+  "links": [
+    [
+      1,
+      1,
+      0,
+      3,
+      0,
+      "T8_MOBACK_MODEL"
+    ],
+    [
+      2,
+      2,
+      0,
+      3,
+      1,
+      "VIDEO"
+    ],
+    [
+      3,
+      3,
+      0,
+      4,
+      0,
+      "VIDEO"
+    ],
+    [
+      4,
+      5,
+      0,
+      3,
+      3,
+      "IMAGE"
+    ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {},
+  "version": 0.4
+}

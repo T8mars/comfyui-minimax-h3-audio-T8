@@ -1,4 +1,29 @@
 {
+  "moback_turbo_development": {
+    "status": "experimental_opt_in",
+    "nodes": [
+      "MiniMaxH3MoBackLoaderT8",
+      "MiniMaxH3MoBackAnchorsT8",
+      "MiniMaxH3MoBackEditT8"
+    ],
+    "preserved_registered_prefix": 843,
+    "registered_nodes": 846,
+    "guide": "docs/MOBACK.md",
+    "tasks": [
+      "text",
+      "background_images",
+      "edited_frames"
+    ],
+    "steps": [
+      "high",
+      "high",
+      "low",
+      "low"
+    ],
+    "backend": "MoBack-Turbo (standalone postprocess, not H3 weights)",
+    "source": "ShaoDingBao/ComfyUI-MoBack@dea9942910ab5c14ba69bcf57b17f8b55cb15f0b",
+    "human_quality_accepted": false
+  },
   "motion_reference_steer_development": {
     "status": "experimental_opt_in",
     "nodes": [
@@ -4697,7 +4722,10 @@
     "MiniMaxH3ReferenceIsolationEXPT8",
     "MiniMaxH3ReferenceIsolationAuditEXPT8",
     "MiniMaxH3MotionReferenceSteerEXPT8",
-    "MiniMaxH3MotionReferenceSteerAuditEXPT8"
+    "MiniMaxH3MotionReferenceSteerAuditEXPT8",
+    "MiniMaxH3MoBackLoaderT8",
+    "MiniMaxH3MoBackAnchorsT8",
+    "MiniMaxH3MoBackEditT8"
   ],
   "h3_memory_nodes_development_20260915": {
     "status": "v1.81.0 release implementation; independent implementation and fixed short validation complete",

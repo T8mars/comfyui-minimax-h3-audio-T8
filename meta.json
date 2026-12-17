@@ -1,4 +1,29 @@
 {
+  "moback_turbo_development": {
+    "status": "experimental_opt_in",
+    "nodes": [
+      "MiniMaxH3MoBackLoaderT8",
+      "MiniMaxH3MoBackAnchorsT8",
+      "MiniMaxH3MoBackEditT8"
+    ],
+    "preserved_registered_prefix": 843,
+    "registered_nodes": 846,
+    "guide": "docs/MOBACK.md",
+    "tasks": [
+      "text",
+      "background_images",
+      "edited_frames"
+    ],
+    "steps": [
+      "high",
+      "high",
+      "low",
+      "low"
+    ],
+    "backend": "MoBack-Turbo (standalone postprocess, not H3 weights)",
+    "source": "ShaoDingBao/ComfyUI-MoBack@dea9942910ab5c14ba69bcf57b17f8b55cb15f0b",
+    "human_quality_accepted": false
+  },
   "motion_reference_steer_development": {
     "status": "experimental_opt_in",
     "nodes": [
@@ -1615,7 +1640,7 @@
     ]
   },
   "name": "minimax-h3-audio-T8",
-  "version": "1.110.0",
+  "version": "1.111.0",
   "release_1_79_0": {
     "scope": "Dual-MODEL4+learned-upscale+4, KJ/Sol integration, official regular Topaz upscaling, R1 reliability, VDN upstream override coexistence",
     "qualification": "Reviewed two-segment8s prefix-lock sample accepted; old workflow defaults preserved.177 targetedCPU and62 VDN/Core checks passed; no GPU rerun for override gate removal.",

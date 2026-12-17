@@ -121,12 +121,14 @@ def test_live_registry_all_actual_schemas_are_unique_and_match_feature_metadata(
          ("MiniMaxH3ReferenceIsolationEXPT8", "MiniMaxH3ReferenceIsolationAuditEXPT8")),
         (package._MotionReferenceSteerExtension,
          ("MiniMaxH3MotionReferenceSteerEXPT8", "MiniMaxH3MotionReferenceSteerAuditEXPT8")),
+        (package._MoBackExtension,
+         ("MiniMaxH3MoBackLoaderT8", "MiniMaxH3MoBackAnchorsT8", "MiniMaxH3MoBackEditT8")),
     ):
         registered = asyncio.run(extension().get_node_list())
         assert registered[:len(previous)] == previous
         assert tuple(node.GET_SCHEMA().node_id for node in registered[len(previous):]) == appended_ids
         previous = registered
-    assert len(classes) == 843 and classes == previous
+    assert len(classes) == 846 and classes == previous
     assert ids[818] == "MiniMaxH3SpriteAtlasExportT8"
     for value in (features, metadata):
         selected = value["h21_working_tree_development"]
