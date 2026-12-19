@@ -188,6 +188,31 @@ def test_learned_upscale_preserves_joint_audio_and_resizes_only_video(monkeypatc
     assert unloads == [patcher]
 
 
+@pytest.mark.parametrize("mode", ["scale_by", "target_dimensions", "target_megapixels"])
+def test_odd_square_tie_uses_the_legal_nonshrinking_grid(monkeypatch, mode):
+    _patch_model_manager(monkeypatch, _ResizeNetwork())
+    source = _av_latent(25, 25)
+    result, w, h, raw = learned.learned_upscale_h3_av_latent(
+        source, "fixture", mode, 1., .16, 400, 400, "preserve_source",
+        1.05, "fp32", "offload_after",
+    )
+    video, audio = result["samples"].unbind()
+    assert (w, h) == (416, 416) and video.shape[-2:] == (26, 26)
+    assert result["noise_mask"].unbind()[0].shape == video.shape
+    assert audio is source["samples"].unbind()[1]
+    assert json.loads(raw)["geometry"]["effective_scale"] == pytest.approx(26 / 25)
+
+
+def test_learned_upscale_does_not_cast_predictions_back_to_integer(monkeypatch):
+    _patch_model_manager(monkeypatch, _ResizeNetwork())
+    data = {"samples": torch.ones(1, 24, 3, 4, 6, dtype=torch.int16)}
+    with pytest.raises(ValueError, match="samples"):
+        learned.learned_upscale_h3_av_latent(
+            data, "fixture", "scale_by", 2., .7, 640, 640, "preserve_source",
+            1.05, "fp32", "offload_after",
+        )
+
+
 def test_learned_upscale_accepts_native_pixel_space_set_latent_noise_mask(monkeypatch):
     patcher, unloads = _patch_model_manager(monkeypatch, _ResizeNetwork())
     latent = _av_latent(height=20, width=36)
@@ -461,6 +486,49 @@ def test_two_pass_audio_audit_rejects_missing_or_wrong_mask_contract():
     before.pop("noise_mask")
     with pytest.raises(ValueError, match="has no noise_mask"):
         learned.audit_two_pass_h3_audio(before, after, 0.0, True, 0.0)
+
+
+@pytest.mark.parametrize("strength", [0., .35, 1.])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32, torch.float64])
+def test_audio_lock_and_partial_masks_require_the_stored_strength(dtype, strength):
+    before = _av_latent(4, 6)
+    video_mask, audio_mask = before["noise_mask"].unbind()
+    audio_mask = torch.full_like(audio_mask, strength, dtype=dtype)
+    before["noise_mask"] = comfy.nested_tensor.NestedTensor((video_mask, audio_mask))
+    learned.audit_two_pass_h3_audio(before, before, strength, True, 0.)
+    audio_mask[..., 0] = torch.nextafter(audio_mask[..., 0], torch.full_like(audio_mask[..., 0], 1 - strength))
+    with pytest.raises(ValueError, match="expected_audio_strength"):
+        learned.audit_two_pass_h3_audio(before, before, strength, True, 0.)
+
+
+def test_subnormal_positive_audio_strength_is_not_silently_locked():
+    first = _av_latent(4, 6)
+    video, audio = first["samples"].unbind()
+    first["samples"] = comfy.nested_tensor.NestedTensor((video, audio.half()))
+    with pytest.raises(ValueError, match="strength"):
+        learned.reconcile_two_pass_h3_latent(first, _av_latent(4, 6), [], "auto", "first_pass", 1e-10)
+
+
+def test_negative_audio_mask_cannot_claim_a_locked_template():
+    template = _av_latent(4, 6, audio_mask=0.)
+    template["noise_mask"].unbind()[1][..., 0] = -1.
+    with pytest.raises(ValueError, match="audio noise_mask"):
+        learned.reconcile_two_pass_h3_latent(_av_latent(4, 6), template, [], "auto")
+
+
+@pytest.mark.parametrize("dtype", [torch.float64, torch.float32])
+def test_audio_audit_video_max_abs_measures_actual_finite_changes(dtype):
+    before = _av_latent(4, 6, audio_mask=0.)
+    video, audio = before["samples"].unbind()
+    value = 1.0 if dtype == torch.float64 else 3e38
+    video = torch.full_like(video, value, dtype=dtype)
+    changed = video + 1e-10 if dtype == torch.float64 else -video
+    before["samples"] = comfy.nested_tensor.NestedTensor((video, audio))
+    after = {"samples": comfy.nested_tensor.NestedTensor((changed, audio))}
+    _, raw = learned.audit_two_pass_h3_audio(before, after, 0., True, 0.)
+    report = json.loads(raw)
+    assert not report["video_exact_equal"]
+    assert report["video_max_abs"] == (changed.double() - video.double()).abs().amax().item()
 
 
 def test_reconcile_rejects_reference_shape_metadata_mismatch():

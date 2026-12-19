@@ -460,7 +460,13 @@ def _server_command(args: argparse.Namespace, run_root: Path) -> list[str]:
     ]
     if getattr(args, "lowvram", False):
         command.append("--lowvram")
-    if getattr(args, "use_sage_attention", False):
+    pytorch = getattr(args, "use_pytorch_cross_attention", False)
+    sage = getattr(args, "use_sage_attention", False)
+    if pytorch and sage:
+        raise ValueError("PyTorch and Sage attention are mutually exclusive in ComfyUI")
+    if pytorch:
+        command.append("--use-pytorch-cross-attention")
+    if sage:
         command.append("--use-sage-attention")
     if getattr(args, "disable_dynamic_vram", False):
         command.append("--disable-dynamic-vram")

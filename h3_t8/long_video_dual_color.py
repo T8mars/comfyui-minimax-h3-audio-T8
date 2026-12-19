@@ -1,11 +1,12 @@
 """Retry-safe RGB-only color correction against the actual accepted predecessor."""
 from collections import deque
+import hashlib
 import json
 import torch
 
 from .long_video import LONG_VIDEO_SCHEMA
 from .long_video_delivery import _resolve_inside, _sha256_file
-from .long_video_color_match_advanced import process_long_video_color_match
+from .long_video_color_match_advanced import _maximum_rgb_delta, process_long_video_color_match
 
 
 COLOR_MATCH_MODES = ('bounded_spatial_v2', 'bounded_spatial_temporal_exp', 'bounded_motion_color_exp')
@@ -51,9 +52,17 @@ def correct_dual_segment_color(frames, root, chain_id, segment_index, parent_can
     if mode == 'bounded_motion_color_exp' and payload['status'] != 'ABSTAIN_SCENE_CUT_OR_LARGE_COLOR_JUMP':
         from .long_video_motion_color import stabilize_local_motion_color
         output, payload['local_motion_stabilization'] = stabilize_local_motion_color(output, reference)
-        payload['maximum_total_rgb_delta'] = float((output[..., :3].float() - frames[..., :3].float()).abs().max())
         if payload['local_motion_stabilization']['applied']:
-            payload.update(applied=True, status='COLOR_MATCH_MOTION_LOCAL_APPLIED')
+            count = max(payload['transition_frames'], payload['temporal_stabilization']['frame_count'],
+                        payload['local_motion_stabilization']['frame_count'])
+            payload.update(applied=True, status='COLOR_MATCH_MOTION_LOCAL_APPLIED',
+                           source_identity=output is frames,
+                           maximum_total_rgb_delta=_maximum_rgb_delta(output, frames, count))
     payload.update(mode=mode, predecessor_candidate_id=parent_candidate_id,
         predecessor_video_sha256=previous['video_sha256'], state_policy='derive_from_verified_accepted_video_no_sidecar')
+    # The parent binding and optional motion pass are part of the returned report.
+    payload.pop('report_sha256')
+    payload['report_sha256'] = hashlib.sha256(
+        json.dumps(payload, sort_keys=True, allow_nan=False).encode('utf-8')
+    ).hexdigest()
     return output, payload

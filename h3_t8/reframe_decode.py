@@ -11,7 +11,8 @@ from .frame_grid import FPS
 
 def _at_tick(frame, start):
     return (frame.pts is not None and frame.time_base is not None
-            and abs(frame.pts * frame.time_base - start) <= frame.time_base)
+            and frame.time_base > 0
+            and abs(frame.pts * frame.time_base - start) <= frame.time_base / 2)
 
 
 def _float_pcm(frame, channels):
@@ -49,35 +50,47 @@ def decode_reframe_file(path):
         if len(container.streams.video) != 1 or len(container.streams.audio) > 1:
             raise ValueError("Exact ReFrame input needs one video stream and at most one selected audio stream")
         video = container.streams.video[0]
-        has_audio = bool(container.streams.audio)
+        stream = container.streams.audio[0] if container.streams.audio else None
+        rate = stream.sample_rate if stream is not None else None
+        channels = stream.channels if stream is not None else None
+        if stream is not None and (not rate or rate <= 0 or not channels or channels <= 0):
+            raise ValueError("Invalid ReFrame source PCM rate or channel count")
         if video.average_rate != FPS:
             raise ValueError("Exact ReFrame input must already be constant 24fps")
         if video.metadata.get("rotate", "0") not in ("", "0"):
             raise ValueError("Apply orientation to the staged ReFrame clip upstream")
-        for number, frame in enumerate(container.decode(video)):
-            if not _at_tick(frame, Fraction(number, FPS)):
-                raise ValueError(f"ReFrame source frame {number} is not on the zero-origin 24fps timeline")
-            local = frame.to_ndarray(format="rgb24")
-            if shape is not None and local.shape != shape:
-                raise ValueError(f"ReFrame source changes raster at frame {number}")
-            shape = local.shape
-            rgb.append(local)
+        # Read both tracks through one handle so replacing a staged path cannot mix two clips.
+        blocks, offset = [], 0
+        previous = None
+        tracks = [video] if stream is None else [video, stream]
+        for packet in container.demux(*tracks):
+            for frame in packet.decode():
+                if packet.stream.index == video.index:
+                    if getattr(frame, "rotation", 0) % 360:
+                        raise ValueError("Apply orientation to the staged ReFrame clip upstream")
+                    number = len(rgb)
+                    if (not _at_tick(frame, Fraction(number, FPS))
+                            or (previous is not None and frame.pts * frame.time_base <= previous)):
+                        raise ValueError(f"ReFrame source frame {number} is not on the zero-origin 24fps timeline")
+                    previous = frame.pts * frame.time_base
+                    local = frame.to_ndarray(format="rgb24")
+                    if shape is not None and local.shape != shape:
+                        raise ValueError(f"ReFrame source changes raster at frame {number}")
+                    shape = local.shape
+                    rgb.append(local)
+                else:
+                    if (not _at_tick(frame, Fraction(offset, rate))
+                            or frame.sample_rate != rate or frame.layout.nb_channels != channels):
+                        raise ValueError("Source PCM changes format or has a nonzero start/gap on the staged timeline")
+                    blocks.append(_float_pcm(frame, channels))
+                    offset += frame.samples
     if not rgb:
         raise ValueError("No ReFrame source frames decoded")
     images = torch.from_numpy(np.stack(rgb)).to(dtype=torch.float32).mul_(1.0 / 255.0)
     audio = None
-    if has_audio:
-        blocks, offset = [], 0
-        with av.open(str(path), mode="r") as container:
-            stream = container.streams.audio[0]
-            for frame in container.decode(stream):
-                if (not _at_tick(frame, Fraction(offset, stream.sample_rate))
-                        or frame.sample_rate != stream.sample_rate or frame.layout.nb_channels != stream.channels):
-                    raise ValueError("Source PCM changes format or has a nonzero start/gap on the staged timeline")
-                blocks.append(_float_pcm(frame, stream.channels))
-                offset += frame.samples
+    if stream is not None:
         if not blocks:
             raise ValueError("Source audio track has no decodable PCM")
         waveform = np.ascontiguousarray(np.concatenate(blocks, axis=0).T)
-        audio = {"waveform": torch.from_numpy(waveform)[None], "sample_rate": stream.sample_rate}
+        audio = {"waveform": torch.from_numpy(waveform)[None], "sample_rate": rate}
     return images, audio, float(FPS)

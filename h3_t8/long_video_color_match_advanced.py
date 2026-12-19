@@ -270,6 +270,29 @@ def _fade_weights(
     return weights
 
 
+def _bounded_rgb_add(source: torch.Tensor, delta: torch.Tensor, limit: torch.Tensor) -> torch.Tensor:
+    """Keep a bounded float32 correction bounded after storage in the IMAGE dtype."""
+    corrected = (source + delta).clamp(0.0, 1.0).to(source.dtype)
+    if source.dtype in (torch.float16, torch.bfloat16):
+        # Rounding to nearest can overshoot by half a step. Move just those
+        # samples one representable value toward their unmodified source.
+        over = (corrected.float() - source.float()).abs() > limit
+        corrected = torch.where(over, torch.nextafter(corrected, source), corrected)
+    return corrected
+
+
+def _maximum_rgb_delta(output: torch.Tensor, frames: torch.Tensor, count: int) -> float:
+    """Measure stored RGB samples over the affected prefix, not a full-video copy."""
+    if output is frames:
+        return 0.0
+    dtype = torch.float64 if frames.dtype == torch.float64 else torch.float32
+    peaks = [
+        (after.to(dtype) - before.to(dtype)).abs().max()
+        for after, before in zip(output[:count, ..., :3], frames[:count, ..., :3])
+    ]
+    return float(torch.stack(peaks).max()) if peaks else 0.0
+
+
 def _temporal_rgb_stabilize(
     frames: torch.Tensor,
     reference_rgb_means: torch.Tensor,
@@ -296,8 +319,8 @@ def _temporal_rgb_stabilize(
     if affected < 1 or reference_count < 1 or float(temporal_maximum_offset) == 0.0:
         return frames, report
 
-    source = frames[:affected, ..., :3].float()
-    source_means = source.mean(dim=(1, 2))
+    source = frames[:affected, ..., :3]
+    source_means = source.float().mean(dim=(1, 2))
     reference_means = reference_rgb_means[-reference_count:].to(
         device=frames.device, dtype=torch.float32
     )
@@ -321,17 +344,21 @@ def _temporal_rgb_stabilize(
         dtype=torch.float32,
     )
     applied_delta = correction * weights[:, None]
-    output = frames.clone()
-    output[:affected, ..., :3] = (
-        source + applied_delta[:, None, None, :]
-    ).clamp(0.0, 1.0).to(dtype=frames.dtype)
+    corrected = _bounded_rgb_add(
+        source, applied_delta[:, None, None, :],
+        float(temporal_maximum_offset) * weights[:, None, None, None],
+    )
+    maximum_delta = _maximum_rgb_delta(corrected, source, affected)
+    output = frames
+    if maximum_delta > 0.0:
+        output = frames.clone()
+        output[:affected, ..., :3] = corrected
 
     before_series = torch.cat((reference_means[-1:], source_means), dim=0)
-    after_means = output[:affected, ..., :3].float().mean(dim=(1, 2))
+    after_means = corrected.float().mean(dim=(1, 2))
     after_series = torch.cat((reference_means[-1:], after_means), dim=0)
     before_jump = float((before_series[1:] - before_series[:-1]).abs().max())
     after_jump = float((after_series[1:] - after_series[:-1]).abs().max())
-    maximum_delta = float(applied_delta.abs().max())
     report.update(
         applied=maximum_delta > 0.0,
         maximum_applied_rgb_delta=maximum_delta,
@@ -375,7 +402,10 @@ def _vector(tensor: torch.Tensor) -> list[float]:
 
 
 def _safe_std_ratio(numerator: torch.Tensor, denominator: torch.Tensor) -> torch.Tensor:
-    return numerator / denominator.clamp_min(MOMENT_EPSILON)
+    # Two flat channels have no contrast mismatch. Treating 0/0 as zero
+    # would trigger a spurious 0.85 scale on detail later in the fade.
+    flat = (numerator <= MOMENT_EPSILON) & (denominator <= MOMENT_EPSILON)
+    return torch.where(flat, 1.0, numerator / denominator.clamp_min(MOMENT_EPSILON))
 
 
 def process_long_video_color_match(
@@ -398,8 +428,9 @@ def process_long_video_color_match(
     _reference_frames: torch.Tensor | None = None,
     _persist_state: bool = True,
 ) -> tuple[torch.Tensor, str, str]:
-    if not isinstance(frames, torch.Tensor) or frames.ndim != 4 or frames.shape[-1] < 3:
-        raise ValueError("frames must be an IMAGE batch [T,H,W,C>=3]")
+    if (not isinstance(frames, torch.Tensor) or frames.ndim != 4 or frames.shape[-1] < 3
+            or not frames.is_floating_point() or min(frames.shape[1:3]) < 1):
+        raise ValueError("frames must be a floating-point IMAGE batch [T,H,W,C>=3] with nonempty canvas")
     if int(frames.shape[0]) < 1:
         raise ValueError("Color Match requires at least one output frame")
     safe_chain = sanitize_chain_id(chain_id)
@@ -478,8 +509,10 @@ def process_long_video_color_match(
                 reference, _metadata = _load_reference(reference_path, chain_id=safe_chain,
                     source_segment_index=segment_index - 1, width=int(frames.shape[2]), height=int(frames.shape[1]))
             else:
-                if (_reference_frames.ndim != 4 or len(_reference_frames) < 1
-                        or _reference_frames.shape[1:] != frames.shape[1:]
+                if (not isinstance(_reference_frames, torch.Tensor)
+                        or _reference_frames.ndim != 4 or len(_reference_frames) < 1
+                        or not _reference_frames.is_floating_point() or _reference_frames.shape[-1] < 3
+                        or _reference_frames.shape[1:3] != frames.shape[1:3]
                         or not torch.isfinite(_reference_frames).all()
                         or _reference_frames.min() < 0 or _reference_frames.max() > 1):
                     raise ValueError('Accepted RGB reference has incompatible geometry or SDR values')
@@ -523,16 +556,9 @@ def process_long_video_color_match(
             material_jump = max(jump_before, spatial_jump_before, moment_jump)
             if jump_before >= float(scene_cut_threshold):
                 status = "ABSTAIN_SCENE_CUT_OR_LARGE_COLOR_JUMP"
-                jump_after = jump_before
-                spatial_jump_after = spatial_jump_before
-                lab_mean_jump_after = lab_mean_jump_before
-                lab_std_ratio_after = lab_std_ratio_before
-            elif material_jump <= float(minimum_jump) or float(strength) == 0.0:
+            elif (material_jump <= float(minimum_jump) or float(strength) == 0.0
+                    or float(maximum_offset) == 0.0):
                 status = "NO_MATERIAL_COLOR_JUMP_SOURCE_IDENTITY"
-                jump_after = jump_before
-                spatial_jump_after = spatial_jump_before
-                lab_mean_jump_after = lab_mean_jump_before
-                lab_std_ratio_after = lab_std_ratio_before
             else:
                 spatial_residual = (
                     ref_thumbnail
@@ -556,7 +582,8 @@ def process_long_video_color_match(
                 processed_channels = 0
                 affected = min(int(frames.shape[0]), transition_frames)
                 for frame_index in range(affected):
-                    source_rgb = frames[frame_index : frame_index + 1, ..., :3].float()
+                    original = frames[frame_index : frame_index + 1, ..., :3]
+                    source_rgb = original.float()
                     globally_matched = _global_lab_transform(
                         source_rgb, lab_scale, lab_offset
                     )
@@ -570,33 +597,17 @@ def process_long_video_color_match(
                     bounded_delta = raw_delta.clamp(
                         -float(maximum_offset), float(maximum_offset)
                     )
-                    maximum_total_rgb_delta = max(
-                        maximum_total_rgb_delta, float(bounded_delta.abs().max())
+                    candidate[frame_index : frame_index + 1, ..., :3] = _bounded_rgb_add(
+                        original, weights[frame_index] * bounded_delta,
+                        weights[frame_index] * float(maximum_offset),
                     )
-                    corrected = (
-                        source_rgb
-                        + weights[frame_index].float() * bounded_delta
-                    ).clamp(0.0, 1.0)
-                    candidate[frame_index : frame_index + 1, ..., :3] = corrected.to(
-                        dtype=frames.dtype
-                    )
-                output = candidate
-                output_stats = _frame_statistics(output[:compare_count, ..., :3])
-                output_rgb_mean = output_stats["rgb_means"].mean(dim=0)
-                effective_rgb_offset = output_rgb_mean - current_rgb_mean
-                jump_after = float((output_rgb_mean - ref_rgb_mean).abs().max())
-                spatial_jump_after = float(
-                    (output_stats["rgb_thumbnail"] - ref_thumbnail).abs().max()
-                )
-                lab_mean_jump_after = output_stats["lab_mean"] - ref_lab_mean
-                lab_std_ratio_after = _safe_std_ratio(
-                    output_stats["lab_std"], ref_lab_std
-                )
+                maximum_total_rgb_delta = _maximum_rgb_delta(candidate, frames, affected)
+                applied = maximum_total_rgb_delta > 0.0
+                output = candidate if applied else frames
                 clamped_channel_fraction = (
                     clamped_channels / processed_channels if processed_channels else 0.0
                 )
-                applied = True
-                status = "COLOR_MATCH_APPLIED"
+                status = "COLOR_MATCH_APPLIED" if applied else "NO_MATERIAL_COLOR_JUMP_SOURCE_IDENTITY"
             if (bool(temporal_stabilization)
                     and status != "ABSTAIN_SCENE_CUT_OR_LARGE_COLOR_JUMP"):
                 output, temporal_report = _temporal_rgb_stabilize(
@@ -609,9 +620,27 @@ def process_long_video_color_match(
                 if temporal_report["applied"]:
                     applied = True
                     status = "COLOR_MATCH_TEMPORAL_STABILIZATION_APPLIED"
-                    maximum_total_rgb_delta = float(
-                        (output[..., :3].float() - frames[..., :3].float()).abs().max()
+                    maximum_total_rgb_delta = _maximum_rgb_delta(
+                        output, frames, max(transition_frames, temporal_frames)
                     )
+            if applied:
+                # Measure the delivered head after both spatial and temporal stages.
+                output_stats = _frame_statistics(output[:compare_count, ..., :3])
+                output_rgb_mean = output_stats["rgb_means"].mean(dim=0)
+                effective_rgb_offset = output_rgb_mean - current_rgb_mean
+                jump_after = float((output_rgb_mean - ref_rgb_mean).abs().max())
+                spatial_jump_after = float(
+                    (output_stats["rgb_thumbnail"] - ref_thumbnail).abs().max()
+                )
+                lab_mean_jump_after = output_stats["lab_mean"] - ref_lab_mean
+                lab_std_ratio_after = _safe_std_ratio(
+                    output_stats["lab_std"], ref_lab_std
+                )
+            else:
+                jump_after = jump_before
+                spatial_jump_after = spatial_jump_before
+                lab_mean_jump_after = lab_mean_jump_before
+                lab_std_ratio_after = lab_std_ratio_before
     elif not bool(enabled):
         status = "REFERENCE_INITIALIZED_COLOR_MATCH_DISABLED"
 

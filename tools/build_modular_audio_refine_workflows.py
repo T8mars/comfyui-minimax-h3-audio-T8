@@ -30,7 +30,8 @@ NON_EXECUTABLE = {"MarkdownNote", "VHS_VideoCombine"}
 WIDGET_TYPES = {"STRING", "INT", "FLOAT", "BOOLEAN", "COMBO"}
 UI_ONLY_TRAILING_WIDGETS = {"RandomNoise": 1, "LoadImage": 1}
 KNOWN_NEW_TRAILING_DEFAULTS = {
-    "CreateVideo": {("codec",), ("color_space", "codec")},
+    "CreateVideo": {("codec",), ("color_space", "codec"), ("chroma_subsampling", "codec"),
+                    ("color_space", "chroma_subsampling", "codec")},
     "MiniMaxH3AudioConditioningT8": {("allow_above_reference_area",)},
 }
 
@@ -300,6 +301,19 @@ def split_api(frontend, node_info):
         else:
             if not isinstance(values, list):
                 values = [values]
+            # Core inserted chroma_subsampling *before* codec. Four-widget
+            # legacy exports include the codec even when its value is "none",
+            # also a valid chroma choice. Never shift a named or full new input.
+            if (kind == "CreateVideo" and len(values) == 4
+                    and widget_names == ["fps", "bit_depth", "color_space", "chroma_subsampling", "codec"]
+                    and isinstance(values[0], (int, float)) and values[1] in ("auto", 8, 10)):
+                codec, options = fields["codec"]
+                choices = options.get("options", ()) if isinstance(codec, str) else codec
+                if values[3] in (choices or ("none", "auto")):
+                    chroma = fields["chroma_subsampling"][1].get("default")
+                    if chroma is None:
+                        raise ValueError("Missing current Core default for CreateVideo.chroma_subsampling")
+                    values = [*values[:3], chroma, values[3]]
             extra = UI_ONLY_TRAILING_WIDGETS.get(kind, 0)
             if kind == "SaveVideo" and 1 <= len(values) <= 3:
                 names = ["filename_prefix", "format", "codec"][:len(values)]
@@ -308,6 +322,13 @@ def split_api(frontend, node_info):
                     raise ValueError("SaveVideo dynamic format widget no longer exists")
             elif len(values) == len(widget_names):
                 names = widget_names
+            elif (kind == "CreateVideo" and len(values) in (2, 3)
+                  and widget_names[:2] == ["fps", "bit_depth"]
+                  and isinstance(values[0], (int, float)) and values[1] in ("auto", 8, 10)
+                  and tuple(widget_names[len(values):]) in KNOWN_NEW_TRAILING_DEFAULTS[kind]):
+                # Saved FPS/depth placeholders remain in the list even when
+                # both widgets have links. Apply those links by name below.
+                names = widget_names[:len(values)]
             elif len(values) == len([name for name in widget_names if name not in connected]):
                 names = [name for name in widget_names if name not in connected]
             elif (len(values) < len(widget_names) and

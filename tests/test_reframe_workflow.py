@@ -87,7 +87,7 @@ def test_malformed_or_empty_plates_do_not_silently_expand_edit(issue):
         prepare_reframe_plate(rgb, hole, fps)
 
 
-def test_real_lossless_master_and_unmodified_original_pcm(tmp_path):
+def test_real_lossless_master_and_unmodified_original_pcm(tmp_path, monkeypatch):
     rgb, hole, blend, protect = plates()
     plate = prepare_reframe_plate(rgb, hole, 24, blend, protect)
     decoded = torch.full_like(rgb, .8)
@@ -113,7 +113,17 @@ def test_real_lossless_master_and_unmodified_original_pcm(tmp_path):
                               frozen_pcm[0].T.contiguous().numpy().ravel())
     with av.open(str(Path(result)/"review.mp4")) as f:
         assert len(list(f.decode(video=0))) == 5
+    # The name may be replaced between opens; RGB and PCM must share a single demuxer.
+    opens = []
+    original_open = av.open
+
+    def counted_open(*args, **kwargs):
+        opens.append(args[0])
+        return original_open(*args, **kwargs)
+
+    monkeypatch.setattr(av, "open", counted_open)
     exact, a, fps = decode_reframe_file(result/"master.mkv")
+    assert len(opens) == 1
     assert fps == 24 and a["sample_rate"] == 48000 and torch.equal(a["waveform"], frozen_pcm)
     assert np.array_equal((exact[0] * 255).round().byte().numpy(), picture)
 
@@ -124,3 +134,91 @@ def test_bad_decoder_length_never_publishes(tmp_path):
     with pytest.raises(ValueError, match="matching RGB"):
         list(iter_reframed_rgb(plate, rgb[:4]))
     assert not list(tmp_path.iterdir())
+
+
+def _small_plate():
+    rgb = torch.ones(5, 64, 64, 3)
+    hole = torch.zeros(5, 64, 64)
+    hole[:, 0, 0] = 1
+    return rgb, hole
+
+
+def test_source_ownership_survives_upstream_buffer_reuse():
+    rgb, hole = _small_plate()
+    plate = prepare_reframe_plate(rgb, hole, 24)
+    rgb.zero_()
+    restored = torch.stack(list(iter_reframed_rgb(plate, torch.zeros_like(rgb))))
+    assert restored[~plate.holes].eq(1).all() and restored[plate.holes].eq(0).all()
+
+
+def test_native_conditioning_is_not_a_writable_alias():
+    rgb, hole = _small_plate()
+    plate = prepare_reframe_plate(rgb, hole, 24)
+    expected = plate.model_plate.clone()
+    conditioning_inputs(plate, 64).zero_()
+    assert torch.equal(plate.model_plate, expected)
+
+
+@pytest.mark.parametrize("kind", ["hole", "preserve", "blend", "rgb", "imaginary"])
+def test_check_source_precision_before_float32_conversion(kind):
+    rgb, hole = _small_plate()
+    precise = hole.double()
+    precise[0, 0, 0] = 1 - 2**-30
+    kwargs = {}
+    if kind == "hole":
+        hole = precise
+    elif kind == "imaginary":
+        hole = hole + 1j
+    elif kind == "preserve":
+        kwargs["preserve_mask"] = precise
+    elif kind == "blend":
+        kwargs["blend_alpha"] = hole.double() + 2**-30
+    else:
+        rgb = rgb.double() + 2**-30
+    with pytest.raises(ValueError):
+        prepare_reframe_plate(rgb, hole, 24, **kwargs)
+
+
+def test_nonfloating_vae_latent_cannot_drive_diffusion():
+    rgb, hole = _small_plate()
+    plate = prepare_reframe_plate(rgb, hole.bool(), 24)
+    inputs, _ = empty_av_latent(64, 64, 5)
+
+    class IntegerVAE:
+        def encode(self, images):
+            return torch.ones_like(nested_av_parts(inputs)[0], dtype=torch.int32)
+
+    with pytest.raises(ValueError, match="VAE latent"):
+        bind_reframe_latent(plate, inputs, IntegerVAE())
+
+
+@pytest.mark.parametrize("rate", [24, 48000])
+def test_time_grid_rounds_to_nearest_tick_but_not_a_whole_tick(rate):
+    from types import SimpleNamespace
+    from h3_audio_t8_pkg.reframe_decode import _at_tick
+
+    stamp = SimpleNamespace(pts=42, time_base=Fraction(1, 1000))
+    assert _at_tick(stamp, Fraction(1, 24))
+    assert _at_tick(stamp, Fraction(83, 2000))  # exact tie
+    assert not _at_tick(SimpleNamespace(pts=1, time_base=Fraction(1, rate)), Fraction(0))
+    assert not _at_tick(SimpleNamespace(pts=0, time_base=Fraction(0)), Fraction(0))
+    assert not _at_tick(SimpleNamespace(pts=41, time_base=Fraction(1, 1000)), Fraction(1, 24))
+
+
+def test_reframe_rejects_display_matrix_rotation(tmp_path):
+    if not hasattr(av.video.stream.VideoStream, "set_display_rotation") or not hasattr(av.VideoFrame, "rotation"):
+        pytest.skip("Writing and reading display matrices requires modern PyAV")
+    path = tmp_path / "turned.mp4"
+    with av.open(str(path), "w") as out:
+        stream = out.add_stream("mpeg4", rate=24)
+        stream.width, stream.height = 64, 32
+        stream.set_display_rotation(90)
+        for i in range(5):
+            frame = av.VideoFrame.from_ndarray(np.full((32, 64, 3), i, np.uint8), format="rgb24")
+            frame.pts = i
+            out.mux(stream.encode(frame))
+        out.mux(stream.encode())
+    with av.open(str(path), "r") as source:
+        assert next(source.decode(video=0)).rotation % 360 != 0
+    with pytest.raises(ValueError, match="orientation"):
+        decode_reframe_file(path)

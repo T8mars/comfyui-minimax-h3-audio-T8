@@ -370,6 +370,42 @@ def test_single_refine_relay_has_independent_checkpoint_and_disabled_tail_lora()
     assert first_lora["widgets_values"][0] != "refine-only-lora.safetensors"
 
 
+@pytest.mark.parametrize("values, chroma, codec", [
+    ([24., 8], "auto", "none"),
+    ([24., 8, "sRGB"], "auto", "none"),
+    ([24., 8, "sRGB", "none"], "auto", "none"),
+    ([24., 8, "sRGB", "h264"], "auto", "h264"),
+    ([24., 8, "sRGB", "422"], "422", "none"),
+    ([24., 8, "sRGB", "none", "h264"], "none", "h264"),
+    ({"fps": 24., "bit_depth": 8, "color_space": "sRGB", "chroma_subsampling": "none", "codec": "auto"},
+     "none", "auto"),
+])
+def test_create_video_codec_stays_named_across_chroma_insertion(values, chroma, codec):
+    schema = {"CreateVideo": {"required": {"fps": ["FLOAT", {}]}, "optional": {
+        "bit_depth": ["COMBO", {}], "color_space": ["COMBO", {"default": "sRGB"}],
+        "chroma_subsampling": ["COMBO", {"default": "auto"}],
+        "codec": ["COMBO", {"default": "none", "options": ["none", "auto", "h264"]}]}}}
+    graph = {"nodes": [{"id": 1, "type": "CreateVideo", "widgets_values": values}], "links": []}
+    old = deepcopy(graph)
+    assert split_api(graph, schema)["1"]["inputs"] == {
+        "fps": 24., "bit_depth": 8, "color_space": "sRGB", "codec": codec, "chroma_subsampling": chroma}
+    assert graph == old
+
+
+def test_linked_fps_and_bit_depth_do_not_shift_legacy_create_video_color():
+    info = {"Provider": {}, "CreateVideo": {"required": {"fps": ["FLOAT", {}]}, "optional": {
+        "bit_depth": ["COMBO", {}], "color_space": ["COMBO", {"default": "sRGB"}],
+        "chroma_subsampling": ["COMBO", {"default": "auto"}], "codec": ["COMBO", {"default": "none"}]}}}
+    graph = {"nodes": [
+        {"id": 1, "type": "Provider"},
+        {"id": 2, "type": "CreateVideo", "widgets_values": [24, 8, "sRGB"],
+         "inputs": [{"name": "fps", "link": 10}, {"name": "bit_depth", "link": 11}]}],
+        "links": [[10, 1, 0, 2, 0, "FLOAT"], [11, 1, 1, 2, 1, "COMBO"]]}
+    assert split_api(graph, info)["2"]["inputs"] == {
+        "fps": ["1", 0], "bit_depth": ["1", 1], "color_space": "sRGB",
+        "chroma_subsampling": "auto", "codec": "none"}
+
+
 def test_audio_refine_api_conversion_preserves_legacy_widgets_and_new_core_defaults():
     frontend = {"nodes": [
         {"id": 1, "type": "CreateVideo", "widgets_values": [24.0, 8], "inputs": []},

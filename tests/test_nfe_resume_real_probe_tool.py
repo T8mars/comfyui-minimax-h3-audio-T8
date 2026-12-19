@@ -258,6 +258,19 @@ def test_isolated_server_command_uses_private_in_memory_database(tmp_path):
     assert "--reserve-vram" in command
 
 
+def test_probe_attention_backend_is_explicit_and_exclusive(tmp_path):
+    tool = _load_tool()
+    args = tool.parse_args(["--comfy-root", str(tmp_path), "--python", sys.executable])
+    for torch_flag, sage_flag in [(False, False), (True, False), (False, True)]:
+        args.use_pytorch_cross_attention, args.use_sage_attention = torch_flag, sage_flag
+        cmd = tool._server_command(args, tmp_path)
+        assert cmd.count("--use-pytorch-cross-attention") == int(torch_flag)
+        assert cmd.count("--use-sage-attention") == int(sage_flag)
+    args.use_pytorch_cross_attention = args.use_sage_attention = True
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        tool._server_command(args, tmp_path)
+
+
 def test_isolated_server_command_can_append_a_scoped_audit_node_whitelist(tmp_path):
     tool = _load_tool()
     args = tool.parse_args(

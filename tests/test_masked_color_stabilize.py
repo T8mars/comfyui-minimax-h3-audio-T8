@@ -313,3 +313,23 @@ def test_source_recolour_input_and_schema_are_explicit_not_silent_texture_substi
         if i.id == "detail_source"
     )
     assert option.optional and option.default == "generated"
+
+
+def test_already_matched_mask_avoids_a_lossy_lab_roundtrip():
+    generated, _, mask, _ = fixture()
+    generated = generated.double() + 1e-10
+    result, receipt = stabilize_masked_color(generated, generated, mask, generated[:1])
+    assert torch.equal(result, generated)
+    assert result is generated and not json.loads(receipt)["applied"]
+
+
+def test_zero_reference_shift_source_recolour_copies_exact_source_not_generated():
+    generated, source, mask, _ = fixture()
+    generated = generated.double()
+    source = source.double() + 1e-10
+    result, receipt = stabilize_masked_color(
+        generated, source, mask * 0.5, source[:1], detail_source="source_recolour"
+    )
+    assert json.loads(receipt)["applied"]
+    assert torch.equal(result[mask > 0], source[mask > 0])
+    assert torch.equal(result[mask == 0], generated[mask == 0])

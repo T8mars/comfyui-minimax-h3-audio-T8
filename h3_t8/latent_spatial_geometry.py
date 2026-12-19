@@ -25,10 +25,16 @@ def video_audio(samples, label="samples"):
     if getattr(samples, "is_nested", False):
         from .latent_upscale import _nested_parts
 
-        return _nested_parts(samples, label)
-    if not isinstance(samples, torch.Tensor) or samples.ndim != 5:
+        video, audio = _nested_parts(samples, label)
+        if not audio.numel() or not audio.is_floating_point() or audio.shape[0] != video.shape[0]:
+            raise ValueError(f"{label} 需要与视频同批次的非空浮点音频 latent")
+    elif isinstance(samples, torch.Tensor) and samples.ndim == 5:
+        video, audio = samples, None
+    else:
         raise ValueError(f"{label} 必须是 H3 纯视频 [B,C,T,H,W] 或 Nested AV")
-    return samples, None
+    if not video.numel() or not video.is_floating_point():
+        raise ValueError(f"{label} 需要非空浮点视频 latent")
+    return video, audio
 
 
 def repack(video, audio):
@@ -230,6 +236,16 @@ def transform_mask(mask, plan, *, pad_fill=1.0):
     ), "planned_latent_nearest_exact"
 
 
+def nested_mask_parts(value):
+    """Native SetLatentNoiseMask may use [frames,1,H,W], unlike 5D video samples."""
+    if not getattr(value, "is_nested", False):
+        raise ValueError("noise_mask must be a nested H3 video/audio tensor")
+    parts = tuple(value.unbind())
+    if len(parts) != 2 or not all(isinstance(part, torch.Tensor) for part in parts):
+        raise ValueError("noise_mask must contain exactly video and audio tensors")
+    return parts
+
+
 def resized_noise_mask(latent, audio, plan, height, width, video_shape):
     mask = latent.get("noise_mask")
     if mask is None:
@@ -238,11 +254,14 @@ def resized_noise_mask(latent, audio, plan, height, width, video_shape):
     if nested != (audio is not None):
         raise ValueError("noise_mask 的纯视频 / Nested AV 结构与 samples 不一致")
     if nested:
-        from .learned_latent_upscale_advanced import _nested_mask_parts
-
-        video_mask, audio_mask = _nested_mask_parts(mask)
+        video_mask, audio_mask = nested_mask_parts(mask)
     else:
         video_mask, audio_mask = mask, None
+    if not isinstance(video_mask, torch.Tensor) or not 2 <= video_mask.ndim <= 5:
+        raise ValueError("Video noise_mask must be a spatial tensor of rank 2 through 5")
+    for part in (video_mask, audio_mask):
+        if part is not None and (not part.numel() or not torch.isfinite(part).all()):
+            raise ValueError("H3 noise_mask is empty or contains NaN or Inf")
     if plan is not None:
         resized, status = transform_mask(video_mask, plan)
     else:
@@ -326,12 +345,22 @@ def conditioning_for_plan(positive, plan, *, canvas_refs=False):
     return output, count
 
 
+def conditioning_applied(positive, plan):
+    """Untagged conditioning may already be rebuilt at high resolution."""
+    tags = [entry[1].get(APPLIED) for entry in positive]
+    if all(tag is None for tag in tags):
+        return False
+    if plan is None or not all(tag == plan["sha256"] for tag in tags):
+        raise ValueError("二采条件没有统一使用本次空间计划")
+    return True
+
+
 def ensure_conditioning(positive, plan):
     if positive is None:
         return None
-    tags = [entry[1].get(APPLIED) for entry in positive]
-    if all(tag is None for tag in tags):
+    if not conditioning_applied(positive, plan):
         return conditioning_for_plan(positive, plan)[0]
-    if not all(tag == plan["sha256"] for tag in tags):
-        raise ValueError("二采条件没有统一使用本次空间计划")
+    from .learned_latent_upscale_advanced import _validate_conditioning_spatial_contract
+
+    _validate_conditioning_spatial_contract(positive, *plan["target_hw"])
     return positive

@@ -128,3 +128,27 @@ def test_gamut_boundaries_and_auxiliary_channel_are_safe():
     assert torch.equal(output[..., 3:], source[..., 3:])
     assert report['maximum_applied_luma_delta'] <= .006001
     assert report['maximum_applied_chroma_delta'] <= .004001
+
+
+def test_motion_zero_confidence_border_keeps_original_double_samples():
+    source = textured().double() + 1e-10
+    source[1, 12:52, 8:30, 0] += .02
+    source[1, 12:52, 34:56, 0] -= .02
+    output, report = mc.stabilize_local_motion_color(source, source[-5:])
+    assert report['applied']
+    assert torch.equal(output[1, [0, -1]], source[1, [0, -1]])
+    assert torch.equal(output[1, :, [0, -1]], source[1, :, [0, -1]])
+
+
+@pytest.mark.parametrize('dtype', [torch.float16, torch.bfloat16])
+def test_motion_luma_chroma_limits_apply_after_quantization(dtype):
+    source = textured().to(dtype)
+    source[1, 12:52, 8:30, 0] += .02
+    source[1, 12:52, 34:56, 0] -= .02
+    output, report = mc.stabilize_local_motion_color(source, source[-5:])
+    actual = (output.float() - source.float()).numpy()
+    opponent = mc._opponent(actual)
+    assert report['applied'] and output.dtype == dtype
+    assert np.abs(actual).max() <= .008001
+    assert np.abs(opponent[..., 0]).max() <= .006001
+    assert np.abs(opponent[..., 1:]).max() <= .004001

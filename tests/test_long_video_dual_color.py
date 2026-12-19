@@ -44,8 +44,10 @@ def accepted(tmp_path):
         stream.codec_context.thread_count = 1
         for _ in range(8):
             frame = av.VideoFrame.from_ndarray(np.full((32, 32, 3), 102, np.uint8), format='rgb24')
-            for packet in stream.encode(frame): container.mux(packet)
-        for packet in stream.encode(): container.mux(packet)
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
     record = {'index':0, 'candidate_id':'parent', 'video_path':path.name,
         'video_sha256':hashlib.sha256(path.read_bytes()).hexdigest(), 'frame_count':8}
     manifest = {'chain_id':'chain', 'segments':[record]}
@@ -91,11 +93,16 @@ def test_dual_temporal_mode_is_deterministic_and_explicit(accepted):
 def test_wrong_predecessor_is_not_silently_used(accepted,mutation):
     root, manifest = accepted
     record = manifest['segments'][0]
-    if mutation == 'candidate': record['candidate_id']='wrong'
-    elif mutation == 'hash': record['video_sha256']='0'*64
-    elif mutation == 'count': record['frame_count']=9
-    elif mutation == 'chain': manifest['chain_id']='wrong'
-    else: record['video_path']='../outside.mp4'
+    if mutation == 'candidate':
+        record['candidate_id'] = 'wrong'
+    elif mutation == 'hash':
+        record['video_sha256'] = '0' * 64
+    elif mutation == 'count':
+        record['frame_count'] = 9
+    elif mutation == 'chain':
+        manifest['chain_id'] = 'wrong'
+    else:
+        record['video_path'] = '../outside.mp4'
     (root/'manifest.json').write_text(json.dumps(manifest),encoding='utf8')
     with pytest.raises((ValueError, FileNotFoundError)):
         dc.correct_dual_segment_color(torch.full((32,32,32,3),.41),root,'chain',1,'parent')
@@ -136,3 +143,28 @@ def test_motion_mode_is_optional_deterministic_and_reports_full_delta(accepted):
     assert report['temporal_stabilization']['enabled']
     assert report['local_motion_stabilization']['enabled']
     assert report['maximum_total_rgb_delta'] == float((first - source).abs().max())
+
+
+@pytest.mark.parametrize("mode", dc.COLOR_MATCH_MODES)
+def test_rgb24_predecessor_changes_only_rgb_of_rgba_continuation(accepted, mode):
+    root, _ = accepted
+    source = torch.full((28, 32, 32, 4), .41)
+    source[..., 3] = torch.linspace(0, 1, 32)
+    source[1, 8:24, :16, 0] += .02
+    original = source.clone()
+    expected, _ = dc.correct_dual_segment_color(source[..., :3], root, 'chain', 1, 'parent', mode=mode)
+    output, report = dc.correct_dual_segment_color(source, root, 'chain', 1, 'parent', mode=mode)
+    assert report['applied'] and torch.equal(source, original)
+    assert torch.equal(output[..., :3], expected)
+    assert torch.equal(output[..., 3:], original[..., 3:])
+    assert torch.equal(output[24:], original[24:])
+
+
+@pytest.mark.parametrize("mode", dc.COLOR_MATCH_MODES)
+def test_dual_report_digest_covers_final_mode_and_verified_predecessor(accepted, mode):
+    root, _ = accepted
+    source = torch.full((16, 32, 32, 3), .41)
+    source[1, 8:24, :16, 0] += .02
+    _, report = dc.correct_dual_segment_color(source, root, 'chain', 1, 'parent', mode=mode)
+    digest = report.pop('report_sha256')
+    assert digest == hashlib.sha256(json.dumps(report, sort_keys=True, allow_nan=False).encode()).hexdigest()

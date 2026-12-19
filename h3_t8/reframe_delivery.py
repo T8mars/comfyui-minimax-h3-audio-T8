@@ -14,6 +14,7 @@ import torch
 
 from . import long_video_delivery as media
 from .frame_grid import FPS
+from .reframe_decode import _at_tick
 from .reframe import iter_reframed_rgb, plate_report
 
 
@@ -50,7 +51,7 @@ def _verify_master(path, rgb_sha, count, width, height, audio):
             if (frame.width, frame.height) != (width, height) or frame.pts is None:
                 raise ValueError("ReFrame master frame raster or timestamp changed")
             # Matroska uses millisecond ticks; allow only container rounding.
-            if abs(frame.pts * frame.time_base - Fraction(frames, FPS)) > frame.time_base:
+            if not _at_tick(frame, Fraction(frames, FPS)):
                 raise ValueError("ReFrame master frame clock changed")
             digest.update(np.ascontiguousarray(frame.to_ndarray(format="rgb24")))
             frames += 1
@@ -65,8 +66,7 @@ def _verify_master(path, rgb_sha, count, width, height, audio):
                     or stream.codec_context.name != "pcm_f32le"):
                 raise ValueError("Original ReFrame PCM format changed")
             for frame in container.decode(stream):
-                if (frame.pts is None or abs(frame.pts * frame.time_base
-                                            - Fraction(samples, audio["rate"])) > frame.time_base):
+                if not _at_tick(frame, Fraction(samples, audio["rate"])):
                     raise ValueError("Original ReFrame PCM time grid changed")
                 samples += frame.samples
                 planar_or_packed = frame.to_ndarray()

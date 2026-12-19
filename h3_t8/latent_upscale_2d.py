@@ -178,6 +178,10 @@ def upscale_2d(
         "audio_preserved": audio is not None,
         "video_only": audio is None,
     }
+    # Validate masks even when the target rounds to the existing grid.
+    mask, mask_status = spatial.resized_noise_mask(
+        latent, audio, plan, target_height, target_width, source_shape
+    )
     if plan is None and (height, width) == tuple(video.shape[-2:]):
         report.update(status="noop", model_loaded=False)
         return (
@@ -187,8 +191,6 @@ def upscale_2d(
             json.dumps(report),
         )
 
-    # Validate mask before allocating weights or running a partial result.
-    mask,mask_status=spatial.resized_noise_mask(latent,audio,plan,target_height,target_width,source_shape)
     if plan is not None and (height,width)==tuple(video.shape[-2:]):
         result=spatial.pad_content(video,plan)
         report.update(status="geometry_only",model_loaded=False,noise_mask=mask_status)

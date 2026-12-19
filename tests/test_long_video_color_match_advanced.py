@@ -289,3 +289,66 @@ def test_node_contract_is_optional_default_on_and_post_decode_image_based():
     assert inputs["reference_frames"].default == 5
     assert inputs["transition_frames"].default == 24
     assert [output.id for output in schema.outputs] == ["frames", "status", "report_json"]
+
+
+def test_flat_identical_seam_does_not_tint_later_detail(isolated_state):
+    reference = torch.full((5, 16, 24, 3), 0.4)
+    current = reference.repeat(3, 1, 1, 1)
+    current[5:, :, 12:, 0] = 0.8
+    process_long_video_color_match(reference, _context("flat", 0), "flat", 0)
+    output, status, raw = process_long_video_color_match(current, _context("flat", 1), "flat", 1)
+    assert torch.equal(output, current)
+    assert output is current and status == "NO_MATERIAL_COLOR_JUMP_SOURCE_IDENTITY"
+    assert json.loads(raw)["lab_std_ratio_before"] == [1.0] * 3
+
+
+def test_zero_cap_preserves_double_input_and_does_not_claim_success(isolated_state):
+    current = _frames(0.44).double() + 1e-10
+    output, _, raw = process_long_video_color_match(
+        current, _context("zero", 1), "zero", 1,
+        maximum_offset=0, _reference_frames=_frames(0.4), _persist_state=False,
+    )
+    assert torch.equal(output, current)
+    assert output is current and not json.loads(raw)["applied"]
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("temporal", [False, True])
+def test_limits_apply_to_stored_pixels_not_only_pre_cast_deltas(isolated_state, dtype, temporal):
+    reference = torch.full((5, 16, 24, 3), 0.7, dtype=dtype)
+    current = torch.full((32, 16, 24, 3), 0.75, dtype=dtype)
+    if temporal:
+        current.fill_(0.7)
+        current[1].fill_(0.75)
+    output, _, raw = process_long_video_color_match(
+        current, _context("limit", 1), "limit", 1,
+        strength=0 if temporal else 1, temporal_stabilization=temporal,
+        maximum_offset=0.0198, temporal_maximum_offset=0.017,
+        _reference_frames=reference, _persist_state=False,
+    )
+    report = json.loads(raw)
+    actual = float((output.float() - current.float()).abs().max())
+    assert 0 < actual <= (0.017 if temporal else 0.0198)
+    assert report["maximum_total_rgb_delta"] == pytest.approx(actual)
+    if temporal:
+        assert report["temporal_stabilization"]["maximum_applied_rgb_delta"] == pytest.approx(actual)
+        jump = (output[:5].float().mean((0, 1, 2)) - reference.float().mean((0, 1, 2))).abs()
+        assert report["maximum_rgb_jump_after"] == pytest.approx(float(jump.max()), abs=1e-6)
+    assert output.dtype == dtype and torch.equal(output[24:], current[24:])
+
+
+def test_temporal_noop_preserves_original_double_frames(isolated_state):
+    current = torch.full((12, 16, 24, 3), 0.4000000001, dtype=torch.float64)
+    output, _, raw = process_long_video_color_match(
+        current, _context("static", 1), "static", 1, temporal_stabilization=True,
+        _reference_frames=current[:5], _persist_state=False,
+    )
+    assert torch.equal(output, current)
+    assert output is current and not json.loads(raw)["applied"]
+
+
+@pytest.mark.parametrize("bad", [torch.zeros(2, 0, 4, 3), torch.zeros(2, 4, 4, 3, dtype=torch.uint8)])
+def test_reject_empty_raster_and_non_floating_sdr_before_state_write(isolated_state, bad):
+    with pytest.raises(ValueError, match="IMAGE"):
+        process_long_video_color_match(bad, _context("invalid", 0), "invalid", 0)
+    assert not list(isolated_state.iterdir())

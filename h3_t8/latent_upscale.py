@@ -9,6 +9,8 @@ import torch
 import comfy.nested_tensor
 import comfy.utils
 
+from . import latent_spatial_geometry as spatial
+
 
 PIXEL_ALIGNMENT = 32
 MAX_PIXEL_DIMENSION = 16384
@@ -149,13 +151,19 @@ def _resize_spatial_tensor(
         raise ValueError(f"Expected a latent tensor with at least 4 dimensions, got {shape}")
     if tuple(tensor.shape[-2:]) == (latent_height, latent_width):
         return tensor
-    return comfy.utils.common_upscale(
+    resized = comfy.utils.common_upscale(
         tensor,
         latent_width,
         latent_height,
         method,
         "disabled",
     )
+    expected = (*tensor.shape[:-2], latent_height, latent_width)
+    if not isinstance(resized, torch.Tensor) or tuple(resized.shape) != expected:
+        raise RuntimeError(
+            f"Latent resize expected shape {expected}, got {getattr(resized, 'shape', None)}"
+        )
+    return resized
 
 
 def _resize_mask_tensor(
@@ -184,12 +192,11 @@ def _resize_mask_tensor(
         restore_shape = "unchanged"
     if not torch.is_floating_point(work):
         work = work.to(torch.float32)
-    resized = comfy.utils.common_upscale(
+    resized = _resize_spatial_tensor(
         work,
         output_width,
         output_height,
         "nearest-exact",
-        "disabled",
     )
     if restore_shape == "hw":
         resized = resized[0, 0]
@@ -265,6 +272,9 @@ def upscale_latent_by_32(
     )
     output_latent_width = int(geometry["output_latent_width"])
     output_latent_height = int(geometry["output_latent_height"])
+    resizing = (source_latent_height, source_latent_width) != (output_latent_height, output_latent_width)
+    if resizing and spatial.PLAN in latent:
+        raise ValueError("请先用 H3 2D / 3D 放大器应用空间计划，再执行 By32 放大")
 
     resized_video = _resize_spatial_tensor(
         spatial_source,
@@ -273,6 +283,8 @@ def upscale_latent_by_32(
         upscale_method,
     )
     output = latent.copy()
+    if resizing:
+        output.pop(spatial.APPLIED, None)
     if is_joint_av:
         if resized_video is spatial_source:
             output["samples"] = samples
@@ -289,7 +301,7 @@ def upscale_latent_by_32(
                 raise ValueError(
                     "A nested H3 AV latent with noise_mask requires a nested video/audio noise_mask"
                 )
-            video_mask, audio_mask = _nested_parts(mask, "noise_mask")
+            video_mask, audio_mask = spatial.nested_mask_parts(mask)
             resized_video_mask, mask_status = _resize_mask_tensor(
                 video_mask,
                 source_latent_width,
@@ -325,7 +337,7 @@ def upscale_latent_by_32(
         "geometry": geometry,
         "noise_mask": mask_status,
         "audio_latent_preserved": is_joint_av,
-        "metadata_keys_preserved": sorted(key for key in latent if key not in {"samples", "noise_mask"}),
+        "metadata_keys_preserved": sorted(key for key in output if key not in {"samples", "noise_mask"}),
         "notes": [
             "Both output pixel dimensions are exactly divisible by 32.",
             "An arbitrary fractional scale cannot always preserve an exact aspect ratio on a 32-pixel grid; inspect aspect_ratio_error_percent.",

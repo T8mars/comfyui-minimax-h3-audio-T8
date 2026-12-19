@@ -155,6 +155,31 @@ def test_missing_mask_and_normalized_geometry(monkeypatch):
     assert json.loads(report)["noise_mask"] == "absent"
 
 
+@pytest.mark.parametrize("fault", ["empty", "integral", "audio_batch", "audio_empty"])
+def test_invalid_samples_are_not_successful_resizes(monkeypatch, fault):
+    entry(monkeypatch, tiny_network())
+    video, audio = latent(3)["samples"].unbind()
+    if fault == "empty":
+        video = video[:, :, :0]
+    elif fault == "integral":
+        video = video.to(torch.int16)
+    elif fault == "audio_batch":
+        audio = audio.expand(2, -1, -1, -1)
+    else:
+        audio = audio[..., :0]
+    data = {"samples": comfy.nested_tensor.NestedTensor((video, audio))}
+    with pytest.raises(ValueError, match="samples"):
+        resize.upscale_2d(data, "tiny", precision="fp32", chunk_frames=2)
+
+
+@pytest.mark.parametrize("policy", ["preserve_source", "honor_dimensions_exp"])
+def test_target_area_does_not_hide_two_negative_dimensions(policy):
+    with pytest.raises(ValueError, match="target_width"):
+        resize.shared.learned_upscale_geometry(
+            6, 4, "target_dimensions", 2.0, 0.6, -192, -128, policy, 2.0, legacy_bounds=False
+        )
+
+
 def test_node_is_appended_to_existing_registration_prefix():
     nodes = asyncio.run(h3_audio_t8_pkg.comfy_entrypoint().get_node_list())
     assert nodes[788] is MiniMaxH3LatentUpscale2DT8

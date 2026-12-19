@@ -152,7 +152,8 @@ def stabilize_masked_color(
         _lab(target[target_reference_index : target_reference_index + 1])[0], weight
     )
     reference_offset = reference_target - reference_source
-    output = repaired.clone()
+    output = repaired
+    use_source = detail_source == "source_recolour"
     clipped_values = 0
     processed_values = 0
     compressed_pixels = 0
@@ -167,37 +168,35 @@ def stabilize_masked_color(
         wanted = source_mean + reference_offset
         if not follow_source_lighting:
             wanted[0] = reference_target[0]
-        shift = wanted - _mean(raw, weight)
+        shift = wanted - (source_mean if use_source else _mean(raw, weight))
         if not stabilize_chroma:
             shift[1:] = 0
-        corrected = raw + shift
-        if detail_source == "source_recolour":
-            # Explicit colour-only route: generated local shading can flicker even
-            # with a stable whole-mask mean. Keep actual paired source texture.
-            corrected = source_lab + (wanted - source_mean)
-            if not stabilize_chroma:
-                corrected[..., 1:] = raw[..., 1:]
         selected = weight > 0
-        rgb, compressed, clamped = _gamut_rgb(corrected[selected])
-        compressed_pixels += compressed
-        luma_clamped_pixels += clamped
-        clipped_values += int(((rgb < 0) | (rgb > 1)).sum())
-        processed_values += int(rgb.numel())
-        alpha = (weight[selected] * float(strength))[:, None]
-        base = repaired if detail_source == "generated" else source
-        mixed = (
-            base[index, ..., :3][selected].float() * (1 - alpha)
-            + rgb.clamp(0, 1) * alpha
-        )
-        output[index, ..., :3][selected] = mixed.to(repaired.dtype)
-        applied_offset = shift
-        if detail_source == "source_recolour":
-            applied_offset = wanted - source_mean
-            if not stabilize_chroma:
-                applied_offset = applied_offset.clone()
-                applied_offset[1:] = 0
+        base = (source if use_source else repaired)[index, ..., :3][selected]
+        base_lab = (source_lab if use_source else raw)[selected]
+        corrected = base_lab + shift
+        if use_source and not stabilize_chroma:
+            corrected[..., 1:] = raw[selected][:, 1:]
+        if torch.equal(corrected, base_lab):
+            # A zero Lab shift must not introduce RGB round-trip error. In
+            # source_recolour the exact source texture still replaces generated RGB.
+            mixed = base
+        else:
+            rgb, compressed, clamped = _gamut_rgb(corrected)
+            compressed_pixels += compressed
+            luma_clamped_pixels += clamped
+            clipped_values += int(((rgb < 0) | (rgb > 1)).sum())
+            alpha = (weight[selected] * float(strength))[:, None]
+            mixed = base.float() * (1 - alpha) + rgb.clamp(0, 1) * alpha
+        mixed = mixed.to(repaired.dtype)
+        processed_values += int(mixed.numel())
+        if torch.equal(mixed, repaired[index, ..., :3][selected] if use_source else base):
+            continue
+        if output is repaired:
+            output = repaired.clone()
+        output[index, ..., :3][selected] = mixed
         report["corrections"].append(
-            dict(frame=index, Lab_offset=applied_offset.detach().cpu().tolist())
+            dict(frame=index, Lab_offset=shift.detach().cpu().tolist())
         )
     report.update(
         applied=bool(report["corrections"]),

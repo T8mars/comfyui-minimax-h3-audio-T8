@@ -17,7 +17,7 @@
     "examples/workflows/102-pi-h3/PiH3_1.5_VAE_锁画面重采音.json": "e4d304d5f38584c5c0da08ec8bb993dcc6b8b74d113b5200793ffed333992166",
     "h3_t8/chunked_two_pass_parity.py": "6cc67f87f9aef18c43d5297f097d063e56375ba4e074995e730d264bd9ba7968",
     "h3_t8/chunked_two_pass_upscale_advanced.py": "c57d176cf3919d42437c2b55ea7869a25d702885f474cec5cb8d67d3a7284372",
-    "h3_t8/latent_spatial_geometry.py": "6504a0f4f8b6b9f24b71fba4a58ba25cfe273c1d1d47d46b56ffb728aab34b37",
+    "h3_t8/latent_spatial_geometry.py": "bb201e44233e4ba46eba2de0fd0b4c5b23ff8115e1aa4d4cc7971499892431bc",
     "h3_t8/long_video_in_node_loop_effects_advanced.py": "2e6b992926daede0eea55138fcd1916e6f203936913c8b3e61e0d2ab3421e4f4",
     "h3_t8/nodes_chunked_two_pass_upscale_advanced.py": "8e712a4283608d8f0486a04b46dff9ebd44352572d8b08af8a88bac6176283a3",
     "h3_t8/nodes_pih3.py": "3eee79c2d8db87684b9701cf35b583d284b6012f256a3874433024301a2a811c",
@@ -25,7 +25,7 @@
     "h3_t8/pih3_dwd.py": "62e135c523e901cd9874e218fcad7cb4b04fb4f30558cdf745397e316f4247e4",
     "h3_t8/prompt_edit_scope.py": "ddc3faa5d0b38637053f24bd9c24ca572d2dc8bfb2d9896072a90305e2feb974",
     "tests/test_community_sampling_admission_ci.py": "433da74027157f3e913638589ca6c7cb603ace2a849508ec2993c5810cd03ada",
-    "tools/sampling_admission_successor.py": "7935bb09616ed1c89f0b344b50701278114b56078afbde96e579858b744268ae",
+    "tools/sampling_admission_successor.py": "9a3e18e748e4e0c6d99a1214a6238dfcd22593825c95e05cd6180f5b812a4cd4",
     "tools/verify_sampling_history.py": "bcb6e258968c9ff2a34251c6c52a92cfee43133d648518de2d6df54216b9ef38"
   },
   "baseline_commit": "2820d285ce2b563008715a4a04b8b000727f3de7",
@@ -258,11 +258,11 @@
       "previous": "782560ca34daccfdbb70f9a87173528493c2de5384fc889a50570c47eaf0bb5c"
     },
     "h3_t8/latent_upscale_2d.py": {
-      "current": "efe7a5bc93165dc7986f0a6069dd629bcad6bc838fcb122cf9abb0d45a74eb6b",
+      "current": "22357e89ad35ced2c2deb437bdd7f26254cd7e3baad533a0ed29c09d3bf90490",
       "previous": "664d4a941981bd921559e767b64da8865cdc82893255e3c474ea2149ebd5719d"
     },
     "h3_t8/learned_latent_upscale_advanced.py": {
-      "current": "2a91d7076679b69658f114f7050205465631b1af9973e7995ba8f86ce36600bd",
+      "current": "05c51e07903975e7ad9649225dc520f7474a591e49281fd8c749fc4ae4f060f0",
       "previous": "92374169b1850aefc9eaecda2721be94c20a1d66c40bbe76abfc77c349bfccd9"
     },
     "h3_t8/local_sfx.py": {
@@ -276,6 +276,10 @@
     "h3_t8/lora_windows.py": {
       "current": "c872453cd2834b94e63219b871925041b26d00abc2985e9a589fe2bfbadfaef3",
       "previous": "f38cdc865ffdf3086249186b6bec8ef70d5974e4adc865be145e8bc2fb300c65"
+    },
+    "h3_t8/masked_color_stabilize.py": {
+      "current": "c110926638cb8a93d3f5a652761c1de6150f5c4ccb28082f019eaf6ee97c3d6c",
+      "previous": "a9723f883e268db3278f82fb6287b78be272e7ffc7d06113dfc2c06c85cdeca7"
     },
     "h3_t8/modular_sampling/automatic_reuse.py": {
       "current": "01c26d48ca682e745d8cb416905d6eb1542b1b3762fd387ca41e7ff7e24c71ce",
@@ -344,6 +348,10 @@
     "tests/test_h27_visible_keyframe_clock.py": {
       "current": "866331ea8bf3d16841772d2041983d33de022224473046d0abc8d7c1d6c886a6",
       "previous": "d040e2783b09c0a7c6a44570e9cc04f49157ca9d2aea6c97edb852fa9d66fd65"
+    },
+    "tests/test_learned_latent_upscale_advanced.py": {
+      "current": "f808b26e2bf356bbca82969d918a8e7c598d83d81afa72c1b458386a67c1521a",
+      "previous": "c7dd3d457d024a7c4fa4359932192b7b4ba63a3c16cea31f0ab1da0662e8629e"
     },
     "tools/audit_modular_new_sampling.py": {
       "current": "d1e803a55a734ab66e1f8eb48c163327e49dfb1424a342b98ad816aa30c6adb9",

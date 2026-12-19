@@ -80,7 +80,7 @@ def stabilize_local_motion_color(frames, reference_frames, *, affected_frames=12
         raise ValueError("Motion Color window must be1..24 and work dimension32..512")
     for tensor in (frames, reference_frames):
         if (not isinstance(tensor, torch.Tensor) or tensor.ndim != 4 or tensor.shape[-1] < 3
-                or tensor.shape[0] < 1 or not torch.is_floating_point(tensor)
+                or min(tensor.shape[:3]) < 1 or not torch.is_floating_point(tensor)
                 or not bool(torch.isfinite(tensor).all())
                 or float(tensor[..., :3].min()) < 0 or float(tensor[..., :3].max()) > 1):
             raise ValueError("Motion Color requires finite SDR NHWC floating-point RGB frames")
@@ -161,13 +161,25 @@ def stabilize_local_motion_color(frames, reference_frames, *, affected_frames=12
         field /= limiter  # One scale retains smoothness and zero mean, unlike per-pixel clipping.
         fade = .5 * (1 + math.cos(math.pi * index / max(1, count - 1)))
         delta = torch.from_numpy(np.ascontiguousarray(field * fade)).to(frames.device)
-        original = frames[index, ..., :3].float()
+        original = frames[index, ..., :3]
         # A common per-pixel gamut factor retains the bounded luma/chroma direction.
-        allowed = torch.where(delta > 0, (1 - original) / delta.abs().clamp_min(1e-12),
-                              original / delta.abs().clamp_min(1e-12))
+        rgb = original.float()
+        allowed = torch.where(delta > 0, (1 - rgb) / delta.abs().clamp_min(1e-12),
+                              rgb / delta.abs().clamp_min(1e-12))
         delta *= allowed.min(-1).values.clamp(0, 1)[..., None]
         corrected = (original + delta).clamp(0, 1).to(frames.dtype)
-        actual = corrected.float() - original
+        # Measure after conversion, but never subtract in a low-precision dtype.
+        actual = (corrected - original).float() if original.dtype == torch.float64 else corrected.float() - rgb
+        if frames.dtype in (torch.float16, torch.bfloat16):
+            # Rounding RGB separately can violate the opponent-space bounds.
+            # Abstain at those pixels rather than clipping individual channels.
+            r, g, b = actual.unbind(-1)
+            y = .2126 * r + .7152 * g + .0722 * b
+            valid_delta = ((actual.abs().amax(-1) <= maximum_rgb_offset)
+                           & (y.abs() <= maximum_luma_offset)
+                           & (torch.maximum((b - y).abs(), (r - y).abs()) <= maximum_chroma_offset))
+            corrected = torch.where(valid_delta[..., None], corrected, original)
+            actual = torch.where(valid_delta[..., None], actual, 0.)
         maximum = float(actual.abs().max())
         report["frames"].append({"index": index, "valid_fraction": float(valid.mean()),
                                  "outlier_fraction": float(support.mean()), "fade": fade,

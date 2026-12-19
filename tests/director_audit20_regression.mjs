@@ -140,12 +140,19 @@ test('rejected copy allows corrected draft but keeps its one target identity',as
 });
 
 test('save works during generation without changing frozen generation',async()=>{
-  let running=true;
+  let running=true, signalPolling;
+  const polling=new Promise(resolve=>{signalPolling=resolve;});
   const h=harness({route:(req,response)=>{
     if(req.path.endsWith('/generate'))return response({prompt_id:'active'});
-    if(req.path.includes('/jobs/'))return response(running?{state:'running'}:video);
+    if(req.path.includes('/jobs/')){
+      signalPolling();
+      return response(running?{state:'running'}:video);
+    }
   }});
-  await h.service.restore();const generating=h.click({action:'generate'});await flush();
+  await h.service.restore();const generating=h.click({action:'generate'});
+  // An asynchronous project digest can outlive a single event-loop turn.
+  await Promise.race([polling, generating.then(()=>assert.fail('generation ended before polling'))]);
+  await flush();
   h.doc().shots[0].simplePrompt='edited while generating';await h.click({service:'save'});
   assert.equal(h.server.size,1);assert.equal([...h.server.values()][0].doc.shots[0].simplePrompt,'edited while generating');
   assert.notEqual(h.requests.find(r=>r.path.endsWith('/generate')).body.project.doc.shots[0].simplePrompt,'edited while generating');

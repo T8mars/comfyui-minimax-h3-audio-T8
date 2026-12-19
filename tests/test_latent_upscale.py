@@ -7,7 +7,9 @@ import pytest
 import torch
 
 import comfy.nested_tensor
+import comfy.utils
 
+from h3_audio_t8_pkg import latent_spatial_geometry as spatial
 from h3_audio_t8_pkg.latent_upscale import (
     aligned_upscale_geometry,
     upscale_latent_by_32,
@@ -100,6 +102,43 @@ def test_plain_sd_latent_uses_explicit_eight_pixel_scale():
     assert height % 32 == 0
     assert output["samples"].shape[-1] == width // 8
     assert output["samples"].shape[-2] == height // 8
+
+
+def test_by32_native_pixel_mask_and_audio_survive_a_second_nonuniform_resize():
+    video = torch.ones(1, 24, 3, 6, 10)
+    audio = torch.randn(1, 32, 2, 11)
+    pixels = torch.rand(5, 1, 96, 160)
+    audio_mask = torch.rand_like(audio)
+    mask = spatial.repack(pixels, audio_mask)
+    plan = spatial.make_plan((3, 4), (6, 10), "pad")
+    data = {"samples": spatial.repack(video, audio), "noise_mask": mask, spatial.APPLIED: plan}
+    result, w, h, raw = upscale_latent_by_32(data, "bilinear", 1.5, 16, "nearest")
+    actual, sound = result["samples"].unbind()
+    assert (w, h) == (256, 160) and actual.shape == (1, 24, 3, 10, 16)
+    assert sound is audio and result["noise_mask"] is mask
+    assert json.loads(raw)["noise_mask"] == "preserved_nonmatching_spatial_shape"
+    assert spatial.APPLIED not in result and data[spatial.APPLIED] is plan
+    assert spatial.APPLIED not in json.loads(raw)["metadata_keys_preserved"]
+
+
+def test_by32_does_not_reuse_stale_coordinates_or_drop_noop_receipts():
+    v = torch.randn(1, 24, 3, 4, 6)
+    plan = spatial.make_plan((2, 3), (4, 6), "resize")
+    data = {"samples": v, spatial.APPLIED: plan}
+    same, *_ = upscale_latent_by_32(data, "nearest-exact", 1, 16, "nearest")
+    assert spatial.applied(same) == plan
+    resized, *_ = upscale_latent_by_32(data, "nearest-exact", 2, 16, "nearest")
+    assert spatial.APPLIED not in resized and data["samples"] is v
+    pending, _ = spatial.attach_plan(data, 160, 160, "crop")
+    with pytest.raises(ValueError, match="空间计划"):
+        upscale_latent_by_32(pending, "nearest-exact", 2, 16, "nearest")
+
+
+def test_by32_never_reports_an_unobserved_grid(monkeypatch):
+    v = torch.randn(1, 24, 3, 4, 6)
+    monkeypatch.setattr(comfy.utils, "common_upscale", lambda *args: v[:, :, :1])
+    with pytest.raises(RuntimeError, match="shape"):
+        upscale_latent_by_32({"samples": v}, "nearest-exact", 2, 16, "nearest")
 
 
 def test_matching_three_dimensional_noise_mask_is_resized():

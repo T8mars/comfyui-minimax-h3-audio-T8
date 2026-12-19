@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 import torch
 
 from h3_audio_t8_pkg.audio_integrity_advanced import (
@@ -94,6 +95,44 @@ def test_audio_integrity_flags_exact_tail_to_head_copy_as_suspicious():
     assert report["checks"]["tail_to_head_similarity"]["suspected"] is True
 
 
+def test_short_tone_without_later_baseline_does_not_invent_an_opening_pop():
+    audio = _tone(seconds=0.03, sample_rate=8000, frequency=3000)
+    check = json.loads(analyze_audio_integrity(audio)[-1])["checks"]["opening_transient"]
+    assert check["maximum_adjacent_sample_jump"] > check["threshold"]
+    assert not check["evaluated"] and not check["suspected"]
+    # Independent first-sample evidence does not require later samples.
+    audio["waveform"][..., 0] = 0.5
+    assert json.loads(analyze_audio_integrity(audio)[-1])["checks"]["opening_transient"]["suspected"]
+
+
+def test_stereo_dc_offsets_are_not_a_repeating_waveform():
+    pcm = torch.tensor([0.03, -0.03]).view(1, 2, 1).expand(-1, -1, 8000)
+    audio = {"waveform": pcm, "sample_rate": 8000}
+    for threshold in (0.985, 0.0):
+        result = analyze_audio_integrity(audio, wrap_correlation_threshold=threshold)
+        check = json.loads(result[-1])["checks"]["tail_to_head_similarity"]
+        assert check["normalized_correlation"] == 0
+        assert not check["suspected"]
+    # A copied signal with opposite polarity in the two channels still counts.
+    tone = _tone(sample_rate=8000, frequency=231)["waveform"]
+    stereo = torch.cat([tone, -tone], dim=1) + pcm
+    stereo[..., -2000:] = stereo[..., :2000]
+    result = analyze_audio_integrity({**audio, "waveform": stereo}, wrap_correlation_threshold=1.0)
+    check = json.loads(result[-1])["checks"]["tail_to_head_similarity"]
+    assert check["normalized_correlation"] == 1.0 and check["suspected"]
+
+
+@pytest.mark.parametrize("count", [1, 2, 3])
+def test_clipping_ratio_only_abstains_above_the_exact_threshold(count):
+    pcm = torch.zeros(1, 2, 1000)
+    pcm[0, 1, 600:600 + count] = -1.0
+    result = analyze_audio_integrity({"waveform": pcm, "sample_rate": 8000})
+    report = json.loads(result[-1])
+    check = report["checks"]["clipping"]
+    assert check["suspected"] is (count > 2)
+    assert check["sample_ratio"] == report["facts"]["clipping_sample_ratio"] == count / 2000
+
+
 def _aligned_reference_and_drift_candidate(sample_rate=32000):
     seconds = 5.0
     samples = round(seconds * sample_rate)
@@ -158,6 +197,21 @@ def test_perceptual_drift_audit_abstains_without_silent_resampling():
     assert report["checks"]["reference_relative_acoustic_drift"]["evaluated"] is False
 
 
+@pytest.mark.parametrize("rate,samples,limit", [(48000, 48146, 21), (44100, 44740, 10)])
+def test_drift_duration_tolerance_is_inclusive_to_one_pcm_sample(rate, samples, limit):
+    difference = rate * limit // 1000
+    audio = _tone(seconds=2, sample_rate=rate)
+    short = {**audio, "waveform": audio["waveform"][..., :samples]}
+    long = {**audio, "waveform": audio["waveform"][..., :samples + difference]}
+    for ref, candidate, delta in ((short, long, limit), (long, short, -limit)):
+        result = analyze_audio_perceptual_drift(ref, candidate, max_duration_delta_ms=limit)
+        assert result[1:3] == (True, "PASS")
+        assert json.loads(result[-1])["duration_delta_ms"] == delta
+    over = {**audio, "waveform": audio["waveform"][..., :samples + difference + 1]}
+    result = analyze_audio_perceptual_drift(short, over, max_duration_delta_ms=limit)
+    assert {item["code"] for item in json.loads(result[-1])["findings"]} == {"duration_mismatch"}
+
+
 def test_speaker_routing_compiles_unique_reference_audio_ordinals():
     profile_a = _reference_profile("actor_a", "an adult female voice, low and calm", 210.0)
     profile_b = _reference_profile("actor_b", "an adult female voice, bright and quick", 310.0)
@@ -192,6 +246,40 @@ def test_speaker_routing_abstains_on_duplicate_reference_and_vocalization():
     assert passed is False and decision == "ABSTAIN"
     assert "duplicate_reference_audio_assignment" in codes
     assert "unstructured_vocalization_in_spoken_text" in codes
+
+
+@pytest.mark.parametrize("description,group", [
+    ("A calm FEMALE voice", "female_descriptor"),
+    ("A woman's voice", "female_descriptor"),
+    ("成年女声", "female_descriptor"),
+    ("A man's voice", "male_descriptor"),
+    ("A calm human voice speaking Mandarin", None),
+    ("Female and male voices", None),
+])
+def test_speaker_routing_matches_complete_english_markers(description, group):
+    profiles = {key: make_voice_profile("described_voice", key, description, "Chinese", False)[0]
+                for key in ("a", "b")}
+    plan, _ = make_dialogue_plan("a: 你好\nb: 再见", "speaker_lines", profiles, "Chinese", "close")
+    result = audit_speaker_routing(plan, require_reference_voice=False)
+    findings = json.loads(result[-1])["findings"]
+    assert [item["descriptor_group"] for item in findings] == ([group] if group else [])
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_speaker_routing_binds_actual_reference_even_if_profile_digest_is_missing_or_stale(missing):
+    a = _reference_profile("a", "calm", 200)
+    b = _reference_profile("b", "bright", 300)
+    b["reference_audio"] = a["reference_audio"]
+    if missing:
+        b.pop("reference_sha256")
+    plan, _ = make_dialogue_plan("a: 你好\nb: 再见", "speaker_lines", {"a": a, "b": b}, "Chinese", "close")
+    result = audit_speaker_routing(plan)
+    assert result[1:3] == (False, "ABSTAIN")
+    assert {f["code"] for f in json.loads(result[-1])["findings"]} == {
+        "reference_audio_fingerprint_mismatch", "duplicate_reference_audio_assignment",
+    }
+    assert json.loads(result[-2])["bindings"][1]["reference_sha256"] == a["reference_sha256"]
+    assert plan["profiles"]["b"].get("reference_sha256") != a["reference_sha256"]
 
 
 def test_audio_audit_frontend_workflows_are_importable_and_documented():

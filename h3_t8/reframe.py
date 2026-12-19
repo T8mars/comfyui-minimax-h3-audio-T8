@@ -33,27 +33,33 @@ class ReFramePlate:
         return int(self.model_plate.shape[0])
 
 
-def _images(images, label, *, exact_shape=None):
+def _images(images, label, *, exact_shape=None, snapshot=False):
     if (not isinstance(images, torch.Tensor) or images.ndim != 4 or images.shape[-1] != 3
             or min(images.shape) <= 0 or not images.is_floating_point()
             or (exact_shape is not None and images.shape != exact_shape)):
         raise ValueError(f"{label} must be a matching RGB IMAGE [frames,height,width,3]")
-    rgb = images.detach().to(device="cpu", dtype=torch.float32).contiguous()
+    # Check float64 before narrowing. Preserve the plate even if upstream reuses a CPU IMAGE.
+    dtype = torch.float64 if images.dtype == torch.float64 else torch.float32
+    rgb = images.detach().to(device="cpu", dtype=dtype, memory_format=torch.contiguous_format,
+                             copy=snapshot and dtype == torch.float32)
     if any(not bool(torch.isfinite(x).all()) or x.min() < 0 or x.max() > 1 for x in rgb):
         raise ValueError(f"{label} must contain finite normalized RGB values")
-    return rgb
+    return rgb.float()
 
 
 def _mask(mask, shape, name, *, binary=False):
     if not isinstance(mask, torch.Tensor) or tuple(mask.shape) != tuple(shape):
         raise ValueError(f"{name} requires one mask per source frame at the exact raster: {tuple(shape)}")
-    mask = mask.detach().to(device="cpu", dtype=torch.float32).contiguous()
+    if mask.is_complex():
+        raise ValueError(f"{name} needs real values within 0..1")
+    dtype = torch.float64 if mask.dtype == torch.float64 else torch.float32
+    mask = mask.detach().to(device="cpu", dtype=dtype).contiguous()
     for plane in mask:
         if not torch.isfinite(plane).all() or plane.min() < 0 or plane.max() > 1:
             raise ValueError(f"{name} needs finite values within 0..1")
         if binary and torch.any((plane != 0) & (plane != 1)):
             raise ValueError(f"{name} is binary; explicitly threshold decoding/feathered input upstream")
-    return mask
+    return mask.float()
 
 
 def native_temporal_groups(frames):
@@ -76,7 +82,7 @@ def native_temporal_groups(frames):
 def prepare_reframe_plate(rough_cut, hole_mask, fps, blend_alpha=None, preserve_mask=None):
     if type(fps) not in (int, float) or not math.isfinite(fps) or fps != FPS:
         raise ValueError("The ReFrame Ref2VA plate must already be 24fps; no frame or PCM retiming is performed")
-    rgb = _images(rough_cut, "rough_cut")
+    rgb = _images(rough_cut, "rough_cut", snapshot=True)
     n, h, w, _ = rgb.shape
     if w % 32 or h % 32:
         raise ValueError("Rough cut must be on H3's 32-pixel canvas grid; pad explicitly upstream")
@@ -114,17 +120,17 @@ def conditioning_inputs(plate, reference_width):
     rw = min(w, reference_width)
     rh = max(32, round(h * rw / w / 2) * 2)
     image = plate.model_plate
-    if (rw, rh) != (w, h):
-        image = F.interpolate(image.movedim(-1, 1), size=(rh, rw), mode="bilinear",
-                              align_corners=False, antialias=True).movedim(1, -1)
-    return image
+    if (rw, rh) == (w, h):
+        return image.clone()
+    return F.interpolate(image.movedim(-1, 1), size=(rh, rw), mode="bilinear",
+                         align_corners=False, antialias=True).movedim(1, -1)
 
 
 def bind_reframe_latent(plate, reference_latent, video_vae):
     template_video, template_audio = nested_av_parts(reference_latent)
     encoded = video_vae.encode(plate.model_plate)
     if (not isinstance(encoded, torch.Tensor) or encoded.shape != template_video.shape
-            or not torch.isfinite(encoded).all()):
+            or not encoded.is_floating_point() or not torch.isfinite(encoded).all()):
         raise ValueError("Rough-cut VAE latent does not match the Ref2VA AV conditioning grid")
     mask = cell_noise_mask(plate).to(device=encoded.device, dtype=encoded.dtype)
     if tuple(mask.shape) != (encoded.shape[0], 1, *encoded.shape[2:]):

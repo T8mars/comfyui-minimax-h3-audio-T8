@@ -201,6 +201,21 @@ def test_external_color_graphs_pass_current_core_static_validation(monkeypatch):
         assert validation[0] and validation[3] == {}
 
 
+def test_saved_create_video_accepts_only_exact_core_chroma_default():
+    info = {"CreateVideo": {"input": {"optional": {
+        "bit_depth": [], "color_space": [], "chroma_subsampling": ["COMBO", {"default": "auto"}],
+        "codec": ["COMBO", {"default": "none"}]}}}}
+    saved = {"nodes": [{"id": 8, "type": "CreateVideo", "widgets_values": [24., "auto", "sRGB", "none"]}]}
+    current = deepcopy(saved)
+    current["nodes"][0]["widgets_values"].insert(3, "auto")
+    assert_legacy_v2_frontend(saved, current, info)
+    for i, value in ((0, 30.), (2, "HDR"), (3, "420"), (4, "h264")):
+        wrong = deepcopy(current)
+        wrong["nodes"][0]["widgets_values"][i] = value
+        with pytest.raises(AssertionError):
+            assert_legacy_v2_frontend(saved, wrong, info)
+
+
 def test_private_colored_workflow_files_match_current_builders():
     root = Path(__file__).resolve().parents[1]
     first_frame = "02_清晰身份参考图_首段.png"

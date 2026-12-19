@@ -214,3 +214,76 @@ def test_rejects_corrupted_plans_wrong_grids_and_lost_receipts():
         spatial.applied({"samples": v, spatial.APPLIED: plan})
     with pytest.raises(ValueError, match="不属于"):
         spatial.transform_mask(torch.ones((1, 4, 4)), plan)
+
+
+@pytest.mark.parametrize("joint", [False, True])
+@pytest.mark.parametrize("conflict", ["conditioning", "template", "pending"])
+def test_reconcile_cannot_mix_same_grid_different_crop_anchors(joint, conflict):
+    video = torch.randn(1, 24, 3, 6, 6)
+    audio = torch.randn(1, 32, 2, 9) if joint else None
+    left = spatial.make_plan((3, 7), (6, 6), "crop", anchor_x=0)
+    right = spatial.make_plan((3, 7), (6, 6), "crop", anchor_x=1)
+    data = {"samples": spatial.repack(video, audio), spatial.APPLIED: left}
+    template = {"samples": spatial.repack(torch.zeros_like(video), audio)}
+    source = [[torch.zeros(1), {"minimax_keyframes": [{"latent": torch.randn(1, 24, 1, 3, 7)}]}]]
+    matched, _ = spatial.conditioning_for_plan(source, left)
+    joined, _, _ = three_d.reconcile_two_pass_h3_latent(data, template, matched, "auto")
+    assert spatial.applied(joined) == left
+    if conflict == "conditioning":
+        matched, _ = spatial.conditioning_for_plan(source, right)
+    elif conflict == "template":
+        template[spatial.APPLIED] = right
+    else:
+        data, _ = spatial.attach_plan(data, 96, 96, "resize")
+    with pytest.raises(ValueError, match="空间计划"):
+        three_d.reconcile_two_pass_h3_latent(data, template, matched, "auto")
+
+
+def test_conditioning_receipt_does_not_override_actual_endpoint_shape():
+    plan = spatial.make_plan((3, 7), (6, 6), "crop")
+    stale = [[torch.zeros(1), {spatial.APPLIED: plan["sha256"],
+                               "minimax_keyframes": [{"latent": torch.randn(1, 24, 1, 3, 7)}]}]]
+    with pytest.raises(ValueError, match="keyframe"):
+        spatial.ensure_conditioning(stale, plan)
+
+
+@pytest.mark.parametrize("mask_source", ["template", "planned"])
+@pytest.mark.parametrize("fault", ["nonfinite", "foreign", "time", "empty"])
+def test_video_only_reconcile_validates_the_selected_mask(mask_source, fault):
+    video = torch.ones(1, 24, 3, 6, 6)
+    data = {"samples": video, spatial.APPLIED: spatial.make_plan((3, 7), (6, 6), "crop")}
+    template = {"samples": torch.zeros_like(video)}
+    owner = template if mask_source == "template" else data
+    owner["noise_mask"] = torch.ones(1, 6, 6)
+    result, _, _ = three_d.reconcile_two_pass_h3_latent(data, template, [], "auto")
+    assert result["noise_mask"] is owner["noise_mask"]
+    owner["noise_mask"] = {
+        "nonfinite": torch.full((1, 6, 6), torch.nan),
+        "foreign": spatial.repack(video, torch.ones(1, 32, 2, 9)),
+        "time": torch.ones(1, 1, 5, 6, 6),
+        "empty": torch.ones(0, 6, 6),
+    }[fault]
+    with pytest.raises(ValueError, match="noise_mask"):
+        three_d.reconcile_two_pass_h3_latent(data, template, [], "auto")
+
+
+@pytest.mark.parametrize("backend", ["2d", "3d"])
+@pytest.mark.parametrize("stream", ["video", "audio"])
+@pytest.mark.parametrize("scale", [1., 2.])
+def test_learned_resize_rejects_nonfinite_masks_even_on_noop(monkeypatch, backend, stream, scale):
+    v = torch.zeros(1, 24, 3, 4, 6)
+    a = torch.zeros(1, 32, 2, 9)
+    vm, am = torch.ones_like(v), torch.ones_like(a)
+    (vm if stream == "video" else am).view(-1)[0] = torch.nan
+    data = {"samples": spatial.repack(v, a), "noise_mask": spatial.repack(vm, am)}
+    if backend == "2d":
+        entry(monkeypatch, tiny_network())
+        run = partial(two_d.upscale_2d, data, "fixture", precision="fp32", scale_by=scale)
+    else:
+        _patch_model_manager(monkeypatch, _ResizeNetwork())
+        run = partial(
+            three_d.learned_upscale_h3_av_latent, data, "fixture", "scale_by", scale,
+            .6, 192, 128, "preserve_source", 1.05, "fp32", "offload_after",
+        )
+    with pytest.raises(ValueError, match="noise_mask"):
+        run()
