@@ -266,10 +266,16 @@ def save_package(package, path, *, confirmed=False, allow_missing_grounding=Fals
         save_file(values, temporary, metadata={META_KEY: canonical(manifest)})
         with open(temporary, "r+b") as stream:
             os.fsync(stream.fileno())
+        # Hashing the new file alone can certify a bad write. Read it through
+        # the normal loader before publication, after releasing the write copy.
+        del values
+        checked = load_package(temporary, allow_missing_grounding=allow_missing_grounding)
+        if checked.manifest_json != canonical(manifest):
+            raise ValueError("Written reference package does not match the requested snapshot")
         os.link(temporary, path)  # Atomic new-file only; racing same name fails.
     finally:
         Path(temporary).unlink(missing_ok=True)  # Only this invocation's mkstemp.
-    return {"path": str(path), "sha256": file_sha(path), "manifest_sha256": manifest["sha256"],
+    return {"path": str(path), "sha256": checked.file_sha256, "manifest_sha256": manifest["sha256"],
             "saved": True, "automatic_accept": False}
 
 

@@ -113,9 +113,9 @@ def _accept_killpoint(args) -> int:
         original_copy = delivery._copy_atomic
         copy_count = 0
 
-        def copy_then_pause(source, target):
+        def copy_then_pause(source, target, expected_sha256=None):
             nonlocal copy_count
-            result = original_copy(source, target)
+            result = original_copy(source, target, expected_sha256)
             copy_count += 1
             if copy_count == 1:
                 ready.write_text(str(os.getpid()), encoding="utf-8")

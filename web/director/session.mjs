@@ -399,17 +399,37 @@ export function makeDirectorServices(ctx) {
         hydrate(p); $("[data-dialog]").close(); draft();
         if (note) notify(note);
     }
+    async function loadProject(owner) {
+        const project = await request("projects/" + encodeURIComponent(owner));
+        if (project?.id !== owner) throw Error("读取的项目与所选项目不一致，未替换当前草稿。");
+        return project;
+    }
     function hydrate(p) {
         if (p.schema !== "t8.minimax_h3.director_project" || ![0, 1, 2].includes(p.version) || !Array.isArray(p.doc?.shots) || !p.doc.shots.length) throw Error("不是支持的导演台项目，保留原文件");
+        // Match the server's v0 defaults; prepare the entire replacement before
+        // changing ownership, clearing results or invalidating pending requests.
+        if (p.version === 0) p = {title:"我的短片", assets:[], revision:0, ...p};
+        if (typeof p.id !== "string" || !p.id || typeof p.title !== "string" ||
+            !Number.isSafeInteger(p.revision) || p.revision < 0 || !Array.isArray(p.assets))
+            throw Error("项目身份、版本或素材清单无效，保留当前草稿。");
+        const shots = new Set(p.doc.shots.map(s=>s?.id));
+        if (shots.size !== p.doc.shots.length || !shots.has(p.current) ||
+            [...shots].some(key=>typeof key !== "string" || !key))
+            throw Error("项目镜头 ID 重复或当前镜头不存在，保留当前草稿。");
+        const assets = new Map();
+        for (const a of p.assets) {
+            if (typeof a?.id !== "string" || !a.id || assets.has(a.id)) throw Error("素材 ID 缺失或重复，保留当前草稿。");
+            assets.set(a.id, materialize(a));
+        }
         p.doc.shots.forEach(validateMiddleDraft);
         validateControlProject(p);
         // Never use client-supplied URLs, filesystem paths or executable code.
+        const restored = structuredClone(p.doc);
+        restored.sampling ??= { mode: "single" };
         projectEpoch++;
         completedResults.clear();
         projectId = p.id; revision = p.revision; title = p.title;
-        const restored = structuredClone(p.doc);
-        restored.sampling ??= { mode: "single" };
-        ctx.replace(restored, p.current, new Map(p.assets.map(a => [a.id, materialize(a)])));
+        ctx.replace(restored, p.current, assets);
         latest = null; ctx.resetHistory(); ctx.render();
         loadResults(projectId, true).catch(error => notify("镜头成片记录暂时无法读取：" + error.message));
         refreshBatchButton(projectId).catch(error => notify("批次读取失败；没有自动提交：" + error.message));
@@ -461,6 +481,10 @@ export function makeDirectorServices(ctx) {
                 }
                 saved = existing;
             }
+            // Legacy servers return just the next revision. Check ownership
+            // whenever the server also echoes a project identity.
+            if (saved?.revision !== p.revision + 1 || (saved.id !== undefined && saved.id !== p.id))
+                throw Error("保存回执与项目或版本不符；请核对服务端版本，当前草稿保留。");
             const savedProject = { ...p, revision: saved.revision };
             if (copy) { pendingRequests.delete(copyKey); storageRemove('sessionStorage',copyKey); }
             // A response belongs to the document that initiated it, never a subsequently opened project.
@@ -477,7 +501,9 @@ export function makeDirectorServices(ctx) {
                 projectId = p.id;
                 clearAdoption(ctx.doc());
                 completedResults.clear(); ctx.clearResults?.(); ctx.resetHistory();
-                if (title === before.title) title = p.title;
+                // p may be an earlier attempt whose reply was lost. Keep a
+                // title edited before retry just as we keep edits during POST.
+                if (title === before.title && copyDraft.title === p.title) title = p.title;
                 $("[data-project-title]").value = title;
             }
             revision = saved.revision;
@@ -1622,7 +1648,7 @@ export function makeDirectorServices(ctx) {
                 if (!confirm("载入将替换本页草稿。未保存内容可先导出项目，是否继续？")) return;
                 const sourceDialog=b.closest?.('dialog');
                 const ticket = beginProjectLoad();
-                const p = await request("projects/" + b.dataset.openProject);
+                const p = await loadProject(b.dataset.openProject);
                 if (!acceptProjectLoad(ticket)) return;
                 switchProject(p, ticket);
                 if (!pendingProjectSwitch) sourceDialog?.close();
@@ -1740,7 +1766,10 @@ export function makeDirectorServices(ctx) {
         } catch (error) { notify(error.message); }
         finally { if (reconnectTarget === target) reconnectTarget = null; }
     };
+    const embedded = !!window.parent && window.parent !== window;
+    let nodeReady = null;
     const restore = async () => {
+        let recoveredDraft = false;
         const pending = pendingJob();
         // Lock before any asynchronous project loading, not only after polling starts.
         if (pending) busy = true;
@@ -1754,25 +1783,27 @@ export function makeDirectorServices(ctx) {
                 let localProject = null;
                 try { localProject = local && JSON.parse(local); } catch { /* Preserve corrupt bytes below. */ }
                 if (localProject?.id === specific) {
-                    hydrate(localProject);
+                    hydrate(localProject); recoveredDraft = true;
                     $("[data-save]").textContent = `本地恢复副本 · 基于版本 ${revision} · 未核对服务端`;
                     notify("已恢复本项目的本地副本（可能包含未保存编辑）；尚未核对服务端最新内容，保存时会检查版本冲突。");
                 } else {
                     // A different URL must not silently destroy the previous tab draft.
                     if (local) localStorage.setItem(draftKey + ":backup:" + (localProject?.id || "unreadable"), local);
-                    hydrate(await request("projects/" + specific));
+                    hydrate(await loadProject(specific));
                     storageWrite('localStorage', draftKey, JSON.stringify(envelope()));
                 }
             }
             else if (local) {
-                hydrate(JSON.parse(local));
+                hydrate(JSON.parse(local)); recoveredDraft = true;
                 $("[data-save]").textContent = `本地恢复副本 · 基于版本 ${revision} · 未核对服务端`;
                 notify("已恢复本标签的本地副本（可能包含未保存编辑）；尚未核对服务端最新内容，保存时会检查版本冲突。");
             }
-            else if (last) { hydrate(await request("projects/" + last)); notify("已从服务端恢复项目与素材，不需要重传。"); }
+            else if (last) { hydrate(await loadProject(last)); notify("已从服务端恢复项目与素材，不需要重传。"); }
             else draft();
         } catch (error) { notify("自动恢复未完成，请用打开项目或导入备份：" + error.message); }
         finally {ctx.root.inert=false;}
+        // The parent may reply later with an older saved node snapshot.
+        if (embedded) nodeReady = {ticket:beginProjectLoad(), recoveredDraft};
         parent.postMessage({ type: "t8-director:ready" }, location.origin);
         refreshBatchButton().catch(error => notify("批次读取失败；没有自动提交：" + error.message));
         if (pending) {
@@ -1782,7 +1813,22 @@ export function makeDirectorServices(ctx) {
     };
     window.addEventListener("message", event => {
         if (event.origin !== location.origin || event.source !== parent || event.data?.type !== "t8-director:init") return;
-        try { hydrate(event.data.project); draft(); notify("已恢复当前节点项目快照，保存前会核对服务端版本。"); }
+        try {
+            const p = event.data.project;
+            const note = "已恢复当前节点项目快照，保存前会核对服务端版本。";
+            if (embedded) {
+                const ready = nodeReady;
+                nodeReady = null;
+                if (!ready || !acceptProjectLoad(ready.ticket)) return;
+                if (ready.recoveredDraft) {
+                    if (stableJSON(p) === stableJSON(envelope())) return;
+                    if (!confirm("节点快照与本标签恢复的草稿不同。确定备份当前草稿并载入节点快照吗？取消将继续编辑本地草稿。")) return;
+                    switchProject(p, ready.ticket, note);
+                    return;
+                }
+            }
+            hydrate(p); draft(); notify(note);
+        }
         catch (error) { notify("节点快照未载入，原JSON保留：" + error.message); }
     });
     const checkedCanvas = () => latest && latestSnapshot === JSON.stringify(envelope()) ? latest.shots?.find(shot=>shot.id===ctx.current())?.canvas : null;

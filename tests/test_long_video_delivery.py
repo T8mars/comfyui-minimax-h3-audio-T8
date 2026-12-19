@@ -464,12 +464,12 @@ def test_context_copy_failure_leaves_no_manifest_and_retry_commits_same_candidat
     original_copy = delivery._copy_atomic
     calls = 0
 
-    def fail_context_copy(source, target):
+    def fail_context_copy(source, target, expected_sha256=None):
         nonlocal calls
         calls += 1
         if calls == 2:
             raise OSError("injected context copy failure")
-        return original_copy(source, target)
+        return original_copy(source, target, expected_sha256)
 
     monkeypatch.setattr(delivery, "_copy_atomic", fail_context_copy)
     with pytest.raises(OSError, match="injected context copy failure"):

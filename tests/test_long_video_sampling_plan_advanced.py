@@ -90,7 +90,10 @@ def test_manual_second_pass_frontend_workflow_is_optional_and_mirrored():
         / "MiniMax H3 T8"
         / relative
     )
-    assert source.read_text(encoding="utf-8") == mirror.read_text(encoding="utf-8")
+    # A source checkout need not have a user installation. Validate the exact
+    # mirror if installed, and always exercise the shipped graph below.
+    if mirror.is_file():
+        assert source.read_text(encoding="utf-8") == mirror.read_text(encoding="utf-8")
     workflow = json.loads(source.read_text(encoding="utf-8"))
     runner = next(
         node

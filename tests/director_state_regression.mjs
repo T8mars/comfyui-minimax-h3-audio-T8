@@ -406,7 +406,7 @@ function delaySave() {
     const fetchNow=globalThis.fetch;
     let finish;
     globalThis.fetch=(url,options)=>options.method==='POST'&&new URL(url).pathname.includes('/projects/')
-        ?new Promise(resolve=>{finish=(ok=true)=>resolve({ok,status:ok?200:409,json:async()=>ok?{revision:2}:{error:'revision conflict'}})})
+        ?new Promise(resolve=>{finish=(ok=true)=>resolve({ok,status:ok?200:409,json:async()=>ok?{revision:JSON.parse(options.body).expected_revision+1}:{error:'revision conflict'}})})
         :fetchNow(url,options);
     return ok=>finish(ok);
 }
@@ -418,7 +418,7 @@ for(const asCopy of [false,true])test(`save preserves typing during response and
     await flush();h.doc().shots[0].simplePrompt='typed-during-save';h.service.draft();
     finish();await saving;
     assert.equal(localDraft().doc.shots[0].simplePrompt,'typed-during-save');
-    assert.equal(localDraft().revision,2);
+    assert.equal(localDraft().revision,asCopy?1:2);
     assert.match(h.$('[data-save]').textContent,/后续编辑/);
     assert.equal(h.messages.at(-1).project.doc.shots[0].simplePrompt,'before-save'); // actual server snapshot only
     const savedId=h.service.envelope().id;

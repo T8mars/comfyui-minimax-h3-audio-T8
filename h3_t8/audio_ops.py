@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Mapping
 from functools import partial
 
 import torch
@@ -84,6 +85,24 @@ def _match_channels(waveform: torch.Tensor, target_channels: int) -> torch.Tenso
     return mono.expand(-1, target_channels, -1)
 
 
+def _pcm_rate(value, name):
+    # The shared latent validator coerces rates with int(); for PCM clocks
+    # silently truncating a fractional rate would move every boundary.
+    try:
+        rate = int(value)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(f"{name} sample_rate must be a positive integer") from None
+    if isinstance(value, bool) or rate <= 0 or (not isinstance(value, str) and rate != value):
+        raise ValueError(f"{name} sample_rate must be a positive integer")
+    return rate
+
+
+def validated_pcm(audio, name="audio"):
+    if isinstance(audio, Mapping):
+        _pcm_rate(audio.get("sample_rate"), name)
+    return validate_audio(audio, name)
+
+
 def mix_audio(
     source_audio: dict,
     generated_audio: dict,
@@ -93,17 +112,27 @@ def mix_audio(
     output_sample_rate: str = "source",
     peak_limit_dbfs: float = -1.0,
 ):
-    source, source_rate = validate_audio(source_audio, "source_audio")
-    generated, generated_rate = validate_audio(generated_audio, "generated_audio")
+    source, source_rate = validated_pcm(source_audio, "source_audio")
+    generated, generated_rate = validated_pcm(generated_audio, "generated_audio")
+    if not all(math.isfinite(x) for x in (source_gain_db, generated_gain_db, duck_generated, peak_limit_dbfs)):
+        raise ValueError("Audio mix gains, ducking and peak limit must be finite")
+    if not torch.isfinite(source).all() or not torch.isfinite(generated).all():
+        raise ValueError("Audio mix requires finite PCM")
     if output_sample_rate == "source":
         target_rate = source_rate
     elif output_sample_rate == "generated":
         target_rate = generated_rate
     else:
-        target_rate = int(output_sample_rate)
+        target_rate = _pcm_rate(output_sample_rate, "output")
 
+    # Half precision cannot represent the fractional phases of a 320/441
+    # sinc filter. Keep those phases and the gain envelope at least FP32.
+    if source.dtype in (torch.float16, torch.bfloat16):
+        source = source.float()
+    if generated.dtype in (torch.float16, torch.bfloat16):
+        generated = generated.float()
     source = _resample(source, source_rate, target_rate)
-    generated = _resample(generated, generated_rate, target_rate)
+    generated = _resample(generated, generated_rate, target_rate).to(source.device)
     target_channels = max(source.shape[1], generated.shape[1])
     source = _match_channels(source, target_channels)
     generated = _match_channels(generated, target_channels)
@@ -126,6 +155,8 @@ def mix_audio(
     peak = mixed.abs().amax(dim=(1, 2), keepdim=True).clamp_min(1e-8)
     scale = torch.minimum(torch.ones_like(peak), torch.full_like(peak, limit) / peak)
     mixed = mixed * scale
+    if not torch.isfinite(mixed).all():
+        raise ValueError('Audio mix produced nonfinite PCM')
     return {"waveform": mixed, "sample_rate": target_rate}
 
 
@@ -180,8 +211,8 @@ def trim_av_output(frames: torch.Tensor, start_seconds: float, duration_seconds:
     trimmed_audio = None
     audio_mapping = None
     if audio is not None:
-        waveform, sample_rate = validate_audio(audio)
-        if sample_rate <= 0 or not bool(torch.isfinite(waveform).all()):
+        waveform, sample_rate = validated_pcm(audio)
+        if not bool(torch.isfinite(waveform).all()):
             raise ValueError("trim AUDIO must have a positive sample rate and finite PCM")
         absolute_start = round(start_seconds * sample_rate)
         absolute_end = round((start_seconds + duration_seconds) * sample_rate)
@@ -197,6 +228,8 @@ def trim_av_output(frames: torch.Tensor, start_seconds: float, duration_seconds:
         requested_absolute_start, requested_absolute_end = absolute_start, absolute_end
         absolute_start, absolute_end = origin_sample + start_sample, origin_sample + end_sample
         sample_count = end_sample - start_sample
+        if sample_count < 1:
+            raise ValueError("Trim interval contains no complete AUDIO sample at the selected sample rate")
         sliced = waveform[..., start_sample:end_sample]
         actual_samples = int(sliced.shape[-1])
         if sliced.shape[-1] < sample_count:

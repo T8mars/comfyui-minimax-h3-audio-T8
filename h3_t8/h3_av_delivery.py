@@ -97,12 +97,14 @@ def _prepare_audio(audio, count, fps, preserve_audio_length):
     if type(preserve_audio_length) is not bool:
         raise ValueError("preserve_audio_length must be a boolean")
     expected_samples = math.ceil(count * rate / fps)
+    waveform = audio.get("waveform")
+    if not isinstance(waveform, torch.Tensor) or waveform.ndim != 3:
+        raise ValueError("AUDIO waveform must be [batch,channels,samples]")
+    samples = int(waveform.shape[-1])
+    if not samples:
+        raise ValueError("AUDIO must be nonempty; provide explicit silence for a silent track")
     if preserve_audio_length:
-        waveform = audio.get("waveform")
-        if not isinstance(waveform, torch.Tensor) or waveform.ndim != 3:
-            raise ValueError("AUDIO waveform must be [batch,channels,samples]")
-        samples = int(waveform.shape[-1])
-        if not 0 < samples <= expected_samples:
+        if samples > expected_samples:
             raise ValueError("Preserved AUDIO must be nonempty and fit inside the video interval")
         expected_samples = samples
     # AAC decode can yield finite float peaks above full scale. They do not

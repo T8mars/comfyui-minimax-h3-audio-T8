@@ -174,7 +174,7 @@
       "previous": "0f2d6120de3e98c27e1910d9b728eb2fc89452d5480053b45195c5a02d7c0946"
     },
     "h3_t8/audio_ops.py": {
-      "current": "cd312fa4d099a5acd0ffce584dd4cf4f57005bac921d6462ae1a7c1b5d6ea960",
+      "current": "a6fa00817646b3e4ccca9ac334d909a9290dea56e8799e03df5ddd2d7413cbf8",
       "previous": "91c96b99d60dc31ee203ca856119b7455ec4b6b6ed66941839e71367e642c8c6"
     },
     "h3_t8/director_batch.py": {
@@ -226,7 +226,7 @@
       "previous": "15bdcbb1d5ef2eb5eaf558898867e6e392d50237f5effb2e2b0def45ae21d8f5"
     },
     "h3_t8/h3_av_delivery.py": {
-      "current": "a85ae08bece2306c71ee365fd55f90c739a9198af8de7ffc12e8a0fff1c574f8",
+      "current": "aca1985bd3bf762e030e733b207cd71d1433dd8b2a9a17de6fe7d50943130a58",
       "previous": "f1671bd6fc25e62532c3a9f776de8b72116b8670e4510151dcc3eceb2f2b7800"
     },
     "h3_t8/h3_lora_compat_advanced.py": {
@@ -330,7 +330,7 @@
       "previous": "ee436293f8a6b61ca9b79f8def13c701e090ca3aee21203fd51c5baecb24c3a5"
     },
     "web/director/session.mjs": {
-      "current": "2179169bc505d87232f00e5f8f986df136ef73518013864d220349b6e8646372",
+      "current": "db45a61a30d4a80928c513a0891e6c89c03a6585b9f076e25420f87371e3b4d0",
       "previous": "f813ee5043a7d6164fba6a8e7ff56e4dabdfec66ff66e3a0ba1007498745c37e"
     },
     "web/director/workbench.mjs": {

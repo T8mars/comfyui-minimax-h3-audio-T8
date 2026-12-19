@@ -11,7 +11,7 @@ from .nodes_semantic_bridge import BridgeIO
 from .nodes_prompt_relay_advanced import MiniMaxH3PromptRelayConditioningT8Advanced
 from .prompt_relay_advanced import build_prompt_relay_conditioning
 from .reference_package import (ReferencePackage, canonical, installed_package_names, load_package,
-                                resolve_installed_package, save_package)
+                                register_reference_directory, resolve_installed_package, save_package)
 from .reference_runtime import capture_set, create_package
 
 
@@ -73,8 +73,18 @@ class MiniMaxH3ReferenceSaveEXPT8(io.ComfyNode):
             return io.NodeOutput(reference_package, "", "", canonical(report), ui={"text": [canonical(report)]})
         if not isinstance(filename, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}\.safetensors", filename):
             raise ValueError("Use a short ASCII .safetensors filename, no directory or generated truncation")
+        # Load resolves a name across all configured roots, not just models/.
+        # A "new" local name could otherwise silently load a different actor.
+        register_reference_directory()
+        if folder_paths.get_full_path("refmods", filename) is not None:
+            raise FileExistsError(f"Reference {filename} already exists in a configured refmods directory; choose a new name")
         root = Path(folder_paths.models_dir).absolute() / "refmods"
         report = save_package(reference_package, root / filename, confirmed=True)
+        # Directory mtimes alone cannot refresh Core's active scoped listing.
+        helper = getattr(folder_paths, "cache_helper", None)
+        for cache in (getattr(folder_paths, "filename_list_cache", None), getattr(helper, "cache", None)):
+            if isinstance(cache, dict):
+                cache.pop("refmods", None)
         return io.NodeOutput(reference_package, filename, report["sha256"], canonical(report),
                              ui={"text": [canonical(report)]})
 

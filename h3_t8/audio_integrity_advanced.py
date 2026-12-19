@@ -7,7 +7,7 @@ import re
 
 import torch
 
-from .core import validate_audio
+from .audio_ops import validated_pcm
 from .speech import audio_quality_facts, validate_speech_plan, validate_voice_profile
 
 
@@ -44,9 +44,16 @@ def analyze_audio_integrity(
 ) -> tuple[Mapping, bool, str, int, float, float, str]:
     """Report conservative boundary anomalies without changing the input audio."""
 
-    waveform, sample_rate = validate_audio(audio, "audio")
+    waveform, sample_rate = validated_pcm(audio, "audio")
     raw = waveform.detach().to(device="cpu", dtype=torch.float32)
-    canonical = torch.nan_to_num(raw)
+    if not all(math.isfinite(x) for x in (
+        video_frame_count, fps, opening_window_ms, comparison_window_ms, pop_jump_threshold,
+        dc_jump_threshold, wrap_correlation_threshold, clipping_ratio_threshold, max_av_delta_ms,
+    )):
+        raise ValueError("Audio integrity clock and thresholds must be finite")
+    # Inf otherwise becomes the largest float and overflows RMS / DC checks.
+    # This substitution is for diagnostics only; never change the output PCM.
+    canonical = torch.nan_to_num(raw, posinf=0.0, neginf=0.0)
     sample_count = int(canonical.shape[-1])
     duration_seconds = sample_count / int(sample_rate)
     if fps <= 0.0:
@@ -201,7 +208,9 @@ def analyze_audio_integrity(
             }
         )
 
-    quality = audio_quality_facts(audio)
+    quality = audio_quality_facts({**audio, "waveform": canonical} if nonfinite else audio)
+    if nonfinite:
+        quality.update(contains_nonfinite=True, diagnostic_nonfinite_policy="zero_for_metrics_only")
     clipping_flag = quality["clipping_sample_ratio"] > clipping_ratio_threshold
     checks["clipping"] = {
         "sample_ratio": quality["clipping_sample_ratio"],
@@ -363,8 +372,13 @@ def analyze_audio_perceptual_drift(
 ) -> tuple[Mapping, bool, str, float, float, float, float, str]:
     """Compare aligned audio to a reference without claiming perceptual diagnosis."""
 
-    reference_waveform, reference_rate = validate_audio(reference_audio, "reference_audio")
-    candidate_waveform, candidate_rate = validate_audio(candidate_audio, "candidate_audio")
+    reference_waveform, reference_rate = validated_pcm(reference_audio, "reference_audio")
+    candidate_waveform, candidate_rate = validated_pcm(candidate_audio, "candidate_audio")
+    if not all(math.isfinite(x) for x in (
+        analysis_window_ms, hop_ms, active_rms_floor_dbfs, spectral_drift_threshold,
+        level_delta_threshold_db, persistent_window_count, max_duration_delta_ms,
+    )):
+        raise ValueError("Audio drift windows and thresholds must be finite")
     if analysis_window_ms <= 0.0 or hop_ms <= 0.0:
         raise ValueError("analysis_window_ms and hop_ms must be positive")
     if spectral_drift_threshold <= 0.0 or level_delta_threshold_db <= 0.0:
@@ -408,7 +422,8 @@ def analyze_audio_perceptual_drift(
                 "message": "Both inputs are folded to mono for analysis; the candidate output is unchanged.",
             }
         )
-    if not torch.isfinite(reference_waveform).all() or not torch.isfinite(candidate_waveform).all():
+    nonfinite = not torch.isfinite(reference_waveform).all() or not torch.isfinite(candidate_waveform).all()
+    if nonfinite:
         findings.append(
             {
                 "code": "nonfinite_samples",
@@ -423,7 +438,7 @@ def analyze_audio_perceptual_drift(
     last_suspected_end = -1.0
     correlation = None
     sections: list[dict] = []
-    if reference_rate == candidate_rate:
+    if reference_rate == candidate_rate and not nonfinite:
         sample_rate = int(reference_rate)
         common_samples = min(reference_samples, candidate_samples)
         window_samples = max(32, round(analysis_window_ms * sample_rate / 1000.0))
@@ -539,7 +554,7 @@ def analyze_audio_perceptual_drift(
     if "reference_relative_acoustic_drift" not in checks:
         checks["reference_relative_acoustic_drift"] = {
             "evaluated": False,
-            "reason": "incompatible_or_insufficient_inputs",
+            "reason": "nonfinite_samples" if nonfinite else "incompatible_or_insufficient_inputs",
         }
 
     decision = "ABSTAIN" if findings else "PASS"

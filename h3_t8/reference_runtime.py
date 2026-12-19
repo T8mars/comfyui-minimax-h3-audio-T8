@@ -4,16 +4,15 @@ Portable asset creation is a separate opt-in from ordinary user refs. Unknown
 encoder owners remain usable on the old path, but are not certified by a label.
 """
 from dataclasses import dataclass
-import json
 
 import torch
 import torchaudio
 
-from .core import (FPS, align_frame_count_down, encode_audio_once,
+from .core import (FPS, align_frame_count_down, classify_h3_vae, encode_audio_once,
                    ensure_h3_audio_vae_non_aligned_crop_compat, resize_image, validate_audio)
 from .progressive_producers import native_producer_identity
 from .reference_package import (IDENTIFIER, MAX_BYTES, MAX_MEMBERS, NORMALIZATION, ReferencePackage,
-                                canonical, capture_package, route_packages, tensor_record)
+                                _plain_json, canonical, capture_package, route_packages, tensor_record)
 
 
 PRODUCER_SCOPE = "actual_native_weights_tokenizer_configuration_and_implementation"
@@ -22,6 +21,11 @@ PRODUCER_SCOPE = "actual_native_weights_tokenizer_configuration_and_implementati
 def portable_producer(component, role):
     identity = native_producer_identity(component, role)
     if identity.get("portable_cache_reuse") is False or identity.get("scope") != PRODUCER_SCOPE:
+        # Only diagnose a crossed audio/video socket after portable identity
+        # failed. Ordinary encoding and third-party model selection are unchanged.
+        actual = classify_h3_vae(component)
+        if (role, actual) in (("audio_vae", "video"), ("video_vae", "audio")):
+            raise ValueError(f"Reference {role}: wrong native H3 network ({actual}_vae); check the VAE connections")
         detail = identity.get("identity_unavailable_reason", "")
         raise ValueError("This encoder has no portable reference-asset identity; use ordinary native refs instead"
                          + (". " + detail if detail else ""))
@@ -108,7 +112,7 @@ class ReferenceSet:
     qwen_view: object = None
 
     def routed(self):
-        return route_packages(list(self.packages), json.loads(self.roles_json),
+        return route_packages(list(self.packages), _plain_json(self.roles_json),
                               allow_missing_grounding=self.allow_missing_grounding)
 
     def conditioning_inputs(self, video_vae, audio_vae):
@@ -152,6 +156,6 @@ def capture_set(packages, roles_json, *, allow_missing_grounding=False):
         raise ValueError("Use a bounded ordered reference package list")
     if any(type(package) is not ReferencePackage for package in packages):
         raise ValueError("Use actual T8 reference packages, not a provider label")
-    result = ReferenceSet(tuple(packages), canonical(json.loads(roles_json)), allow_missing_grounding)
+    result = ReferenceSet(tuple(packages), canonical(_plain_json(roles_json)), allow_missing_grounding)
     routed = result.routed()
     return result, {key: value for key, value in routed.items() if key not in ("refs", "qwen_ref_items")}

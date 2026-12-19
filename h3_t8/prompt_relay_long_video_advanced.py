@@ -119,6 +119,8 @@ def project_prompt_relay_plan_to_long_video_window(
     timeline_end_seconds: float,
 ) -> tuple[dict, str, str]:
     source = _validate_plan(prompt_relay_plan)
+    if "long_video_projection" in source:
+        raise ValueError("Project the global Plan, not an already shifted Long Video window")
     text_policy = source.get(WINDOW_TEXT_POLICY_KEY, "preserve_all")
     if text_policy not in WINDOW_TEXT_POLICIES:
         raise ValueError("Unknown Long Video window text policy in the Plan")

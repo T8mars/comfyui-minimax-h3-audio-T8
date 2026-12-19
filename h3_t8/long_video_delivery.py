@@ -482,12 +482,24 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
             temporary.unlink()
 
 
+def _delivery_json(raw):
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"Duplicate long-video JSON key: {key}")
+            result[key] = value
+        return result
+
+    return json.loads(raw, object_pairs_hook=unique)
+
+
 def _atomic_write_json(path: Path, payload: Mapping, *, keep_backup: bool = False) -> None:
     encoded = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8")
     if keep_backup and path.is_file():
         try:
             current = path.read_bytes()
-            parsed = json.loads(current.decode("utf-8"))
+            parsed = _delivery_json(current.decode("utf-8"))
             if not isinstance(parsed, dict):
                 raise ValueError("Existing manifest root is not an object")
             _validate_manifest(parsed, str(payload.get("chain_id", "")))
@@ -691,6 +703,25 @@ def _normalize_manifest_schema(payload: dict) -> dict:
     return dict(payload)
 
 
+def _validate_segment_grid(segment):
+    # The audio clock is rounded at absolute frame boundaries. Rounding each
+    # segment duration separately can add or drop samples across joins.
+    for field in ("index", "frame_count", "width", "height", "fps", "sample_rate",
+                  "timeline_start_frame", "timeline_end_frame", "audio_start_sample", "audio_end_sample"):
+        if type(segment.get(field)) is not int or segment[field] < 0:
+            raise ValueError(f"Invalid long-video segment {field}")
+    start, end = segment["timeline_start_frame"], segment["timeline_end_frame"]
+    rate = segment["sample_rate"]
+    if segment["fps"] != FPS or min(segment["width"], segment["height"], rate) <= 0:
+        raise ValueError("Invalid long-video segment dimensions, fps or sample rate")
+    if start >= end or end - start != segment["frame_count"]:
+        raise ValueError("Long-video segment frame boundaries are inconsistent")
+    first, last = round(start * rate / FPS), round(end * rate / FPS)
+    if (first != segment["audio_start_sample"] or last != segment["audio_end_sample"]
+            or last <= first or segment.get("audio_samples", last - first) != last - first):
+        raise ValueError("Long-video segment audio boundaries do not match the absolute frame clock")
+
+
 def _validate_manifest(payload: object, chain_id: str) -> dict:
     safe_chain = sanitize_chain_id(chain_id)
     if not isinstance(payload, dict):
@@ -702,13 +733,13 @@ def _validate_manifest(payload: object, chain_id: str) -> dict:
         raise ValueError("Long-video manifest created_unix is invalid")
     if payload.get("chain_id") != safe_chain:
         raise ValueError("Long-video manifest chain_id does not match the requested chain")
-    if not isinstance(payload.get("revision"), int) or payload["revision"] < 0:
+    if type(payload.get("revision")) is not int or payload["revision"] < 0:
         raise ValueError("Long-video manifest revision is invalid")
     segments = payload.get("segments")
     if not isinstance(segments, list):
         raise ValueError("Long-video manifest segments must be a list")
     for expected_index, segment in enumerate(segments):
-        if not isinstance(segment, dict) or int(segment.get("index", -1)) != expected_index:
+        if not isinstance(segment, dict) or segment.get("index") != expected_index:
             raise ValueError("Long-video manifest segments must be contiguous from index 0")
         if bool(segment.get("is_final_segment")) and expected_index != len(segments) - 1:
             raise ValueError("Only the last accepted segment may be marked final")
@@ -722,12 +753,7 @@ def _validate_manifest(payload: object, chain_id: str) -> dict:
             raise ValueError(
                 f"Accepted segment {expected_index} is missing: {', '.join(missing)}"
             )
-        if int(segment["timeline_end_frame"]) - int(segment["timeline_start_frame"]) != int(
-            segment["frame_count"]
-        ):
-            raise ValueError(f"Accepted segment {expected_index} has inconsistent frame boundaries")
-        if int(segment["audio_end_sample"]) <= int(segment["audio_start_sample"]):
-            raise ValueError(f"Accepted segment {expected_index} has invalid audio boundaries")
+        _validate_segment_grid(segment)
         if expected_index == 0:
             if int(segment["timeline_start_frame"]) != 0 or int(segment["audio_start_sample"]) != 0:
                 raise ValueError("The first accepted segment must start at timeline zero")
@@ -764,7 +790,7 @@ def load_delivery_manifest(chain_id: str, *, allow_new: bool = False) -> tuple[d
     if not manifest_path.is_file():
         if backup_path.is_file():
             try:
-                payload = json.loads(backup_path.read_text(encoding="utf-8"))
+                payload = _delivery_json(backup_path.read_text(encoding="utf-8"))
                 return _validate_manifest(payload, chain_id), "backup"
             except UnsupportedManifestSchemaError:
                 # A missing primary must not turn an unknown backup into a new empty chain.
@@ -784,7 +810,7 @@ def load_delivery_manifest(chain_id: str, *, allow_new: bool = False) -> tuple[d
 
     primary_error = None
     try:
-        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+        payload = _delivery_json(manifest_path.read_text(encoding="utf-8"))
         return _validate_manifest(payload, chain_id), "primary"
     except UnsupportedManifestSchemaError:
         # A syntactically valid manifest from another schema is not corruption. Falling back to
@@ -795,7 +821,7 @@ def load_delivery_manifest(chain_id: str, *, allow_new: bool = False) -> tuple[d
 
     if backup_path.is_file():
         try:
-            payload = json.loads(backup_path.read_text(encoding="utf-8"))
+            payload = _delivery_json(backup_path.read_text(encoding="utf-8"))
             return _validate_manifest(payload, chain_id), "backup"
         except UnsupportedManifestSchemaError:
             raise
@@ -971,7 +997,10 @@ def _normalize_audio(audio: Mapping, target_samples: int) -> tuple[np.ndarray, d
     trimmed_samples = max(0, original_samples - target_samples)
     if padded_samples:
         source = torch.nn.functional.pad(source, (0, padded_samples))
-    source = source[:, :target_samples].clamp(-1.0, 1.0).contiguous()
+    source = source[:, :target_samples]
+    if not torch.isfinite(torch.stack(torch.aminmax(source))).all():
+        raise ValueError("Long-video candidate audio samples must be finite before clipping")
+    source = source.clamp(-1.0, 1.0).contiguous()
     return source.numpy().astype(np.float32, copy=False), {
         "sample_rate": int(sample_rate),
         "input_samples": original_samples,
@@ -994,7 +1023,7 @@ def _write_mp4_atomic(
 ) -> dict:
     if not isinstance(frames, torch.Tensor) or frames.ndim != 4:
         raise ValueError("frames must be a connected IMAGE value [N,H,W,C]")
-    if int(frames.shape[0]) < 1 or int(frames.shape[-1]) < 3:
+    if min(frames.shape[:3]) < 1 or int(frames.shape[-1]) < 3:
         raise ValueError("frames must contain at least one RGB image")
     if int(frames.shape[1]) % 2 or int(frames.shape[2]) % 2:
         raise ValueError("H.264 output width and height must be even")
@@ -1024,7 +1053,10 @@ def _write_mp4_atomic(
     try:
         def frame_chunks():
             for image in frames:
-                image = image[..., :3].detach().float().clamp(0.0, 1.0).cpu()
+                image = image[..., :3].detach().float().cpu()
+                if not torch.isfinite(torch.stack(torch.aminmax(image))).all():
+                    raise ValueError("Long-video candidate RGB values must be finite before clipping")
+                image = image.clamp(0.0, 1.0)
                 if bit_depth == 10:
                     array = (image * 65535.0).round().numpy().astype("<u2", copy=False)
                 else:
@@ -1086,6 +1118,26 @@ def _write_mp4_atomic(
     }
 
 
+@contextmanager
+def _candidate_write(directory, files):
+    # One writer per normalized id; the OS releases the lease on process exit.
+    # Keep the lock inode for retries so a second writer cannot race its removal.
+    with _open_advisory_lock(directory / ".candidate.lock") as handle:
+        if not _try_advisory_lock(handle):
+            raise FileExistsError(f"Candidate id is already being written: {directory.name}")
+        created = []
+        try:
+            if any(path.exists() for path in files):
+                raise FileExistsError(f"Candidate id already exists: {directory.name}. Use a new id.")
+            yield created
+        except BaseException:
+            for path in reversed(created):
+                path.unlink(missing_ok=True)
+            raise
+        finally:
+            _release_advisory_lock(handle)
+
+
 def save_long_video_candidate(
     frames: torch.Tensor,
     audio: Mapping,
@@ -1141,13 +1193,7 @@ def save_long_video_candidate(
     candidate_json = candidate_dir / "candidate.json"
     candidate_video = candidate_dir / "candidate.mp4"
     candidate_context = candidate_dir / "candidate.context.safetensors"
-    if candidate_json.exists() or candidate_video.exists() or candidate_context.exists():
-        raise FileExistsError(
-            f"Candidate id already exists for segment {segment_index}: {token}. Use a new id."
-        )
-
-    created: list[Path] = []
-    try:
+    with _candidate_write(candidate_dir, (candidate_json, candidate_video, candidate_context)) as created:
         video_report = _write_mp4_atomic(
             candidate_video,
             frames,
@@ -1216,13 +1262,6 @@ def save_long_video_candidate(
         }
         _atomic_write_json(candidate_json, descriptor)
         created.append(candidate_json)
-    except BaseException:
-        for path in reversed(created):
-            try:
-                path.unlink()
-            except FileNotFoundError:
-                pass
-        raise
 
     report = descriptor | {
         "candidate_json_path": str(candidate_json),
@@ -1239,7 +1278,7 @@ def _load_candidate(candidate_json_path: str) -> tuple[dict, Path, Path]:
     if not candidate_json.is_file():
         raise FileNotFoundError(f"Long-video candidate descriptor does not exist: {candidate_json}")
     try:
-        candidate = json.loads(candidate_json.read_text(encoding="utf-8"))
+        candidate = _delivery_json(candidate_json.read_text(encoding="utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise ValueError(f"Long-video candidate descriptor is invalid JSON: {error}") from error
     if not isinstance(candidate, dict) or int(candidate.get("schema", -1)) != DELIVERY_SCHEMA:
@@ -1253,6 +1292,7 @@ def _load_candidate(candidate_json_path: str) -> tuple[dict, Path, Path]:
         "audio_samples", "audio_start_sample", "audio_end_sample", "timeline_start_frame",
         "timeline_end_frame", "is_final_segment", "model_id", "sampling_summary",
         "strict_decode_validated", "strict_decode_policy",
+        "prompt", "seed", "bit_depth", "crf", "created_unix",
     }
     missing = sorted(required - set(candidate))
     if missing:
@@ -1261,16 +1301,7 @@ def _load_candidate(candidate_json_path: str) -> tuple[dict, Path, Path]:
         raise ValueError("Long-video candidate did not pass strict AV decode validation")
     if candidate["strict_decode_policy"] != STRICT_AV_DECODE_POLICY:
         raise ValueError("Long-video candidate strict AV decode policy is unsupported")
-    if int(candidate["index"]) < 0:
-        raise ValueError("Long-video candidate index cannot be negative")
-    if int(candidate["timeline_end_frame"]) - int(candidate["timeline_start_frame"]) != int(
-        candidate["frame_count"]
-    ):
-        raise ValueError("Long-video candidate frame boundaries are inconsistent")
-    if int(candidate["audio_end_sample"]) - int(candidate["audio_start_sample"]) != int(
-        candidate["audio_samples"]
-    ):
-        raise ValueError("Long-video candidate audio boundaries are inconsistent")
+    _validate_segment_grid(candidate)
     root = _chain_root(candidate.get("chain_id", ""))
     candidate_json = _resolve_inside(root, candidate_json)
     expected_dir = root / "candidates" / f"segment_{int(candidate.get('index', -1)):05d}"
@@ -1302,7 +1333,7 @@ def load_long_video_candidate_descriptor(candidate_json_path: str) -> tuple[dict
     return dict(candidate), str(video_path)
 
 
-def _copy_atomic(source: Path, target: Path) -> str:
+def _copy_atomic(source: Path, target: Path, expected_sha256: str | None = None) -> str:
     target.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(
         prefix=f".{target.name}.", suffix=".tmp", dir=target.parent
@@ -1314,7 +1345,7 @@ def _copy_atomic(source: Path, target: Path) -> str:
         with temporary.open("r+b") as handle:
             handle.flush()
             os.fsync(handle.fileno())
-        source_hash = _sha256_file(source)
+        source_hash = expected_sha256 if expected_sha256 is not None else _sha256_file(source)
         if _sha256_file(temporary) != source_hash:
             raise OSError(f"Atomic copy checksum failed for {source}")
         os.replace(temporary, target)
@@ -1404,7 +1435,7 @@ def accept_long_video_candidate(
                 accepted_video = _resolve_inside(root, existing["video_path"])
                 repaired_assets = []
                 if not _accepted_asset_matches(accepted_video, existing["video_sha256"]):
-                    repaired_hash = _copy_atomic(candidate_video, accepted_video)
+                    repaired_hash = _copy_atomic(candidate_video, accepted_video, candidate["video_sha256"])
                     if repaired_hash != existing["video_sha256"]:
                         raise OSError("Repaired accepted video does not match the manifest hash")
                     repaired_assets.append("video")
@@ -1415,7 +1446,7 @@ def accept_long_video_candidate(
                     if not _accepted_asset_matches(
                         accepted_context, existing.get("context_sha256", "")
                     ):
-                        repaired_hash = _copy_atomic(source_context, accepted_context)
+                        repaired_hash = _copy_atomic(source_context, accepted_context, candidate["context_sha256"])
                         if repaired_hash != existing.get("context_sha256", ""):
                             raise OSError(
                                 "Repaired accepted context does not match the manifest hash"
@@ -1496,9 +1527,9 @@ def accept_long_video_candidate(
         )
         if accepted_context is not None:
             _assert_accepted_destination_compatible(accepted_context, context_hash)
-        video_hash = _copy_atomic(candidate_video, accepted_video)
+        video_hash = _copy_atomic(candidate_video, accepted_video, candidate["video_sha256"])
         if accepted_context is not None:
-            context_hash = _copy_atomic(source_context, accepted_context)
+            context_hash = _copy_atomic(source_context, accepted_context, candidate["context_sha256"])
 
         invalidated = list(manifest.get("invalidated", []))
         invalidated_now = []
@@ -1794,6 +1825,11 @@ def compose_accepted_long_video(
                             raise ValueError(
                                 f"Accepted segment {segment['index']} contains more video frames "
                                 f"than the manifest declares ({segment['frame_count']})"
+                            )
+                        if (decoded_frame.width, decoded_frame.height) != (width, height):
+                            raise ValueError(
+                                f"Accepted segment {segment['index']} dimensions differ from "
+                                f"the assembly canvas {width}x{height}"
                             )
                         rgb = decoded_frame.to_ndarray(format="rgb24")
                         local_frames += 1
