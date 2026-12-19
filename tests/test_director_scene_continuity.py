@@ -174,3 +174,123 @@ def test_scene_declaration_survives_actual_portable_bundle_remap(tmp_path,includ
     watched=result[new_watch]['props']['key']
     assert watched['start']['holder']=='B' and watched['source_shots']==[new_first]
     assert watched['review']==('stale' if include_radar else 'unchecked')
+
+
+def _compiled_input(project):
+    from h3_audio_t8_pkg.director_project import compile_project
+
+    report = compile_project(project, shot_id=project['current'])
+    assert report['ready'], report['errors']
+    return report['shots'][0]
+
+
+def _assert_changed_handover(project):
+    a, b, _, d = [shot['id'] for shot in project['doc']['shots']]
+    after = rows(inspect(validate_project(project)))
+    assert after[a]['props']['key']['review'] == after[b]['props']['key']['review'] == 'stale'
+    assert after[b]['props']['note']['review'] == after[d]['props']['key']['review'] == 'reviewed'
+    old = project['doc'][FIELD]['shots'][a]['reviewed']['key']
+    with pytest.raises(ValueError, match='依赖已变化'):
+        confirm(project, a, 'key', old)
+
+
+def _confirm_handover(project):
+    a, b, _, d = [shot['id'] for shot in project['doc']['shots']]
+    for uid, prop in [(a, 'key'), (b, 'key'), (b, 'note'), (d, 'key')]:
+        check(project, uid, prop)
+
+
+@pytest.mark.parametrize('change', ['manual', 'record', 'voice'])
+def test_handover_tracks_execution_clock_and_selected_audio_not_display_duration(change):
+    project = fixture()
+    shot = project['doc']['shots'][0]
+    if change != 'manual':
+        audio = {'id': str(uuid4()), 'kind': 'audio', 'duration': 12, 'sha256': 'a'*64}
+        project['assets'] = [audio]
+        shot.update(audio=audio['id'], sound=change, start=1, end=5)
+    _confirm_handover(project)
+    original = _compiled_input(project)
+    if change == 'manual':
+        shot.update(manualDuration=5)
+        assert _compiled_input(project)['time']['requested_seconds'] == 5 != original['time']['requested_seconds']
+    else:
+        shot.update(start=2, end=6)
+        assert _compiled_input(project)['audio_selection'] != original['audio_selection']
+    _assert_changed_handover(project)
+
+
+def test_inactive_timing_fields_do_not_invalidate_a_check():
+    project = fixture()
+    shot = project['doc']['shots'][0]
+    _confirm_handover(project)
+    original = _compiled_input(project)
+    shot.update(duration=5, start=1, end=3)
+    assert _compiled_input(project)['time'] == original['time']
+    assert rows(inspect(project))[shot['id']]['props']['key']['review'] == 'reviewed'
+
+
+def test_unfinished_audio_range_is_inspectable_without_masking_the_compile_error():
+    from h3_audio_t8_pkg.director_project import compile_project
+
+    project = fixture()
+    shot = project['doc']['shots'][0]
+    audio = {'id': str(uuid4()), 'kind': 'audio', 'duration': 12, 'sha256': 'a'*64}
+    project['assets'] = [audio]
+    shot.update(audio=audio['id'], sound='record', start=1, end=5)
+    _confirm_handover(project)
+    shot['end'] = shot['start']
+    _assert_changed_handover(project)
+    result = compile_project(project, shot_id=shot['id'])
+    assert not result['ready'] and any(item.get('field') == 'timing' for item in result['errors'])
+
+
+@pytest.mark.parametrize('change', ['position', 'bytes', 'disable', 'endpoint'])
+def test_handover_tracks_temporal_picture_roles_and_active_middle_keyframes(tmp_path, change):
+    from test_director_d1 import asset
+    from test_director_keyframes import draft, entry
+
+    project = fixture()
+    store = ProjectStore(tmp_path/'user', tmp_path/'input')
+    project['assets'] = [asset(store, rgb=(i, 10, 20)) for i in (40, 80, 120)]
+    first, middle, last = [a['id'] for a in project['assets']]
+    shot = project['doc']['shots'][0]
+    shot.update(mode='ends', first=first, last=last, middleKeyframes=draft([entry(middle)]))
+    if change == 'endpoint':
+        project['doc']['sharedRefs'] = [first, last]
+    _confirm_handover(project)
+    original = _compiled_input(project)
+    item = shot['middleKeyframes']['items'][0]
+    if change == 'position':
+        item['position'] = 75
+    elif change == 'bytes':
+        project['assets'][1]['sha256'] = 'b'*64
+    elif change == 'disable':
+        item['enabled'] = False
+    else:
+        shot.update(first=last, last=first)
+    edited = _compiled_input(project)
+    assert (edited['middle_keyframes'], edited['media_map']) != (original['middle_keyframes'], original['media_map'])
+    _assert_changed_handover(project)
+    if change == 'disable':
+        _confirm_handover(project)
+        item['position'] = 30
+        assert rows(inspect(project))[shot['id']]['props']['key']['review'] == 'reviewed'
+
+
+def test_handover_tracks_only_adopted_candidate_and_keeps_authored_text():
+    from h3_audio_t8_pkg.director_radar import apply_operation
+    from test_director_radar import accept
+
+    project = fixture()
+    sid = project['current']
+    original = _compiled_input(project)['local_prompt']
+    _confirm_handover(project)
+    project = apply_operation(project, sid, 'intent_update', {'text': '改递出信封', 'reason': '修订道具', 'dependencies': []})
+    pending = apply_operation(project, sid, 'candidate_create', {})
+    assert rows(inspect(pending))[sid]['props']['key']['review'] == 'reviewed'
+    adopted = accept(pending, sid)
+    assert _compiled_input(adopted)['local_prompt'] != original
+    _assert_changed_handover(adopted)
+    reverted = apply_operation(adopted, sid, 'candidate_revert', {})
+    assert _compiled_input(reverted)['local_prompt'] == original
+    assert rows(inspect(reverted))[sid]['props']['key']['review'] == 'reviewed'

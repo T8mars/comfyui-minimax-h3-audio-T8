@@ -94,6 +94,7 @@ export function createRadarDialog(root, ctx) {
             if (ticket !== sequence || !dialog.open) return;
             if (origin !== ctx.context() || baseJson !== JSON.stringify(ctx.snapshot())) throw Error('草稿或当前镜头已变化；旧响应未应用，请重新操作');
             ctx.apply(result.project);
+            if (!result.scene_continuity) scenePanel.invalidateReport();
             timeMap = result.time_map;
             render();
             if (result.candidate_diagnostics) {

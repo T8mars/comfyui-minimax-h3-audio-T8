@@ -42,3 +42,26 @@ test('recognizable embedded protected labels are left untouched',()=>{
     assert.equal(plan.rows[0].state,'inline_lock');
     assert.throws(()=>applyPromptBatch(doc,plan,['0']),/不能应用/);
 });
+
+test('inline locked fields survive Chinese and ASCII list punctuation, full-width indentation and additions',()=>{
+    const doc={shots:[make('one','逆光，台词：保留'),make('two','逆光、　对白　: 原文'),make('three','逆光,对白: 原文')]};
+    const plan=planPromptBatch({doc,shotIds:doc.shots.map(shot=>shot.id),locks:['对白','台词'],
+        edits:[{label:'灯光',mode:'clear',value:''},{label:'动作',mode:'set',value:'微笑；台词：改写'}]});
+    assert.deepEqual(plan.rows.map(row=>row.state),Array(6).fill('inline_lock'));
+    for(const row of plan.rows)assert.throws(()=>applyPromptBatch(doc,plan,[row.id]),/不能应用/);
+    const change=planPromptBatch({doc:{shots:[make('one','逆光，保留对白意图')]},shotIds:['one'],locks:['对白'],
+        edits:[{label:'灯光',mode:'set',value:'冷光，远处背光'}]});
+    assert.equal(change.rows[0].state,'change');
+});
+
+test('batch cannot erase or introduce unresolved media slots, including storyboard placeholders',()=>{
+    for(const marker of ['@missing_image2','@missing_video3','@missing_audio9','@image01','<Audio 01>']){
+        const doc={shots:[make('one','背光 '+marker)]};
+        const plan=planPromptBatch({doc,shotIds:['one'],edits:[
+            {label:'灯光',mode:'clear',value:''},{label:'人物',mode:'set',value:marker}]});
+        assert.deepEqual(plan.rows.map(row=>row.state),['references','references'],marker);
+        assert.throws(()=>applyPromptBatch(doc,plan,['0']),/不能应用/);
+        const safe=planPromptBatch({doc,shotIds:['one'],edits:[{label:'灯光',mode:'set',value:'侧光 '+marker}]});
+        assert.equal(safe.rows[0].state,'change');
+    }
+});

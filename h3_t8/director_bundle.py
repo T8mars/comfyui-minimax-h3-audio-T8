@@ -35,7 +35,13 @@ EXTENSIONS = {'.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.mp4', '.mov', 
 _LOCK = threading.RLock()
 
 SHOT_FIELDS = set('id name mode sound writingMode simplePrompt prompt simpleInitialized advancedInitialized refs tray first last audio selected start end duration manualDuration autoDuration ratio ownRatio d3Inherit samplingInherit seed rev adoptedResultId'.split())
-SAMPLING_FIELDS = set('mode preset resolution_mp output_mp upscaler variant hyperflow_file lora_mode'.split())
+SAMPLING_FIELDS = ('mode preset resolution_mp output_mp upscaler upscaler_architecture upscaler_sharpness '
+                   'variant hyperflow_file lora_mode reuse_mode').split()
+LORA_FIELDS = 'id name strength enabled file_alpha_policy prefix_policy start_percent end_percent'.split()
+STAGE_FIELDS = {
+    'stage_relay': 'mode global_prompt local_prompts timing_mode time_ranges'.split(),
+    'stage_eav': 'mode tau start_video_progress end_video_progress g_hard_limit max_workspace_mib'.split(),
+}
 D3_FIELDS = {'semantic_bridge': 'enabled model_name alpha magnitude_match token_scope device chunk_tokens',
              'prompt_relay': 'enabled epsilon execution_mode query_chunk_rows',
              'fast_h3_v2': 'enabled profile min_tokens', 'memory': 'low_vram chunk_ffn head_chunks chunks seq_threshold'}
@@ -45,13 +51,31 @@ def _pick(value, fields):
     return {key: deepcopy(value[key]) for key in fields if key in value}
 
 
-def _sampling(value):
+def _sampling(value, *, include_drafts=True):
     if value is None:
         return None
     result = _pick(value, SAMPLING_FIELDS)
+    # validate_project already checked active stages. Old inactive drafts may
+    # contain non-list placeholders or gaps between real LoRA rows.
     for key in ('loras', 'low_loras', 'high_loras'):
-        if key in value:
-            result[key] = [_pick(row, ('id', 'name', 'strength', 'enabled')) for row in value[key]]
+        rows = value.get(key)
+        if isinstance(rows, list):
+            result[key] = [_pick(row, LORA_FIELDS) for row in rows if isinstance(row, dict)]
+    for key, fields in STAGE_FIELDS.items():
+        stages = value.get(key)
+        if isinstance(stages, dict):
+            result[key] = {stage: _pick(stages[stage], fields) for stage in ('head', 'tail')
+                           if isinstance(stages.get(stage), dict)}
+    checkpoint = value.get('stage_checkpoint')
+    if isinstance(checkpoint, dict):
+        # Preserve a TAIL-only request as a reference, never embed a HEAD artifact.
+        fields = ('mode', 'artifact_path', 'artifact_sha256') if checkpoint.get('mode') == 'resume_tail' else ('mode',)
+        result['stage_checkpoint'] = _pick(checkpoint, fields)
+    if include_drafts:
+        # The editor keeps one flat draft per mode alongside the active settings.
+        for mode in ('single', 'two_pass', 'hyperflow'):
+            if isinstance(value.get(mode), dict):
+                result[mode] = _sampling(value[mode], include_drafts=False)
     return result
 
 
@@ -110,10 +134,10 @@ def portable_project(value, *, include_radar=False):
     from .director_reference_board import FIELD as BOARD_FIELD, LINKS as BOARD_LINKS, cell_ids
     if BOARD_FIELD in doc:
         target[BOARD_FIELD] = deepcopy(doc[BOARD_FIELD])
-    if 'generation' in doc:
+    if doc.get('generation') is not None:
         target['generation'] = _pick(doc['generation'], ('unet', 'clip', 'video_vae', 'audio_vae', 'lora_mode', 'lora', 'lora_strength', 'resolution_mp'))
         if 'loras' in doc['generation']:
-            target['generation']['loras'] = [_pick(row, ('name', 'strength', 'enabled')) for row in doc['generation']['loras']]
+            target['generation']['loras'] = [_pick(row, LORA_FIELDS) for row in doc['generation']['loras']]
     for source, destination in [(doc, target)]:
         if source.get('d3') is not None:
             destination['d3'] = _d3(source['d3'])
@@ -170,7 +194,8 @@ def portable_project(value, *, include_radar=False):
     def model_names(node):
         if isinstance(node, dict):
             for key, item in node.items():
-                if key in {'unet', 'clip', 'video_vae', 'audio_vae', 'upscaler', 'hyperflow_file', 'model_name', 'control_net_name', 'name', 'lora'}:
+                if key in {'unet', 'clip', 'video_vae', 'audio_vae', 'upscaler', 'hyperflow_file', 'model_name',
+                           'control_net_name', 'name', 'lora', 'artifact_path'}:
                     for name in item if isinstance(item, list) else [item]:
                         if isinstance(name, str) and (':' in name or name.startswith(('/', '\\')) or '..' in name.replace('\\', '/').split('/')):
                             raise ValueError('模型配置包含本机绝对路径或网址；请先改用模型列表中的相对文件名')
@@ -231,6 +256,11 @@ def prepare_bundle(store, value, records, output_root, include_results=True, *, 
             actual = store.asset(asset['id'], verify=True)
             if any(asset.get(key) != actual.get(key) for key in ('sha256', 'size', 'kind')):
                 raise ValueError('草稿素材身份与服务端不一致，请先重连')
+            if 'source_frame' in asset and asset['source_frame'] != actual.get('source_frame'):
+                raise ValueError('草稿取帧来源与服务端登记不一致，请核对后再打包')
+            if 'source_frame' in actual:
+                # A previously saved draft may predate verified legacy PNG backfill.
+                asset['source_frame'] = deepcopy(actual['source_frame'])
             source = contained(store.input_root, actual['server_path'])
             suffix = source.suffix.lower()
             if suffix not in EXTENSIONS:
@@ -313,8 +343,10 @@ def build_bundle(store, project_id, bundle_id):
                     if digest.hexdigest() != row['sha256']:
                         raise ValueError('素材在打包期间变化')
             plan['archive_sha256'] = file_sha(temporary)
-            os.replace(temporary, path)
+            # Publish last: an interrupted seal must not leave an unverifiable ZIP
+            # blocking every retry of this otherwise valid export plan.
             _save_sealed(contained(store.root, f'bundle_exports/{bundle_id}.json'), plan)
+            os.replace(temporary, path)
         finally:
             temporary.unlink(missing_ok=True)
         return path
@@ -351,6 +383,25 @@ def inspect_bundle(store, upload_id):
         return _inspect_bundle(store, upload_id)
     except (zipfile.BadZipFile, EOFError, RuntimeError) as error:
         raise ValueError('ZIP结构或压缩数据损坏，工程未导入') from error
+
+
+def _stage_media(archive, row, target):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(target.name+'.'+uuid.uuid4().hex+'.tmp')
+    digest, count = hashlib.sha256(), 0
+    try:
+        with archive.open(row['path']) as incoming, temporary.open('xb') as outgoing:
+            while chunk := incoming.read(CHUNK):
+                count += len(chunk)
+                if count > row['size']:
+                    raise ValueError('ZIP实际解压超过声明大小')
+                digest.update(chunk)
+                outgoing.write(chunk)
+        if count != row['size'] or digest.hexdigest() != row['sha256']:
+            raise ValueError('素材SHA不一致，工程未导入')
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _inspect_bundle(store, upload_id):
@@ -432,22 +483,7 @@ def _inspect_bundle(store, upload_id):
             raise ValueError('ZIP存在未声明/缺失文件，或工程引用缺失')
         for row in rows:
             target = contained(store.root, f"bundle_staging/{upload_id}/{row['path']}")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            temporary = target.with_name(target.name+'.'+uuid.uuid4().hex+'.tmp')
-            digest, count = hashlib.sha256(), 0
-            try:
-                with archive.open(row['path']) as incoming, temporary.open('xb') as outgoing:
-                    while chunk := incoming.read(CHUNK):
-                        count += len(chunk)
-                        if count > row['size']:
-                            raise ValueError('ZIP实际解压超过声明大小')
-                        digest.update(chunk)
-                        outgoing.write(chunk)
-                if count != row['size'] or digest.hexdigest() != row['sha256']:
-                    raise ValueError('素材SHA不一致，工程未导入')
-                os.replace(temporary, target)
-            finally:
-                temporary.unlink(missing_ok=True)
+            _stage_media(archive, row, target)
             if row['role'] == 'result':
                 evidence = inspect_media(target)
                 if 'external' in row:
@@ -474,6 +510,29 @@ def _inspect_bundle(store, upload_id):
                      {'id': upload_id, 'archive_sha256': archive_sha, 'manifest': manifest})
         return {'ready': True, 'id': upload_id, 'title': project['title'], 'files': rows, 'shots': len(shots),
                 'media_bytes': sum(row['size'] for row in rows), 'archive_sha256': archive_sha}
+
+
+def _verify_staging(store, upload_id, plan):
+    """An interrupted import may have lost temporary files, never replace changed ones."""
+    missing = []
+    for row in plan['manifest']['files']:
+        source = contained(store.root, f"bundle_staging/{upload_id}/{row['path']}")
+        if not source.exists():
+            missing.append((row, source))
+        elif source.stat().st_size != row['size'] or file_sha(source) != row['sha256']:
+            raise ValueError('已检查的工程包素材发生变化，请重新检查原包')
+    if not missing:
+        return
+    source = contained(store.root, f'bundle_imports/{upload_id}.zip')
+    if not source.is_file() or file_sha(source) != plan['archive_sha256']:
+        raise ValueError('暂存素材缺失且原工程包不可用，请重新上传原 ZIP')
+    if shutil.disk_usage(source.parent).free < sum(row['size'] for row, _ in missing) + 64*1024**2:
+        raise ValueError('磁盘空间不足以恢复工程包暂存素材')
+    # These bytes were already decoded at inspection. Check both the original
+    # archive and every restored member against the same sealed preview.
+    with zipfile.ZipFile(source) as archive:
+        for row, target in missing:
+            _stage_media(archive, row, target)
 
 
 def import_bundle(store, output_root, upload_id, new_project_id):
@@ -504,10 +563,7 @@ def import_bundle(store, output_root, upload_id, new_project_id):
         shot_map = {shot['id']: fresh('shot', shot['id']) for shot in project['doc']['shots']}
         assets, results = [], []
         # Re-verify every staged file before any public registration.
-        for row in plan['manifest']['files']:
-            source = contained(store.root, f"bundle_staging/{upload_id}/{row['path']}")
-            if source.stat().st_size != row['size'] or file_sha(source) != row['sha256']:
-                raise ValueError('已检查的工程包素材发生变化，请重新检查原包')
+        _verify_staging(store, upload_id, plan)
         for row in plan['manifest']['files']:
             source = contained(store.root, f"bundle_staging/{upload_id}/{row['path']}")
             suffix = source.suffix.lower()

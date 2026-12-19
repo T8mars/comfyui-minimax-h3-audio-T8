@@ -91,6 +91,7 @@ export function createTransitionEditor(root,ctx){
                 return;
             }
             if(!result)throw Error('当前草稿已变化，未插入过渡镜。');
+            if(result.assets?.length!==2)throw Error('过渡镜预览失败：请重新提取左右两张端点图。');
             const figures=result.assets.map((asset,i)=>{
                 const figure=document.createElement('figure'),image=document.createElement('img'),caption=document.createElement('figcaption');
                 const side=i?'右镜采用首帧':'左镜采用末帧';
@@ -99,6 +100,15 @@ export function createTransitionEditor(root,ctx){
                 figure.append(image,caption);return figure;
             });
             endpoints.replaceChildren(...figures);
+            status.textContent='正在加载两张端点预览…';
+            await Promise.all(Array.from(endpoints.querySelectorAll('img'),async image=>{
+                try{await image.decode();}
+                catch{throw Error(image.alt+'预览失败，请检查图片后关闭重试。');}
+            }));
+            if(!live(ticket)){
+                if(dialog.open&&ticket===epoch)status.textContent='草稿已变化，请关闭后重试；未写入镜头。';
+                return;
+            }
             status.textContent=editing?'已固定两端。更新只改过渡镜；若来源不同，需要重新出片。':'已固定两端。请写明动作与声音，再插入独立新镜。';
             prepared=result;commit.disabled=false;
         }catch(error){if(live(ticket))status.textContent=error.message;}

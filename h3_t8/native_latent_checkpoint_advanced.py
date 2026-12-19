@@ -146,7 +146,7 @@ def resolve_native_h3_checkpoint_path(
 def _cpu_tensor(value: torch.Tensor) -> torch.Tensor:
     if value.layout != torch.strided:
         raise ValueError(f"checkpoint cannot serialize non-strided tensor layout {value.layout}")
-    return value.detach().to(device="cpu").contiguous().clone()
+    return value.detach().to(device="cpu").clone(memory_format=torch.contiguous_format)
 
 
 def _encode_metadata_value(
@@ -421,6 +421,33 @@ def _read_checkpoint_file(path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
     return latent, dict(payload)
 
 
+def _publish_posix(temporary: Path, target: Path) -> None:
+    """Publish a sibling temp file exclusively, including on linkless mounts."""
+    import errno
+    import sys
+
+    try:
+        os.link(temporary, target)
+        return
+    except OSError as error:
+        if error.errno not in (errno.EPERM, errno.ENOTSUP, errno.ENOSYS, errno.EMLINK):
+            raise
+        # Plain POSIX rename could replace a different writer's completed file.
+        import ctypes
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        src, dst = os.fsencode(temporary), os.fsencode(target)
+        if sys.platform.startswith("linux") and hasattr(libc, "renameat2"):
+            rc = libc.renameat2(-100, src, -100, dst, 1)  # AT_FDCWD, RENAME_NOREPLACE
+        elif sys.platform == "darwin" and hasattr(libc, "renamex_np"):
+            rc = libc.renamex_np(src, dst, 4)  # RENAME_EXCL
+        else:
+            raise
+        if rc:
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code), target) from error
+
+
 def save_native_h3_av_checkpoint(
     av_latent: Mapping[str, Any],
     storage_root: str | Path,
@@ -481,7 +508,12 @@ def save_native_h3_av_checkpoint(
                 raise ValueError("native H3 checkpoint embedded manifest changed during write")
         if target.exists():
             raise FileExistsError(f"refusing to overwrite native H3 checkpoint: {target}")
-        os.replace(temporary, target)
+        # The existence check is only diagnostic. The final operation must
+        # also be exclusive if another save wins the same name meanwhile.
+        if os.name == "nt":
+            temporary.rename(target)
+        else:
+            _publish_posix(temporary, target)
     finally:
         if temporary.exists():
             temporary.unlink()
@@ -501,7 +533,8 @@ def save_native_h3_av_checkpoint(
         "file_bytes": target.stat().st_size,
         "tensor_count": len(tensors),
         "verify_after_write": bool(verify_after_write),
-        "atomic_replace": True,
+        "atomic_replace": False,
+        "atomic_publish": True,
         "file_fsync": True,
         "directory_fsync": False,
         "pickle_used": False,
@@ -525,6 +558,11 @@ def fingerprint_native_h3_checkpoint_file(
     return _sha256_file(path)
 
 
+def _file_version(path: Path) -> tuple[int, ...]:
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
 def load_native_h3_av_checkpoint(
     storage_root: str | Path,
     checkpoint_path: str,
@@ -533,6 +571,7 @@ def load_native_h3_av_checkpoint(
     hash_chunk_megabytes: int = 8,
 ) -> tuple[dict[str, Any], str, bool, str, str, str, str, str]:
     path, relative = resolve_native_h3_checkpoint_path(storage_root, checkpoint_path)
+    version = _file_version(path)
     file_sha256 = _sha256_file(path)
     expected_file = _validate_sha256(expected_file_sha256, "expected_file_sha256")
     if expected_file and file_sha256 != expected_file:
@@ -541,6 +580,10 @@ def load_native_h3_av_checkpoint(
             f"expected {expected_file}, actual {file_sha256}"
         )
     latent, payload = _read_checkpoint_file(path)
+    # Hashing and safe_open use separate handles. Reject a concurrent file
+    # replacement rather than reporting the old digest for the new tensors.
+    if version != _file_version(path):
+        raise ValueError("native H3 checkpoint changed during load; retry with a stable file")
     checkpoint_id = payload.get("checkpoint_id")
     if not isinstance(checkpoint_id, str) or not checkpoint_id:
         raise ValueError("native H3 checkpoint checkpoint_id is missing")

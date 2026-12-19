@@ -50,6 +50,12 @@ def test_storyboard_preview_does_not_mutate_and_import_is_one_undo(tmp_path):
             expect(page.locator('[data-storyboard-state]')).to_contain_text('没有导入')
             expect(apply).to_be_disabled()
             assert page.evaluate(draft_js)['doc'] == original['doc']
+            text.fill('# 上次导出的草稿 | 2秒\n@missing_image3 注视镜头')
+            preview.click()
+            expect(page.locator('[data-storyboard-state]')).to_contain_text('1 个未绑定引用')
+            expect(apply).to_be_disabled()
+            page.locator('[data-storyboard-ack]').check()
+            expect(apply).to_be_enabled()
             text.fill(source)
             preview.click()
             expect(page.locator('[data-storyboard-preview-body] article')).to_have_count(2)
@@ -86,15 +92,43 @@ def test_storyboard_preview_does_not_mutate_and_import_is_one_undo(tmp_path):
             page.locator('[data-action="undo"]').click()
             expect(page.locator('.o-shotbar [data-shot]')).to_have_count(1)
             assert page.evaluate(draft_js)['doc'] == original['doc']
+            for action, expected in [('redo', imported), ('undo', original)]:
+                page.locator('.w-header-actions > .w-menu > summary').click()
+                page.locator(f'[data-action="{action}"]').click()
+                assert page.evaluate(draft_js)['doc'] == expected['doc']
 
             page.locator('.w-shot-actions summary').click()
             page.locator('[data-storyboard-open]').click()
             # File contents are read locally, not uploaded; valid preview then cancel.
-            text.fill('')
+            # Simulate a pending file read. A click during it must not preview the
+            # previous text and silently cancel the user's chosen replacement.
+            text.fill('# 旧镜 | 2秒\n不能误导入')
+            page.evaluate("""() => {
+                const read = File.prototype.arrayBuffer;
+                File.prototype.arrayBuffer = function() {
+                    File.prototype.arrayBuffer = read;
+                    return new Promise(resolve => {
+                        window.finishFile = () => resolve(read.call(this));
+                    });
+                };
+            }""")
+            page.once('dialog', lambda prompt: prompt.accept())
             page.locator('[data-storyboard-file]').set_input_files({'name': '分镜.txt', 'mimeType': 'text/plain', 'buffer': '# 新镜 | 5秒\n正文'.encode()})
+            page.wait_for_function('() => !!window.finishFile')
+            preview.evaluate('button => button.click()')
+            assert preview.is_disabled() and apply.is_disabled()
+            expect(page.locator('[data-storyboard-preview-body] article')).to_have_count(0)
+            page.evaluate('() => window.finishFile()')
             expect(text).to_have_value('# 新镜 | 5秒\n正文')
+            expect(preview).to_be_enabled()
             preview.click()
             expect(apply).to_be_enabled()
+            page.once('dialog', lambda prompt: prompt.accept())
+            page.locator('[data-storyboard-file]').set_input_files({'name':'损坏.txt','mimeType':'text/plain','buffer':b'\xff'})
+            expect(page.locator('[data-storyboard-state]')).to_contain_text('无法读取')
+            expect(text).to_have_value('# 新镜 | 5秒\n正文')
+            expect(preview).to_be_enabled()
+            expect(apply).to_be_disabled()
             page.locator('[data-storyboard-close]').click()
             assert page.evaluate(draft_js)['doc'] == original['doc']
 

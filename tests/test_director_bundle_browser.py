@@ -123,13 +123,15 @@ def test_ui_package_export_preview_download_import_new_project_and_recover(tmp_p
             print('BUNDLE_SCREENSHOT', tmp_path/'bundle.png')
             page.locator('[data-bundle-commit]').click()
             expect(page.locator('[data-bundle-status]')).to_contain_text('新工程已保存')
+            expect(page.locator('[data-bundle-body]')).to_contain_text('已恢复 2 条采用成片')
             expect(page.locator('[data-project-title]')).to_have_value(project['title'])
             assert len(store.list()) == 2
             page.locator('[data-bundle-last]').click()
             expect(page.locator('[data-bundle-commit]')).to_be_visible()
             page.locator('[data-bundle-commit]').click()
-            expect(page.locator('[data-bundle-status]')).to_contain_text('新工程已保存')
+            expect(page.locator('[data-bundle-status]')).to_contain_text('已找到上次导入的工程')
             assert len(store.list()) == 2 and imported[-1]['already_created']
+            expect(page.locator('[data-bundle-body]')).to_contain_text('未重复导入')
             page.locator('[data-bundle-body] [data-open-project]').click()
             expect(page.locator('[data-bundle-dialog]')).not_to_be_visible()
             expect(page.locator('[data-project-title]')).to_have_value(project['title']+' · 导入副本')
@@ -148,6 +150,17 @@ def test_ui_package_export_preview_download_import_new_project_and_recover(tmp_p
             page.locator('.o-shotbar [data-shot]').first.click()
             page.locator('[data-view="output"]').click()
             expect(page.locator('[data-adopt-version]')).to_have_text('已采用')
+            # A draft-only import must not claim that the old film was recovered.
+            plan = prepare_bundle(store, project, records, output, include_results=False)
+            source_zip = build_bundle(store, project['id'], plan['id'])
+            page.locator('.w-header-actions > .w-menu > summary').click()
+            page.locator('[data-bundle-open]').click()
+            page.locator('[data-bundle-file]').set_input_files(source_zip)
+            expect(page.locator('[data-bundle-status]')).to_contain_text('1 个媒体文件')
+            page.locator('[data-bundle-commit]').click()
+            expect(page.locator('[data-bundle-status]')).to_contain_text('新工程已保存')
+            expect(page.locator('[data-bundle-body]')).to_contain_text('未包含采用成片')
+            assert len(store.list()) == 3 and not imported_results(store, imported[-1]['id'], output)
             assert not errors and not submitted
             browser.close()
     finally:

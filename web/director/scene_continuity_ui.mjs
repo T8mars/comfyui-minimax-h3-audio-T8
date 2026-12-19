@@ -116,6 +116,10 @@ export function createSceneContinuityPanel(host,{snapshot,submit,inspect}){
         epoch++;running=false;dirty=false;ledger=structuredClone(saved()??empty());report=null;
         options();form(undefined,snapshot().current);render();status('仅编辑声明，不自动保存或提交生成。');
     }
+    function invalidateReport(){
+        if(!report)return;
+        report=null;render();status('草稿已变化，请重新核对当前设置。');
+    }
     function show(result){if(result?.scene_continuity){report=result.scene_continuity;render();}}
     async function request(operation,value){
         if(running)return;
@@ -188,7 +192,11 @@ export function createSceneContinuityPanel(host,{snapshot,submit,inspect}){
                 const scene=sceneRequired(),id=key('beat-id');
                 if(action==='beat')scene.beats[id]=text('beat-text');
                 else{
-                    if(scene.shots.some(shot=>ledger.shots[shot]?.beats.includes(id)))throw Error('请先取消对应镜头的动作覆盖。');
+                    const covering=scene.shots.filter(shot=>ledger.shots[shot]?.beats.includes(id));
+                    const current=names();
+                    if(covering.some(shot=>current.has(shot)))throw Error('请先取消对应镜头的动作覆盖。');
+                    if(covering.length&&!confirm('此节拍仍由 '+covering.length+' 个已删除镜头引用。确认移除该节拍及这些旧引用？'))return;
+                    for(const shot of covering)ledger.shots[shot].beats=ledger.shots[shot].beats.filter(beat=>beat!==id);
                     delete scene.beats[id];
                 }
             }else return;
@@ -196,5 +204,5 @@ export function createSceneContinuityPanel(host,{snapshot,submit,inspect}){
         }catch(error){status(error.message);}
     });
     host.addEventListener('toggle',()=>{if(host.open&&!dirty&&!report&&saved())request('read');});
-    return {reset,isDirty:()=>dirty};
+    return {reset,invalidateReport,isDirty:()=>dirty};
 }

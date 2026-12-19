@@ -107,5 +107,5 @@ class MiniMaxH3NativeLatentCheckpointPassThroughSaveEXPT8(
         result = save_native_h3_av_checkpoint(
             storage_root=native_h3_checkpoint_storage_root(), **kwargs
         )
-        receipts[key] = (options, result)
+        receipts[key] = (options, (None, *result[1:]))  # Do not pin the source AV in the execution list.
         return io.NodeOutput(*result)

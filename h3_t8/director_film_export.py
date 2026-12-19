@@ -130,10 +130,19 @@ def _output_path(store, job):
 
 def _run(args, log, *, cwd=None):
     with log.open('ab') as stream:
+        start = stream.tell()
         result = subprocess.run(args, cwd=cwd, stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT,
                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), timeout=3600, check=False)
     if result.returncode:
-        raise ValueError('FFmpeg 导出失败：'+log.read_text(encoding='utf-8', errors='replace')[-1800:])
+        # Multiple clips share this log. Never report a previous clip's
+        # message when the current process exits without printing anything.
+        with log.open('rb') as stream:
+            stream.seek(max(start, log.stat().st_size - 8192))
+            detail = stream.read(8192).decode('utf-8', errors='replace').strip()[-1800:]
+        code = str(result.returncode)
+        if os.name == 'nt' and result.returncode & 0x80000000:
+            code += f' / 0x{result.returncode & 0xffffffff:08X}'
+        raise ValueError(f'FFmpeg 导出失败（退出码 {code}）：{detail or "进程没有输出错误信息"}')
 
 
 def lut_preview(store, project_id, film_id, options):

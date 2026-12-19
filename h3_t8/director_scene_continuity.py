@@ -6,6 +6,7 @@ are tied to an explicit prop and the actual shot drafts it consumes.
 from copy import deepcopy
 import re
 
+from .director_keyframes import FIELD as KEYFRAMES, portable_keyframes, shot_clock
 from .director_project import canonical, identity, sha
 
 
@@ -106,17 +107,39 @@ def _draft_key(doc,shot,assets):
     is_advanced = shot['writingMode']=='advanced'
     # Match the active author text and exact shot evidence/adoption identity;
     # a title, revision counter or an inactive draft doesn't certify a change.
-    refs = list(dict.fromkeys([*doc['sharedRefs'], *([*shot['refs']] if shot['mode']!='text' else []),
-        shot['first'] if shot['mode'] in ('first','ends') else None,
-        shot['last'] if shot['mode']=='ends' else None,
-        shot['audio'] if shot['sound']!='native' else None]))
+    first = shot.get('first') if shot['mode'] in ('first','ends') else None
+    last = shot.get('last') if shot['mode']=='ends' else None
+    audio = shot.get('audio') if shot['sound']!='native' else None
+    refs = [*doc['sharedRefs'], *(shot['refs'] if shot['mode']!='text' else []), first, last, audio]
+    try:
+        duration = shot_clock(shot)['requested_seconds']
+    except (ValueError, OverflowError):
+        # Unfinished or invalid timing must remain inspectable. The compiler
+        # reports the concrete timing error, not this advisory ledger.
+        duration = {'invalid': True, 'auto': shot['autoDuration'], 'manual': shot['manualDuration']}
     decision = shot.get('sourceEvidence',{})
-    return sha({'id':shot['id'],'global':doc['global'],'mode':shot['mode'],'sound':shot['sound'],
+    inputs = {'id':shot['id'],'global':doc['global'],'mode':shot['mode'],'sound':shot['sound'],
         'active_text':shot['prompt' if is_advanced else 'simplePrompt'],
         'events':shot['events'] if is_advanced else [],
-        'assets':[[ref,assets.get(ref)] for ref in refs if ref is not None],
-        'duration':shot['duration'],'trim':shot.get('filmTrim'),'take':shot.get('adoptedResultId'),
-        'evidence':decision.get('packet',{}).get('sha256'), 'review':decision.get('review')})
+        'duration':duration,'trim':shot.get('filmTrim'),'take':shot.get('adoptedResultId'),
+        'evidence':decision.get('packet',{}).get('sha256'), 'review':decision.get('review')}
+    candidate = shot.get('promptCandidate')
+    if candidate and candidate['active']:
+        inputs['adopted_text'] = candidate['text_sha256']
+    if audio:
+        inputs['audio_selection'] = [audio, shot['start'], shot['end']]
+    # A shared reference can double as an endpoint. A de-duplicated list of
+    # hashes alone cannot tell which image starts or ends the shot.
+    if first or last:
+        inputs['endpoints'] = [first, last]
+    keyframes = shot.get(KEYFRAMES)
+    if keyframes:
+        active = [item for item in keyframes['items'] if item.get('enabled', True)]
+        if active:
+            inputs[KEYFRAMES] = portable_keyframes({**keyframes, 'items': active})
+            refs.extend(item.get('asset_id') for item in active)
+    inputs['assets'] = [[ref, assets.get(ref)] for ref in dict.fromkeys(refs) if ref is not None]
+    return sha(inputs)
 
 
 def inspect(project, ledger=None):

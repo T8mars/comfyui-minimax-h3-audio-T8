@@ -182,3 +182,17 @@ def test_export_existing_durable_error_keeps_disk_authority_and_releases_task(tm
             await client.close()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("detail", ["", "unusable input"])
+def test_export_failure_reports_exit_and_only_current_log(tmp_path, detail):
+    log = tmp_path / "encode.log"
+    log.write_text("unrelated previous clip\n", encoding="utf-8")
+    command = [sys.executable, "-B", "-c", "import sys; sys.stderr.write(sys.argv[1]); sys.exit(23)", detail]
+    with pytest.raises(ValueError) as raised:
+        exports._run(command, log)
+    message = str(raised.value)
+    assert "退出码 23" in message
+    assert "unrelated previous clip" not in message
+    assert (detail or "没有输出") in message
+    assert log.read_text(encoding="utf-8") == "unrelated previous clip\n" + detail

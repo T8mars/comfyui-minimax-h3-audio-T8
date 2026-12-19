@@ -1,9 +1,15 @@
 // Named-line changes against the existing plain-text drafts. No parsing or
 // rewriting adjacent prose, aliases, sound decisions or event timing.
 const draftFor=(shot,scope)=>scope==='active'?(shot.writingMode==='advanced'?'prompt':'simplePrompt'):scope==='advanced'?'prompt':'simplePrompt';
-const labelOf=line=>/^(?<indent>[\t ]*)(?<name>[^:\r\n：]+?)(?<gap>[\t ]*)(?<colon>[:：])(?<padding>[\t ]*)(?<payload>[^\r\n]*)$/.exec(line)?.groups;
+function labelOf(line){
+    const colon=line.search(/[:：]/);
+    if(colon<0)return;
+    const name=line.slice(0,colon).trim(),payload=line.slice(colon+1).trimStart();
+    if(name)return {name,payload,prefix:line.slice(0,line.length-payload.length)};
+}
+const includesLock=(text,locks)=>locks.length>0&&text.split(/[；;。|｜，,、]/).some(part=>locks.includes(labelOf(part)?.name));
 const heading=name=>typeof name==='string'&&name.trim()===name&&name.length>0&&name.length<=40&&!/[:：\r\n@<>]/.test(name);
-const tokens=text=>text.match(/@(?:image|video|audio)[1-9]\d*\b|<(?:Picture|Video|Audio)\s+[1-9]\d*>/giu)||[];
+const tokens=text=>text.match(/@(?:missing_)?(?:image|video|audio)\d+\b|<(?:Picture|Video|Audio)\s+\d+>/giu)||[];
 
 function validateEdits(edits,locks){
     if(!Array.isArray(edits)||!edits.length||edits.length>30||!Array.isArray(locks)||locks.some(label=>!heading(label)))throw Error('请明确设置待改字段和保留字段。');
@@ -24,11 +30,12 @@ function describe(text,row){
     if(matches.length>1)return {state:'ambiguous',before:null,after:null};
     if(!match){
         if(row.mode==='clear')return {state:'unchanged',before:null,after:null};
+        if(includesLock(row.value,row.locks))return {state:'inline_lock',before:null,after:row.value};
         return {state:tokens(row.value).length?'references':'add',before:null,after:row.value};
     }
     const before=match.found.payload,after=row.value;
     if(before===after)return {state:'unchanged',before,after};
-    if(before.split(/[；;。|]/).some(part=>row.locks.includes(labelOf(part)?.name)))return {state:'inline_lock',before,after:null};
+    if(includesLock(before,row.locks)||includesLock(after,row.locks))return {state:'inline_lock',before,after:null};
     // Existing Comfy references are identities, not text eligible to be
     // re-numbered or removed accidentally in a multi-shot edit.
     if(JSON.stringify(tokens(before))!==JSON.stringify(tokens(after)))return {state:'references',before,after};
@@ -43,7 +50,7 @@ function rewrite(text,row){
     }
     for(let i=0;i<lines.length;i+=2){
         const found=labelOf(lines[i]);if(found?.name!==row.label)continue;
-        lines[i]=found.indent+found.name+found.gap+found.colon+found.padding+row.after;
+        lines[i]=found.prefix+row.after;
         break;
     }
     return lines.join('');
@@ -53,10 +60,11 @@ export function planPromptBatch({doc,shotIds,scope='active',edits,locks=[]}){
     if(!doc||!Array.isArray(doc.shots)||!Array.isArray(shotIds)||!shotIds.length||new Set(shotIds).size!==shotIds.length||
         shotIds.some(id=>!doc.shots.some(shot=>shot.id===id))||!['active','simple','advanced'].includes(scope))throw Error('请选择本工程内的明确目标镜头和提示词草稿。');
     const specs=validateEdits(edits,locks),rows=[];
-    for(const shot of doc.shots.filter(item=>shotIds.includes(item.id))){
+    for(const [index,shot] of doc.shots.entries()){
+        if(!shotIds.includes(shot.id))continue;
         const field=draftFor(shot,scope),text=shot[field];
         if(typeof text!=='string')throw Error('目标草稿字段缺失，不能猜测合并。');
-        for(const spec of specs)rows.push({id:String(rows.length),shotId:shot.id,shotName:shot.name,field,label:spec.label,...describe(text,spec)});
+        for(const spec of specs)rows.push({id:String(rows.length),shotId:shot.id,shotNumber:index+1,shotName:shot.name,field,label:spec.label,...describe(text,spec)});
     }
     return {source:JSON.stringify(doc),rows,intent:{shotIds:[...shotIds],scope,edits:structuredClone(edits),locks:[...locks]}};
 }

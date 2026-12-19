@@ -94,6 +94,7 @@ def test_prompt_batch_real_save_decline_lock_single_undo_and_fresh_context(tmp_p
         edit(1,'备注','clear')
         edit(2,'对白','clear')
         edit(3,'季节','set','冬天')
+        dialog.locator('[data-prompt-batch-locks]').fill('时间；对白；时码')
         dialog.locator('[data-prompt-batch-preview]').click()
         rows=dialog.locator('[data-prompt-batch-row]')
         expect(rows).to_have_count(8)
@@ -105,7 +106,8 @@ def test_prompt_batch_real_save_decline_lock_single_undo_and_fresh_context(tmp_p
         expect(apply).to_be_disabled()
         # Click one row, explicitly decline it, then apply only the two lights.
         refused=dialog.locator('[data-prompt-batch-row="clear"]').first.locator('[data-batch-accept]')
-        refused.check();refused.uncheck()
+        refused.check()
+        refused.uncheck()
         for light in dialog.locator('[data-prompt-batch-row="change"] [data-batch-accept]').all():
             light.check()
         assert store.load(original['id'])==original
@@ -118,7 +120,8 @@ def test_prompt_batch_real_save_decline_lock_single_undo_and_fresh_context(tmp_p
             shot['rev']+=1
 
         save=page.locator('[data-service="save"]').first
-        save.click();expect(page.locator('[data-save]')).to_contain_text('版本 2')
+        save.click()
+        expect(page.locator('[data-save]')).to_contain_text('版本 2')
         actual=store.load(original['id'])['doc']
         assert actual==expected, '\n'.join(unified_diff(
             json.dumps(expected,ensure_ascii=False,indent=2,sort_keys=True).splitlines(),
@@ -134,9 +137,47 @@ def test_prompt_batch_real_save_decline_lock_single_undo_and_fresh_context(tmp_p
 
         page.locator('.w-header-actions > details > summary').click()
         page.locator('[data-action="undo"]').click()
-        save.click();expect(page.locator('[data-save]')).to_contain_text('版本 3')
+        save.click()
+        expect(page.locator('[data-save]')).to_contain_text('版本 3')
         restored=store.load(original['id'])
         assert restored['doc']==original['doc']
         assert restored['assets']==original['assets']
         assert not queues and not errors
+        browser.close()
+
+
+def test_batch_duplicate_names_use_timeline_positions_through_undo_redo(tmp_path,monkeypatch):
+    store = ProjectStore(tmp_path/'user', tmp_path/'input')
+    project = seed(store)
+    first, _, last = project['doc']['shots']
+    last.update(name=first['name'], simplePrompt=first['simplePrompt'])
+    original = store.save(project, project['revision'])
+    with serve(routes_for(monkeypatch, store)) as origin, sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        page = browser.new_page(viewport={'width':1280, 'height':800})
+        page.goto(f'{origin}{PREFIX}/ui?project_id={original["id"]}', wait_until='networkidle')
+        for shot in (first, last):
+            page.locator(f'[data-shot-check="{shot["id"]}"]').check()
+        page.locator('.w-shot-actions > .w-menu > summary').click()
+        page.locator('[data-prompt-batch-open]').click()
+        page.locator('[data-batch-edit-label]').fill('灯光')
+        page.locator('[data-batch-edit-value]').fill('夕阳')
+        page.locator('[data-prompt-batch-preview]').click()
+        rows = page.locator('[data-prompt-batch-row="change"]')
+        expect(rows).to_have_count(2)
+        labels = rows.locator('strong').all_text_contents()
+        assert '第 1 镜' in labels[0] and '第 3 镜' in labels[1], labels
+        rows.filter(has_text='第 3 镜').locator('[data-batch-accept]').check()
+        page.locator('[data-prompt-batch-apply]').click()
+        expected = deepcopy(original['doc'])
+        edited = expected['shots'][2]
+        edited['simplePrompt'] = edited['simplePrompt'].replace('暖光','夕阳')
+        edited['rev'] += 1
+        for rev, action, doc in [(3, None, expected), (4, 'undo', original['doc']), (5, 'redo', expected)]:
+            if action:
+                page.locator('.w-header-actions > details > summary').click()
+                page.locator(f'[data-action="{action}"]').click()
+            page.locator('[data-service="save"]').first.click()
+            expect(page.locator('[data-save]')).to_contain_text(f'版本 {rev}')
+            assert store.load(original['id'])['doc'] == doc
         browser.close()

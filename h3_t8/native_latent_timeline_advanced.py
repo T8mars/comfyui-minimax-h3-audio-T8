@@ -67,6 +67,7 @@ def _tensor_content_digest(
     value: torch.Tensor,
     *,
     max_chunk_bytes: int,
+    finite_field: str | None = None,
 ) -> tuple[str, int]:
     if value.layout != torch.strided:
         raise ValueError(f"resume manifest cannot hash non-strided tensor layout {value.layout}")
@@ -87,16 +88,21 @@ def _tensor_content_digest(
 
     def visit(part: torch.Tensor) -> None:
         part_bytes = _tensor_bytes(part)
-        if part_bytes <= max_chunk_bytes or part.ndim == 0 or part.numel() == 0:
-            cpu = part.to(device="cpu").contiguous()
-            if cpu.numel():
-                hasher.update(cpu.view(torch.uint8).numpy().tobytes(order="C"))
-            return
-        split_dim = next((index for index, size in enumerate(part.shape) if size > 1), None)
-        if split_dim is None:
-            cpu = part.to(device="cpu").contiguous()
+        if part_bytes <= max_chunk_bytes or part.numel() <= 1:
+            if not part.numel():
+                return
+            # Flatten only the byte view, not the shape in the manifest. A
+            # single strided element can be "contiguous" yet lack unit stride.
+            cpu = part.to(device="cpu").resolve_conj().resolve_neg().contiguous().reshape(-1)
+            if cpu.stride(0) != 1:
+                cpu = cpu.clone(memory_format=torch.contiguous_format)
+            if finite_field is not None and (cpu.is_floating_point() or cpu.is_complex()):
+                values = cpu.float() if cpu.element_size() == 1 else cpu
+                if not torch.isfinite(values).all():
+                    raise ValueError(f"Native latent {finite_field} contains NaN or Inf")
             hasher.update(cpu.view(torch.uint8).numpy().tobytes(order="C"))
             return
+        split_dim = next(index for index, size in enumerate(part.shape) if size > 1)
         dimension = int(part.shape[split_dim])
         bytes_per_index = max(1, (part_bytes + dimension - 1) // dimension)
         indices_per_chunk = max(1, max_chunk_bytes // bytes_per_index)
@@ -222,6 +228,8 @@ def audit_native_h3_av_latent_resume_manifest(
             "Native latent resume manifest requires the MiniMax H3 "
             "[1,24,T,H,W] + [1,32,2,T] contract"
         )
+    if not video.shape[-2] or not video.shape[-1]:
+        raise ValueError("Native latent resume manifest requires non-empty video dimensions")
     video_t = int(video.shape[2])
     if video_t < VIDEO_PREFIX_LATENT_STEPS or (video_t - 2) % 5:
         raise ValueError(f"video latent T={video_t} is not a complete native H3 5n+2 grid")
@@ -239,6 +247,7 @@ def audit_native_h3_av_latent_resume_manifest(
         digest, tensor_bytes = _tensor_content_digest(
             tensor,
             max_chunk_bytes=max_chunk_bytes,
+            finite_field=name,
         )
         components.append({"name": name, "sha256": digest, "tensor_bytes": tensor_bytes})
         total_tensor_bytes += tensor_bytes
@@ -259,6 +268,7 @@ def audit_native_h3_av_latent_resume_manifest(
             digest, tensor_bytes = _tensor_content_digest(
                 tensor,
                 max_chunk_bytes=max_chunk_bytes,
+                finite_field=name,
             )
             components.append({"name": name, "sha256": digest, "tensor_bytes": tensor_bytes})
             total_tensor_bytes += tensor_bytes

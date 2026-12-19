@@ -113,6 +113,20 @@ test('storyboard explicit multiline parse preserves prose and invalidates foreig
     assert.equal(result.rows[1].name,'<第二镜>');
     assert.equal(result.rows[1].prompt,'后文。');
 });
+test('storyboard already-missing identities require acknowledgement without a second missing prefix',()=>{
+    const text='@missing_video2 看向 @image1 和 @missing_video2';
+    const result=parseStoryboardText('# 分镜 | 4秒\n'+text);
+    assert.deepEqual(result.rows[0].references,['@missing_video2','@image1']);
+    assert.equal(result.unbound,2);
+    assert.equal(result.rows[0].prompt,'@missing_video2 看向 @missing_image1 和 @missing_video2');
+});
+test('storyboard trims long blank margins, preserving indentation, internal blank lines and line numbers',()=>{
+    const margin=' \t\n'.repeat(80000);
+    const result=parseStoryboardText('# 开场 | 4秒\n'+margin+'  原文\n\n  台词\n'+margin+'# 次镜 | 2秒\n正文');
+    assert.deepEqual(result.errors,[]);
+    assert.equal(result.rows[0].prompt,'  原文\n\n  台词');
+    assert.equal(result.rows[1].line,160005);
+});
 for(const text of ['', '没有标题的故事', '# 开场 | 0秒\n空', '# 开场 | 一分钟\n原文', '# 开场 | 4秒', '# '+ '名'.repeat(201)+' | 4s\n正文'])test('storyboard refuses ambiguous or empty shot: '+text.slice(0,30),()=>{
     assert.ok(parseStoryboardText(text).errors.length);
 });

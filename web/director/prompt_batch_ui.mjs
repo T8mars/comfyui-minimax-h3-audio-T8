@@ -43,7 +43,7 @@ export function createPromptBatchEditor(root,ctx){
             const row=element('article'),head=element('label'),tag=element('input');
             row.dataset.promptBatchRow=item.state;
             tag.type='checkbox';tag.value=item.id;tag.dataset.batchAccept='';tag.disabled=!applicable.has(item.state);
-            const label=item.shotName+' · '+columns[item.field]+' · '+item.label+' · '+changeNames[item.state];
+            const label='第 '+item.shotNumber+' 镜 · '+item.shotName+' · '+columns[item.field]+' · '+item.label+' · '+changeNames[item.state];
             head.append(tag,element('strong',label));row.append(head);
             if(item.before!==null||item.after!==null){
                 const comparison=element('div');comparison.className='w-prompt-batch-compare';
@@ -65,7 +65,7 @@ export function createPromptBatchEditor(root,ctx){
             const mode=el.querySelector('[data-batch-edit-mode]').value;
             return {mode,label:el.querySelector('[data-batch-edit-label]').value.trim(),value:mode==='clear'?'':el.querySelector('[data-batch-edit-value]').value};
         });
-        const locks=$('[data-prompt-batch-locks]').value.split(/[、，,;]/).map(value=>value.trim()).filter(Boolean);
+        const locks=$('[data-prompt-batch-locks]').value.split(/[、，,；;]/).map(value=>value.trim()).filter(Boolean);
         plan=planPromptBatch({doc:ctx.doc(),shotIds,scope:$('[data-prompt-batch-scope]').value,edits:items,locks});
         draw();
     }

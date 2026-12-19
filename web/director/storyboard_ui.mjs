@@ -7,12 +7,15 @@ export function parseStoryboardText(source) {
     const lines=source.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n').split('\n');
     function finish(){
         if(!active)return;
-        while(active.lines.length&&!active.lines[0].trim())active.lines.shift();
-        while(active.lines.length&&!active.lines.at(-1).trim())active.lines.pop();
-        const raw=active.lines.join('\n'),references=[];
+        // Avoid shifting a potentially large file once per leading blank line.
+        let start=0,end=active.lines.length;
+        while(start<end&&!active.lines[start].trim())start++;
+        while(end>start&&!active.lines[end-1].trim())end--;
+        const raw=active.lines.slice(start,end).join('\n'),references=[];
         if(!raw.trim())errors.push(`第 ${active.line} 行的镜头缺少提示词。`);
-        const prompt=raw.replace(/@(image|video|audio)\d+\b|<(Picture|Video|Audio) \d+>/g,token=>{
+        const prompt=raw.replace(/@(?:missing_)?(image|video|audio)\d+\b|<(Picture|Video|Audio) \d+>/g,token=>{
             references.push(token);
+            if(token.startsWith('@missing_'))return token;
             if(token.startsWith('@'))return '@missing_'+token.slice(1);
             const [,kind,index]=token.match(/<(Picture|Video|Audio) (\d+)>/);
             return '@missing_'+({Picture:'image',Video:'video',Audio:'audio'}[kind])+index;
@@ -47,7 +50,8 @@ export function createStoryboardDialog(root, ctx) {
     const modal=createModalAccess(dialog,{root});
     const $=selector=>dialog.querySelector(selector),text=$('[data-storyboard-text]'),status=$('[data-storyboard-state]'),body=$('[data-storyboard-preview-body]');
     let preview=null,ticket=null,sequence=0;
-    function invalidate(message='文本已修改，请重新解析预览。'){
+    function invalidate(message='文本已修改，请重新解析预览。',reading=false){
+        $('[data-storyboard-preview]').disabled=reading;
         preview=null;ticket=null;body.replaceChildren();$('[data-storyboard-apply]').disabled=true;
         $('[data-storyboard-ack-row]').hidden=true;$('[data-storyboard-ack]').checked=false;status.textContent=message;
     }
@@ -57,7 +61,7 @@ export function createStoryboardDialog(root, ctx) {
     }
     function close(){sequence++;invalidate('');dialog.close();}
     $('[data-storyboard-close]').addEventListener('click',close);
-    dialog.addEventListener('close',()=>{sequence++;invalidate('');});
+    dialog.addEventListener('close',()=>{if(!dialog.open){sequence++;invalidate('');}});
     text.addEventListener('input',()=>{sequence++;invalidate();});
     $('[data-storyboard-example]').addEventListener('click',()=>{
         if(text.value.trim()&&!confirm('用示例替换当前导入文本？工程内容不会改变。'))return;
@@ -66,13 +70,14 @@ export function createStoryboardDialog(root, ctx) {
     $('[data-storyboard-file]').addEventListener('change',async()=>{
         const file=$('[data-storyboard-file]').files[0];$('[data-storyboard-file]').value='';if(!file)return;
         if(text.value.trim()&&!confirm('用文件内容替换当前导入文本？工程内容不会改变。'))return;
-        const own=++sequence,origin=ctx.context();invalidate('正在本机读取文件，不上传…');
+        const own=++sequence,origin=ctx.context();invalidate('正在本机读取文件，不上传…',true);
         try{
             if(file.size>1024*1024)throw Error('文件大于 1 MiB，请分批导入。');
             const value=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());
-            if(own!==sequence||!dialog.open||origin!==ctx.context())return;
+            if(own!==sequence||!dialog.open)return;
+            if(origin!==ctx.context()){invalidate('工程已切换，未读取旧工程选择的文件。');return;}
             text.value=value;invalidate('文件已本机读取，请解析预览。');
-        }catch(error){if(own===sequence&&dialog.open)status.textContent='无法读取：'+error.message+'。请使用 UTF-8 文本。';}
+        }catch(error){if(own===sequence&&dialog.open)invalidate('无法读取：'+error.message+'。请使用 UTF-8 文本。');}
     });
     $('[data-storyboard-preview]').addEventListener('click',()=>{
         sequence++;invalidate('');

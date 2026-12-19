@@ -26,7 +26,11 @@ export function createBundleDialog({root,escape:esc,prepare,build,upload,apply,l
     }
     async function run(getPlan,type,message){
         reset();const ticket=sequence;status.textContent=message;
-        try{const value=await getPlan();if(ticket===sequence&&dialog.open){showPlan(value,type);const tip=body.querySelector('.o-tip');if(tip)tip.textContent+=' 成片保留完整源文件，包含裁剪范围外的画面。';}}
+        try{const value=await getPlan();if(ticket===sequence&&dialog.open){
+            showPlan(value,type);
+            const tip=body.querySelector('.o-tip');
+            if(tip&&value.files.some(row=>row.role==='result'))tip.textContent+=' 成片保留完整源文件，包含裁剪范围外的画面。';
+        }}
         catch(error){if(ticket===sequence&&dialog.open)status.textContent='未完成：'+error.message;}
     }
     $('[data-bundle-prepare]').addEventListener('click',()=>run(()=>prepare($('[data-bundle-results]').checked,$('[data-bundle-radar]').checked),'export','正在核对素材、固定采用成片并计算清单；不加载模型…'));
@@ -46,9 +50,21 @@ export function createBundleDialog({root,escape:esc,prepare,build,upload,apply,l
         status.textContent=operation==='export'?'正在生成 ZIP；原文件保持不变…':'正在注册副本与采用成片；原工程保持不变…';
         try{
             const result=await(operation==='export'?build(frozen):apply(frozen));
-            if(ticket!==sequence||!dialog.open){notify(operation==='export'?'工程 ZIP 已生成。':'工程包已导入新项目，可从“打开项目”查找。');return;}
-            status.textContent=operation==='export'?'ZIP 已生成，可以下载。':'新工程已保存，当前编辑页未替换。';
-            body.innerHTML=operation==='export'?`<a href="${esc(result.download_url)}" download="director-project.zip">下载工程 ZIP · ${bundleBytes(result.bytes)}</a>`:`<button data-open-project="${esc(result.id)}">打开导入的新工程</button><p>原工程的采用成片已恢复；导入不包含历史生成配置快照。</p>`;
+            const repeated=operation==='import'&&result.already_created;
+            if(ticket!==sequence||!dialog.open){
+                notify(operation==='export'?'工程 ZIP 已生成。':repeated?'已找到上次导入的工程，未重复导入。':'工程包已导入新项目，可从“打开项目”查找。');
+                return;
+            }
+            if(operation==='export'){
+                status.textContent='ZIP 已生成，可以下载。';
+                body.innerHTML=`<a href="${esc(result.download_url)}" download="director-project.zip">下载工程 ZIP · ${bundleBytes(result.bytes)}</a>`;
+                return;
+            }
+            status.textContent=repeated?'已找到上次导入的工程，当前编辑页未替换。':'新工程已保存，当前编辑页未替换。';
+            const count=frozen.files.filter(row=>row.role==='result').length;
+            const summary=repeated?'未重复导入，也未覆盖后续编辑。':
+                (count?`已恢复 ${count} 条采用成片。`:'此工程包未包含采用成片。')+'导入不包含历史生成配置快照。';
+            body.innerHTML=`<button data-open-project="${esc(result.id)}">${repeated?'打开上次导入的工程':'打开导入的新工程'}</button><p>${summary}</p>`;
         }catch(error){if(ticket===sequence&&dialog.open)status.textContent='未确认完成：'+error.message+'；可以使用相同请求重试，不会覆盖原工程。';}
         finally{button.disabled=false;}
     });

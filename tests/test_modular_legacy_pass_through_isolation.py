@@ -34,13 +34,19 @@ def test_both_old_modules_are_the_exact_frozen_m0_source(relative, sha):
     ("MiniMaxH3NativeLatentCheckpointPassThroughSaveEXPT8",
      "999838cf334350c3cdde2850965f8ea2f888a7b27b854842b2176ba6991ba770"),
 ])
-def test_serial_class_body_is_byte_exact_to_the_prior_addition(name, sha):
+def test_serial_class_body_preserves_prior_addition_except_receipt_ownership(name, sha):
     # Recorded by the pre-move source audit; its insertion includes three LFs.
     # This fixes the migration boundary without uploading private audit files.
     text = Path(serial.__file__).read_text(encoding="utf-8")
     classes = {node.name: node for node in ast.parse(text).body
                if isinstance(node, ast.ClassDef)}
     original_insertion = ast.get_source_segment(text, classes[name]) + "\n\n\n"
+    if name == "MiniMaxH3NativeLatentCheckpointPassThroughSaveEXPT8":
+        # Keep the pre-move digest. The sole permitted delta is that the
+        # transient receipt no longer keeps the original device tensors alive.
+        changed = "receipts[key] = (options, (None, *result[1:]))  # Do not pin the source AV in the execution list."
+        assert original_insertion.count(changed) == 1
+        original_insertion = original_insertion.replace(changed, "receipts[key] = (options, result)")
     assert hashlib.sha256(original_insertion.encode()).hexdigest() == sha
 
 
