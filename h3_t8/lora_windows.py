@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Mapping
+from numbers import Real
 from pathlib import Path
 
 import comfy.hooks
@@ -35,7 +37,11 @@ def quantized_hook_scope(executor, *args, **kwargs):
     restored even when a foreign getter or sampling fails.
     """
     patcher = executor.class_obj.model_patcher
-    getter, state_dict = patcher.get_key_patches, patcher.model_state_dict
+    getter = getattr(patcher, "get_key_patches", None)
+    state_dict = getattr(patcher, "model_state_dict", None)
+    if not callable(getter) or not callable(state_dict) or not hasattr(patcher, "__dict__"):
+        # Only Core's original-weight inventory needs this compatibility shim.
+        return executor(*args, **kwargs)
     absent = object()
     prior_getter = patcher.__dict__.get("get_key_patches", absent)
     prior_state = patcher.__dict__.get("model_state_dict", absent)
@@ -47,15 +53,18 @@ def quantized_hook_scope(executor, *args, **kwargs):
         unpin = getattr(patcher, "unpin_weight", None)
         if (
             key in getattr(patcher, "pinned", ())
+            and callable(unpin)
             and getattr(unpin, "__func__", None)
-            is comfy.model_patcher.ModelPatcher.unpin_weight
+            is getattr(comfy.model_patcher.ModelPatcher, "unpin_weight", absent)
         ):
             unpin(key)
             return True
         return False
 
     def scope_core_method(name, wrapper):
-        original = getattr(patcher, name)
+        original = getattr(patcher, name, None)
+        if not callable(original):
+            return
         function = getattr(original, "__func__", original)
         if getattr(function, "__module__", None) != comfy.model_patcher.__name__:
             return  # A foreign implementation keeps its own contract.
@@ -199,11 +208,11 @@ def quantized_hook_scope(executor, *args, **kwargs):
             else:
                 patcher.model_state_dict = previous
 
-    patcher.get_key_patches = get_keys
-    scope_core_method("unpatch_hooks", unpatch_wrapper)
-    scope_core_method("patch_hook_weight_to_device", patch_wrapper)
-    scope_core_method("patch_cached_hook_weights", cached_wrapper)
     try:
+        patcher.get_key_patches = get_keys
+        scope_core_method("unpatch_hooks", unpatch_wrapper)
+        scope_core_method("patch_hook_weight_to_device", patch_wrapper)
+        scope_core_method("patch_cached_hook_weights", cached_wrapper)
         return executor(*args, **kwargs)
     finally:
         for module, previous in setters.values():
@@ -242,11 +251,29 @@ class WindowWeightHook(comfy.hooks.WeightHook):
         return added
 
 
-def window_keyframes(start, end):
-    if not all(math.isfinite(x) for x in (start, end)) or not 0 <= start < end <= 1:
+def _finite_number(value):
+    if isinstance(value, bool) or not isinstance(value, Real):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _validate_window(start, end):
+    if not all(_finite_number(x) for x in (start, end)) or not 0 <= start < end <= 1:
         raise ValueError(
             "LoRA window must satisfy 0 <= start_percent < end_percent <= 1"
         )
+
+
+def _validate_strength(strength):
+    if not _finite_number(strength):
+        raise ValueError("LoRA strength must be a finite number")
+
+
+def window_keyframes(start, end):
+    _validate_window(start, end)
     frames = comfy.hooks.HookKeyframeGroup()
     if start > 0:
         frames.add(comfy.hooks.HookKeyframe(0.0, 0.0, guarantee_steps=0))
@@ -266,8 +293,7 @@ def create_window_hook(
     file_alpha_policy="legacy_tensor_only",
     prefix_policy="legacy",
 ):
-    if not math.isfinite(strength):
-        raise ValueError("LoRA strength must be finite")
+    _validate_strength(strength)
     frames = window_keyframes(start_percent, end_percent)
     raw, metadata = comfy.utils.load_torch_file(
         str(path), safe_load=True, return_metadata=True
@@ -321,14 +347,35 @@ def create_window_hook(
     return combined, report
 
 
-def attach_windows(model, positive, rows):
+def _active_rows(rows):
+    """Check the complete JSON input before resolving any potentially large file."""
     if not isinstance(rows, list):
         raise ValueError("LoRA windows must be an ordered list")
+    active = []
+    for index, row in enumerate(rows, 1):
+        prefix = f"LoRA windows row {index}"
+        if not isinstance(row, Mapping):
+            raise ValueError(f"{prefix}: expected an object")
+        enabled = row.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise ValueError(f"{prefix}: enabled must be true or false")
+        if not enabled:
+            continue
+        if not isinstance(row.get("name"), str) or not row["name"].strip():
+            raise ValueError(f"{prefix}: expected a non-empty LoRA name")
+        try:
+            _validate_strength(row.get("strength", 1.0))
+            _validate_window(row.get("start_percent", 0.0), row.get("end_percent", 1.0))
+        except ValueError as exc:
+            raise ValueError(f"{prefix}: {exc}") from exc
+        active.append(row)
+    return active
+
+
+def attach_windows(model, positive, rows):
     hooks = None
     reports = []
-    for row in rows:
-        if not row.get("enabled", True):
-            continue
+    for row in _active_rows(rows):
         path = folder_paths.get_full_path_or_raise("loras", row["name"])
         hooks, report = create_window_hook(
             model,

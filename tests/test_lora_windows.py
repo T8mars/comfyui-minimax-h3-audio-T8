@@ -293,3 +293,112 @@ def test_real_Core_quantized_hook_patch_changes_weights_then_restores_scale_and_
         assert pins == {id(layer.weight)}
         selected.unpin_all_weights()
         assert not pins and not selected.pinned
+
+
+@pytest.mark.parametrize("row", [
+    None,
+    {"enabled": "false", "name": "b"},
+    {"enabled": 0},
+    {"name": " "},
+    {"name": "b", "start_percent": False},
+    {"name": "b", "end_percent": "1"},
+    {"name": "b", "start_percent": 0.6, "end_percent": 0.5},
+    {"name": "b", "strength": True},
+    {"name": "b", "strength": float("inf")},
+    {"name": "b", "strength": 10**400},
+])
+def test_preflight_all_window_rows_before_opening_any_adapter(row, monkeypatch):
+    from h3_audio_t8_pkg import lora_windows as lw
+
+    monkeypatch.setattr(
+        lw.folder_paths, "get_full_path_or_raise",
+        lambda *args: pytest.fail("looked up a file before validation"),
+    )
+    with pytest.raises(ValueError, match="windows.*2"):
+        lw.attach_windows(None, [], [{"name": "a"}, row])
+
+
+def test_direct_hook_rejects_boolean_numbers_before_io(tmp_path):
+    with pytest.raises(ValueError, match="strength"):
+        create_window_hook(None, tmp_path / "absent.safetensors", True)
+    with pytest.raises(ValueError, match="window"):
+        window_keyframes(0.1, True)
+
+
+def _scoped(patcher, run):
+    from types import SimpleNamespace
+    from comfy.patcher_extension import WrapperExecutor
+    from h3_audio_t8_pkg.lora_windows import quantized_hook_scope
+
+    return WrapperExecutor.new_class_executor(
+        run, SimpleNamespace(model_patcher=patcher), [quantized_hook_scope],
+    ).execute()
+
+
+def test_scoped_patches_support_foreign_patchers_and_keep_real_errors():
+    from types import SimpleNamespace
+
+    foreign = SimpleNamespace(model_state_dict=lambda: {}, get_key_patches=lambda: 42)
+    state = vars(foreign).copy()
+    assert _scoped(foreign, lambda: foreign.get_key_patches()) == 42
+    assert vars(foreign) == state
+
+    def fail():
+        raise RuntimeError("provider sampler failed")
+
+    with pytest.raises(RuntimeError, match="provider sampler failed"):
+        _scoped(foreign, fail)
+    assert vars(foreign) == state
+    assert _scoped(SimpleNamespace(), lambda: 17) == 17
+
+
+def test_hook_installation_failure_restores_earlier_overrides():
+    import comfy.model_patcher
+
+    class Patcher:
+        unpatch_hooks = comfy.model_patcher.ModelPatcher.unpatch_hooks
+
+        def model_state_dict(self):
+            return {}
+
+        def get_key_patches(self):
+            return self.model_state_dict()
+
+        @property
+        def patch_hook_weight_to_device(self):
+            raise RuntimeError("provider setup failed")
+
+    foreign = Patcher()
+    with pytest.raises(RuntimeError, match="provider setup failed"):
+        _scoped(foreign, lambda: pytest.fail("must not run"))
+    assert not vars(foreign)
+
+
+def test_attach_preserves_existing_hooks_order_and_signed_strength(tmp_path, monkeypatch):
+    import json
+    from h3_audio_t8_pkg import lora_windows as lw
+
+    path = tmp_path / "custom.safetensors"
+    _write_adapter(path, 29)
+    selected = model()
+    first, _ = create_window_hook(selected, path, 0.25)
+    source = conditioning()
+    source[0][1]["hooks"] = first
+    names = []
+
+    def resolve(category, name):
+        names.append((category, name))
+        return str(path)
+
+    monkeypatch.setattr(lw.folder_paths, "get_full_path_or_raise", resolve)
+    output, report = lw.attach_windows(selected, source, [
+        {"enabled": False}, {"name": "A", "strength": -0.3}, {"name": "B", "strength": 0.0},
+    ])
+    assert names == [("loras", "A"), ("loras", "B")]
+    assert [r["strength"] for r in json.loads(report)["rows"]] == [-0.3, 0.0]
+    combined = output[0][1]["hooks"]
+    assert [h._strength_model for h in combined.hooks] == [0.25, -0.3, 0.0]
+    assert all(isinstance(h, lw.WindowWeightHook) for h in combined.hooks)
+    assert source[0][1]["hooks"] is first and len(first.hooks) == 1
+    values = run(selected, output)
+    assert all(torch.isfinite(v).all() for v in values["samples"].unbind())

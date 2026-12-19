@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import json
 
+import comfy.utils
 import pytest
 import torch
 
@@ -23,7 +24,7 @@ class FakeSampling:
 
 class FakeBaseModel:
     def __init__(self):
-        self.model_config = object()
+        self.model_config = None
         self.model_sampling = FakeSampling()
         self.diffusion_model = type("Diffusion", (), {})()
 
@@ -152,11 +153,15 @@ def test_scheduled_setup_encodes_once_and_forces_audio_mask(monkeypatch):
     assert report["recommended_status"].startswith("EXP")
 
 
-def test_sampler_full_strength_tracks_exact_audio_path_and_locks_final():
+@pytest.mark.parametrize("packed", [False, True])
+def test_sampler_full_strength_tracks_exact_audio_path_and_locks_final(packed):
     video_values = 2
     source = torch.tensor([[[[2.0, -1.0]]]])
     noise = torch.tensor([[[[0.5, 1.5]]]])
     initial = torch.zeros((1, 4))
+    if packed:
+        initial, _ = comfy.utils.pack_latents(initial.chunk(2, dim=-1))
+    callbacks = []
     sigmas = torch.tensor([1.0, 0.5, 0.0])
 
     def denoise_to_input(x, sigma, **_kwargs):
@@ -166,6 +171,7 @@ def test_sampler_full_strength_tracks_exact_audio_path_and_locks_final():
         denoise_to_input,
         initial,
         sigmas,
+        callback=callbacks.append,
         video_values=video_values,
         packed_values=4,
         shift_video=1.0,
@@ -181,8 +187,11 @@ def test_sampler_full_strength_tracks_exact_audio_path_and_locks_final():
         lock_final_audio=True,
         disable=True,
     )
-    assert torch.equal(output[:, :video_values], torch.zeros((1, 2)))
-    assert torch.equal(output[:, video_values:], source.reshape(1, -1))
+    assert output.shape == initial.shape
+    assert torch.equal(output[..., :video_values], initial[..., :video_values])
+    assert torch.equal(output[..., video_values:].flatten(), source.flatten())
+    assert torch.equal(callbacks[0]["denoised"][..., video_values:].flatten(), noise.flatten())
+    assert torch.equal(callbacks[-1]["denoised"], output)
 
 
 def test_same_seed_builds_same_fixed_noise(monkeypatch):
@@ -233,25 +242,29 @@ def test_same_seed_builds_same_fixed_noise(monkeypatch):
     assert torch.equal(first, second)
 
 
-def test_conflicting_patch_stack_fails_closed_before_encoding(monkeypatch):
+def test_unverified_patch_stack_warns_and_preserves_executable_setup(caplog):
     model = FakeModelPatcher()
     model.model_options = {
         "transformer_options": {"patches_replace": {"dit": {("double_block", 0): object()}}}
     }
     latent = make_latent()
     vae = FakeAudioVAE(torch.zeros_like(latent["samples"].unbind()[1]))
-    with pytest.raises(RuntimeError, match="unverified model patch stack"):
+    patched, _, _, _, _, report = setup_scheduled_drive_audio_injection(
+        model, latent, make_audio(), vae, 4, 12.0, 3.0, mode="scheduled_injection",
+    )
+    assert "unverified model patch stack" in caplog.text
+    assert json.loads(report)["patch_stack"] == ["patches_replace"]
+    assert ("double_block", 0) in patched.model_options["transformer_options"]["patches_replace"]["dit"]
+    assert vae.calls == 1
+
+    def broken_encode(_waveform):
+        raise RuntimeError("audio VAE failed")
+
+    vae.encode = broken_encode
+    with pytest.raises(RuntimeError, match="audio VAE failed"):
         setup_scheduled_drive_audio_injection(
-            model,
-            latent,
-            make_audio(),
-            vae,
-            4,
-            12.0,
-            3.0,
-            mode="scheduled_injection",
+            model, latent, make_audio(), vae, 4, 12.0, 3.0, mode="scheduled_injection",
         )
-    assert vae.calls == 0
 
 
 @pytest.mark.parametrize(
@@ -285,3 +298,63 @@ def test_node_schema_is_opt_in_and_advanced():
     assert inputs["mode"].default == "report_only"
     assert inputs["lock_final_audio"].default is False
     assert inputs["allow_unverified_patch_stack"].default is False
+
+
+def test_locked_sampler_owns_source_when_output_latent_is_reused():
+    latent = make_latent()
+    encoded = torch.full_like(latent["samples"].unbind()[1], 0.125)
+    _, sampler, sigmas, controlled, _, _ = setup_scheduled_drive_audio_injection(
+        FakeModelPatcher(), latent, make_audio(), FakeAudioVAE(encoded),
+        2, 12.0, 3.0, mode="scheduled_injection", lock_final_audio=True,
+    )
+    video, audio = controlled["samples"].unbind()
+    audio.zero_()
+    initial = torch.zeros((1, video.numel() + audio.numel()))
+    out = sampler.sampler_function(lambda x, sigma: x, initial, sigmas, disable=True)
+    assert torch.equal(out[..., video.numel():].reshape_as(encoded), encoded)
+
+
+def _sample_audio(initial, sigmas, model, **options):
+    return sample_minimax_h3_scheduled_audio_euler(
+        model, initial, sigmas, video_values=1, packed_values=2,
+        shift_video=12.0, shift_audio=3.0, audio_velocity_is_raw=True,
+        source_audio_x0=torch.tensor([2.0]), fixed_audio_noise=torch.tensor([0.001]),
+        noise_scale=1.0, start_percent=options.pop("start_percent", 0.0),
+        end_percent=1.0, strength=1.0, envelope="constant",
+        lock_final_audio=False, disable=True, **options,
+    )
+
+
+def test_partial_start_uses_audio_clock_before_injection_window():
+    seen = []
+
+    class Restart:
+        noise = torch.full((1, 1, 2), 6.0)
+        latent_image = torch.full_like(noise, 2.0)
+
+        def __call__(self, x, sigma):
+            seen.append(x.clone())
+            return x
+
+    model = Restart()
+    initial = (model.noise + model.latent_image) * 0.5
+    _sample_audio(initial, torch.tensor([0.5, 0.25, 0.0]), model, start_percent=0.5)
+    # At video sigma 0.5 the 12:3 shifts give audio sigma 0.2.
+    torch.testing.assert_close(seen[0], torch.tensor([[[4.0, 2.8]]]))
+    assert torch.equal(initial, torch.full_like(initial, 4.0))
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_full_strength_preserves_small_audio_in_low_precision(dtype):
+    initial = torch.full((1, 1, 2), 4.0, dtype=dtype)
+    out = _sample_audio(initial, torch.tensor([1.0, 0.0]), lambda x, sigma: x)
+    assert torch.equal(out[..., -1], torch.full((1, 1), 0.001, dtype=dtype))
+
+
+def test_unmatched_mask_batch_rejected_before_model_call():
+    with pytest.raises(ValueError, match="denoise mask"):
+        _sample_audio(
+            torch.zeros((1, 1, 2)), torch.tensor([1.0, 0.0]),
+            lambda *_args, **_kwargs: pytest.fail("invalid mask reached model"),
+            extra_args={"denoise_mask": torch.ones((2, 1, 2))},
+        )

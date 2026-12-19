@@ -208,7 +208,8 @@ def _validate_ranges(
     ):
         raise ValueError("Prompt Relay ranges must be listed in chronological order")
     ordered = sorted(ranges)
-    if not allow_gaps and (ordered[0][0] != 0 or ordered[-1][1] != frame_count):
+    # An earlier event may extend beyond the last one when overlaps are allowed.
+    if not allow_gaps and (ordered[0][0] != 0 or max(end for _, end in ordered) != frame_count):
         raise ValueError("Prompt Relay ranges must cover the complete target when gaps are disabled")
     previous_end = ordered[0][1]
     for start, end in ordered[1:]:

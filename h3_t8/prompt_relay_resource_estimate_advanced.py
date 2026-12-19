@@ -33,11 +33,11 @@ def _checked_int(name: str, value, minimum: int, maximum: int | None) -> int:
         raise ValueError(
             f"Prompt Relay Resource Estimate {name} must be an integer"
         ) from exc
-    if parsed != value or parsed < minimum or (maximum is not None and parsed > maximum):
-        raise ValueError(
-            f"Prompt Relay Resource Estimate {name} must be between "
-            f"{minimum} and {maximum}"
-        )
+    if parsed != value:
+        raise ValueError(f"Prompt Relay Resource Estimate {name} must be an integer")
+    if parsed < minimum or (maximum is not None and parsed > maximum):
+        bounds = f"at least {minimum}" if maximum is None else f"between {minimum} and {maximum}"
+        raise ValueError(f"Prompt Relay Resource Estimate {name} must be {bounds}")
     return parsed
 
 

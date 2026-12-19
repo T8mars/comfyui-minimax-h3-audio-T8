@@ -12,10 +12,11 @@ import comfy.samplers
 import comfy.utils
 from comfy.k_diffusion.sampling import to_d
 
-from .core import encode_audio_once, fit_audio_latent, nested_av_parts, replace_audio_latent
+from .core import encode_audio_once, nested_av_parts, replace_audio_latent
 from .sampling import (
     DEFAULT_SCHEDULER_NAME,
     SCHEDULER_OPTIONS,
+    _rebase_partial_audio_start,
     model_uses_raw_audio_velocity,
     setup_dual_clock_sampling,
     time_shift_sigma,
@@ -146,23 +147,36 @@ def sample_minimax_h3_scheduled_audio_euler(
     if x.shape[0] != 1:
         raise ValueError("Scheduled drive-audio injection currently requires batch size 1")
 
-    source = source_audio_x0.to(device=x.device, dtype=x.dtype).reshape(1, -1)
-    fixed_noise = fixed_audio_noise.to(device=x.device, dtype=x.dtype).reshape(1, -1)
-    audio_values = packed_values - video_values
-    if source.shape[-1] != audio_values or fixed_noise.shape[-1] != audio_values:
+    # ComfyUI packs AV as [B,1,N]; older callers can pass [B,N]. Keep the
+    # stream rank for the final lock, where cat (unlike arithmetic) cannot broadcast.
+    audio_shape = x[..., video_values:].shape
+    if source_audio_x0.numel() != audio_shape.numel() or fixed_audio_noise.numel() != audio_shape.numel():
         raise ValueError(
             "Scheduled drive-audio latent no longer matches the sampler audio stream: "
-            f"expected {audio_values}, source={source.shape[-1]}, noise={fixed_noise.shape[-1]}"
+            f"expected {audio_shape.numel()}, source={source_audio_x0.numel()}, noise={fixed_audio_noise.numel()}"
         )
+    source = source_audio_x0.to(x).reshape(audio_shape)
+    fixed_noise = fixed_audio_noise.to(x).reshape(audio_shape)
 
     denoise_mask = extra_args.get("denoise_mask")
     audio_mask = None
     if denoise_mask is not None:
-        if denoise_mask.shape[-1] != packed_values:
+        if (
+            not 1 <= denoise_mask.ndim <= x.ndim
+            or denoise_mask.shape[-1] != packed_values
+            or denoise_mask.numel() != packed_values
+        ):
             raise ValueError("MiniMax H3 denoise mask does not match the packed AV latent")
         audio_mask = denoise_mask[..., video_values:]
 
     total_steps = len(sigmas) - 1
+    if total_steps > 0:
+        # Before the window or under a partial blend, use the same restart
+        # state as dual-clock Euler rather than the generic video sigma.
+        x = _rebase_partial_audio_start(
+            model, x, sigmas[0], video_values=video_values,
+            shift_video=shift_video, shift_audio=shift_audio,
+        )
     s_in = x.new_ones([x.shape[0]])
     for step in comfy.utils.model_trange(total_steps, disable=disable):
         sigma_video = sigmas[step]
@@ -178,9 +192,11 @@ def sample_minimax_h3_scheduled_audio_euler(
                 (1.0 - sigma_audio) * source
                 + sigma_audio * (float(noise_scale) * fixed_noise)
             )
-            current_audio = x[..., video_values:]
-            injected_audio = current_audio + weight * (target_audio - current_audio)
-            x = torch.cat((x[..., :video_values], injected_audio), dim=-1)
+            # At full strength avoid cancelling small values in FP16/BF16.
+            if weight < 1.0:
+                current_audio = x[..., video_values:]
+                target_audio = current_audio + weight * (target_audio - current_audio)
+            x = torch.cat((x[..., :video_values], target_audio), dim=-1)
 
         denoised = model(x, sigma_video * s_in, **extra_args)
         derivative = to_d(x, sigma_video, denoised)
@@ -200,6 +216,8 @@ def sample_minimax_h3_scheduled_audio_euler(
                 x[..., video_values:]
                 + derivative[..., video_values:] * endpoint_scale
             )
+            if lock_final_audio and step == total_steps - 1:
+                callback_denoised[..., video_values:] = source
             callback(
                 {
                     "x": x,
@@ -284,8 +302,9 @@ def setup_scheduled_drive_audio_injection(
         return patched_model, sampler, sigmas, av_latent, mux_audio, _report(**common)
 
     encoded = encode_audio_once(audio_vae, drive_audio)
-    fitted = fit_audio_latent(encoded, template_audio).detach().to("cpu", torch.float32)
     controlled_latent = replace_audio_latent(av_latent, encoded, 1.0)
+    # Snapshot the fitted stream; another branch may reuse the exported latent in place.
+    fitted = controlled_latent["samples"].unbind()[1].detach().to("cpu", torch.float32, copy=True)
 
     generator = torch.Generator(device="cpu")
     generator.manual_seed(int(injection_seed) & ((1 << 63) - 1))

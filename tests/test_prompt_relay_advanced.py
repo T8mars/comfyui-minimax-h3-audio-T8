@@ -694,6 +694,55 @@ def test_legacy_profile_is_explicit_and_not_mislabeled_as_paper():
     )
 
 
+def test_nested_overlap_can_cover_the_entire_timeline():
+    kwargs = dict(local_prompts="A\nB", timing_mode="frames", allow_overlaps=True)
+    plan, *_ = _plan(**kwargs, time_ranges="0-123\n20-39")
+    _, ready, count, _, report = preview_prompt_relay_plan(plan)
+    assert ready and count == 2
+    assert json.loads(report)["covered_frame_count"] == 124
+    assert json.loads(report)["overlap_ranges_inclusive"] == [[20, 39]]
+    with pytest.raises(ValueError, match="cover"):
+        _plan(**kwargs, time_ranges="0-122\n20-39")
+
+
+@pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\x85"])
+def test_one_structured_prompt_cannot_compile_as_two_events(separator):
+    prompt = f"转身{separator}走远"
+    with pytest.raises(ValueError, match="newline"):
+        _packet_plan(events_json=json.dumps([{"prompt": prompt}]))
+    with pytest.raises(ValueError, match="newline"):
+        build_prompt_relay_event(prompt, 0, 1, True)
+    chain, *_ = build_prompt_relay_event("A", 0, 1, True)
+    chain["events"][0]["prompt"] = prompt
+    del chain["events_hash"]
+    chain["events_hash"] = json_hash(chain)
+    with pytest.raises(ValueError, match="newline"):
+        _packet_plan(prompt_relay_events=chain)
+
+
+@pytest.mark.parametrize("typed", [False, True])
+@pytest.mark.parametrize("start", [0, 0.000001])
+def test_structured_timing_matches_the_plain_seconds_plan(typed, start):
+    boundary = 8.5 / 24
+    end = 124 / 24
+    events = [
+        {"prompt": "A", "start": start, "end": boundary},
+        {"prompt": "B", "start": boundary, "end": end},
+    ]
+    source = {"events_json": json.dumps(events)}
+    if typed:
+        first, *_ = build_prompt_relay_event(**events[0], enabled=True)
+        second, *_ = build_prompt_relay_event(**events[1], enabled=True, previous_events=first)
+        source = {"prompt_relay_events": second}
+    expected, *_ = _plan(
+        local_prompts="A\nB", timing_mode="seconds",
+        time_ranges=f"0-{boundary}\n{boundary}-{end}",
+    )
+    actual, *_ = _packet_plan(**source, timing_mode="seconds")
+    assert actual["events"][0]["end_frame_exclusive"] == expected["events"][0]["end_frame_exclusive"]
+    assert actual["events"][1]["start_frame"] == expected["events"][1]["start_frame"]
+
+
 def test_frame_ranges_are_inclusive_and_gaps_fail_closed():
     plan, *_ = _plan(
         local_prompts="A\nB",

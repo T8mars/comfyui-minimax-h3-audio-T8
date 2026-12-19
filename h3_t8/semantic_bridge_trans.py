@@ -127,8 +127,10 @@ def build_trans_bridge(state: dict, metadata: dict) -> TransBridge:
     spec = spec_from_metadata(metadata)
     # Module initialization is overwritten by state; it must not consume the
     # caller's CPU noise RNG, including validation before an H3 sampling stage.
-    with torch.random.fork_rng(devices=[]):
-        model = TransBridge(spec)
+    # A host default device must not create meta parameters or touch CUDA RNG.
+    # Cast before loading: copying FP32 weights into a BF16 module loses precision.
+    with torch.random.fork_rng(devices=[]), torch.device("cpu"):
+        model = TransBridge(spec).float()
     expected = {"net." + key for key in model.state_dict()}
     if set(state) != expected:
         raise ValueError("WushuBridge trans tensor keys do not match the declared architecture")

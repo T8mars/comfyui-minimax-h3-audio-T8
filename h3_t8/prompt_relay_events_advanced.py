@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 from collections.abc import Mapping
+from decimal import Decimal
 
 
 MAX_RELAY_EVENTS = 32
@@ -76,7 +77,7 @@ def validate_prompt_relay_events(value: Mapping | None) -> dict:
             raise ValueError(
                 f"Prompt Relay chained event {index} prompt must not have outer whitespace"
             )
-        if "\n" in prompt or "\r" in prompt or "|" in prompt:
+        if len(prompt.splitlines()) != 1 or "|" in prompt:
             raise ValueError(
                 f"Prompt Relay chained event {index} prompt cannot contain a newline or |"
             )
@@ -115,7 +116,7 @@ def build_prompt_relay_event(
         prompt = str(prompt).strip()
         if not prompt:
             raise ValueError("Prompt Relay event prompt cannot be empty")
-        if "\n" in prompt or "\r" in prompt or "|" in prompt:
+        if len(prompt.splitlines()) != 1 or "|" in prompt:
             raise ValueError("Prompt Relay event prompt cannot contain a newline or |")
         if len(prompt) > 8000:
             raise ValueError("Prompt Relay event prompt is too long")
@@ -164,6 +165,14 @@ def build_prompt_relay_event(
     )
 
 
+def _format_event_range(start: float, end: float) -> str:
+    # The text parser requires fixed-point decimals; preserve float round trips
+    # so converting structured inputs cannot move a half-frame boundary.
+    left = Decimal(str(float(start) or 0.0))
+    right = Decimal(str(float(end) or 0.0))
+    return f"{left:f}-{right:f}"
+
+
 def prompt_relay_events_to_inputs(
     prompt_relay_events: Mapping,
     timing_mode: str,
@@ -175,7 +184,7 @@ def prompt_relay_events_to_inputs(
         time_ranges = ""
     else:
         time_ranges = "\n".join(
-            f"{float(event['start']):.12g}-{float(event['end']):.12g}"
+            _format_event_range(event["start"], event["end"])
             for event in events
         )
     return local_prompts, time_ranges, len(events), collection["events_hash"]

@@ -10,6 +10,7 @@ from .prompt_relay_events_advanced import (
     MAX_RELAY_EVENTS,
     PROMPT_RELAY_EVENTS_SCHEMA,
     PROMPT_RELAY_EVENTS_TYPE,
+    _format_event_range,
     build_prompt_relay_event,
     json_hash,
     prompt_relay_events_to_inputs,
@@ -105,7 +106,7 @@ def _event_inputs(events_json: str, timing_mode: str) -> tuple[str, str, int]:
         if not isinstance(prompt, str) or not prompt.strip():
             raise ValueError(f"Prompt Relay event {index} prompt cannot be empty")
         prompt = prompt.strip()
-        if "\n" in prompt or "\r" in prompt or "|" in prompt:
+        if len(prompt.splitlines()) != 1 or "|" in prompt:
             raise ValueError(
                 f"Prompt Relay event {index} prompt cannot contain a newline or |"
             )
@@ -135,7 +136,7 @@ def _event_inputs(events_json: str, timing_mode: str) -> tuple[str, str, int]:
             ) from error
         if not math.isfinite(start) or not math.isfinite(end):
             raise ValueError(f"Prompt Relay event {index} start/end must be finite")
-        ranges.append(f"{start:.12g}-{end:.12g}")
+        ranges.append(_format_event_range(start, end))
 
     if sum(len(prompt) for prompt in prompts) > 30000:
         raise ValueError("Prompt Relay packet events exceed 30000 prompt characters")

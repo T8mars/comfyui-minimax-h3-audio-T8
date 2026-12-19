@@ -25,7 +25,7 @@
     "h3_t8/pih3_dwd.py": "62e135c523e901cd9874e218fcad7cb4b04fb4f30558cdf745397e316f4247e4",
     "h3_t8/prompt_edit_scope.py": "ddc3faa5d0b38637053f24bd9c24ca572d2dc8bfb2d9896072a90305e2feb974",
     "tests/test_community_sampling_admission_ci.py": "433da74027157f3e913638589ca6c7cb603ace2a849508ec2993c5810cd03ada",
-    "tools/sampling_admission_successor.py": "c62cb486197bb4440bfb0b0394572cfd270cae9fcb2af5057c2a8cff988def67",
+    "tools/sampling_admission_successor.py": "6fd1746c4641fd203b5edcc4627cf161e444790714064d86cf69fb17cbd9b71c",
     "tools/verify_sampling_history.py": "bcb6e258968c9ff2a34251c6c52a92cfee43133d648518de2d6df54216b9ef38"
   },
   "baseline_commit": "2820d285ce2b563008715a4a04b8b000727f3de7",
@@ -269,6 +269,10 @@
       "current": "82e35f1ee945ec5d2395d5f359cb09875c0757878f62b36bbb6c67edeca648c5",
       "previous": "69a0c4a17f6efbe9d86628b8500ecdfdfa0c843dd7cb3efe880524cb0b9cbeb2"
     },
+    "h3_t8/lora_windows.py": {
+      "current": "c872453cd2834b94e63219b871925041b26d00abc2985e9a589fe2bfbadfaef3",
+      "previous": "f38cdc865ffdf3086249186b6bec8ef70d5974e4adc865be145e8bc2fb300c65"
+    },
     "h3_t8/modular_sampling/automatic_reuse.py": {
       "current": "01c26d48ca682e745d8cb416905d6eb1542b1b3762fd387ca41e7ff7e24c71ce",
       "previous": "44295ae059aa1a8cc33a2e12978288c1bcc7b70be26a04b777110aa21bc90357"
@@ -304,6 +308,10 @@
     "h3_t8/prompt_edit_guidance.py": {
       "current": "5a75188c09ddf8c69dfe95db753419cbb3b7a5aa0abf81cc8c4e7e174ec39ab6",
       "previous": "efc6d1036f2b171c51744caacbc77d0cbcea22fcd46193b421cd9b737f55a3fb"
+    },
+    "h3_t8/prompt_relay_advanced.py": {
+      "current": "c2ec0c35aa32b4e62aa560a5d4c8ec2c940ef986c928bb3f53b2692e66566b6e",
+      "previous": "da62933c2944dc5170e97fa349f21c28854fb6410eb9a86ea8ade200a3d693a7"
     },
     "h3_t8/sulphur_corrector.py": {
       "current": "d5097283da5427e123dea164424158086ef1021d3867ef2df0315433a90e18a8",

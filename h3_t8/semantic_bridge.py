@@ -304,10 +304,11 @@ def _apply_trans_bridge(conditioning, config, model, identity, cancel, encoding_
             pred = pred * ((h.square().mean() + 1e-8).sqrt() /
                            (pred.square().mean() + 1e-8).sqrt())
         result = h + config.alpha * (pred - h)
-        if config.token_scope == "text_only_preserve_reference":
-            tags = metadata["minimax_token_tags"].to(device)
-            result = torch.where((tags == 1)[None, :, None], result, h)
         output = result.to(device=native.device, dtype=native.dtype)
+        if config.token_scope == "text_only_preserve_reference":
+            # Preserve original rows, not their FP32 computation copy.
+            tags = metadata["minimax_token_tags"].to(native.device)
+            output = torch.where((tags == 1)[None, :, None], output, native)
         if not torch.isfinite(output).all().item():
             raise ValueError("Non-finite Bridge output")
         receipt = {

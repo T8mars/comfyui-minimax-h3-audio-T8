@@ -201,6 +201,36 @@ def test_stack_text_only_keeps_reference_rows_exactly(saved_models):
     assert torch.equal(actual[0][0][:, [1, 3]], source[0][0][:, [1, 3]])
 
 
+def test_mixed_stack_preserves_float64_reference_rows_bitwise(saved_models):
+    paths, *_ = saved_models
+    source = native()
+    source[0][0] = source[0][0].double() + 1e-10  # Lost in a float32 round-trip.
+    settings = dict(token_scope="text_only_preserve_reference", chunk_tokens=2)
+    stack = sb.compose_bridges(cfg(paths["original"], **settings), cfg(paths["unidentified"], **settings))
+    actual, report = sb.apply_bridge(source, stack, cancel=lambda: None)
+    assert torch.equal(actual[0][0][:, [1, 3]], source[0][0][:, [1, 3]])
+    assert not torch.equal(actual[0][0][:, 0], source[0][0][:, 0])
+    assert [stage["applied_tokens_per_batch"] for stage in report["items"][0]["stages"]] == [3, 3]
+
+
+@pytest.mark.parametrize("use_meta", [False, True])
+def test_trans_weights_loaded_on_cpu_without_ambient_dtype_loss(saved_models, use_meta):
+    from h3_audio_t8_pkg.semantic_bridge_trans import build_trans_bridge
+
+    _, _, weights, metadata = saved_models
+    previous = torch.get_default_dtype()
+    try:
+        torch.set_default_dtype(torch.bfloat16)
+        with torch.device("meta" if use_meta else "cpu"):
+            model = build_trans_bridge(weights, metadata)
+    finally:
+        torch.set_default_dtype(previous)
+    assert model._pe.device.type == "cpu"
+    for name, tensor in model.state_dict().items():
+        assert tensor.device.type == "cpu" and tensor.dtype == torch.float32
+        assert torch.equal(tensor, weights["net." + name])
+
+
 def test_transformer_loading_and_application_do_not_consume_cpu_rng(saved_models):
     paths, *_ = saved_models
     initial = torch.random.get_rng_state().clone()

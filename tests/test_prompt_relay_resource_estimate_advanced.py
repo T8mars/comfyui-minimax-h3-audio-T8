@@ -191,6 +191,11 @@ def test_invalid_resource_inputs_fail_closed(overrides):
         _estimate(**overrides)
 
 
+def test_unbounded_frame_estimate_reports_only_the_actual_minimum():
+    with pytest.raises(ValueError, match="reference_video_frames_each.*at least 5"):
+        _estimate(reference_video_frames_each=4)
+
+
 def test_resource_node_is_append_only_experimental_output_node():
     schema = MiniMaxH3PromptRelayResourceEstimateT8Advanced.define_schema()
     assert schema.node_id == "MiniMaxH3PromptRelayResourceEstimateT8Advanced"
