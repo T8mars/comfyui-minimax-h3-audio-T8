@@ -279,3 +279,40 @@ def test_node_schema_is_safe_and_frontend_workflow_is_documented():
         if node["type"] == "MiniMaxH3PromptSemanticContractAuditT8Advanced"
     )
     assert audit["widgets_values"][-4:] == [False, True, True, True]
+
+
+@pytest.mark.parametrize("contract", [
+    '{"required_groups":[{"id":"x","scope":"full","any_of":["absent"],"any_of":["rotates"]}]}',
+    '{"forbidden_groups":[{"id":"x","scope":"full","any_of":["rotates"]}],"forbidden_groups":[],'
+    '"required_groups":[{"id":"y","scope":"full","any_of":["rotates"]}]}',
+    '{"forbidden_groups":null,"required_groups":[{"id":"y","scope":"full","any_of":["rotates"]}]}',
+])
+def test_ambiguous_contract_cannot_erase_a_requirement(contract):
+    result = _run(contract=contract, accept=True)
+    assert result[0] == SOURCE and result[2:4] == (False, "REJECT")
+    assert json.loads(result[-1])["contract_valid"] is False
+
+
+@pytest.mark.parametrize("changed", ["<d>二</d><d>一</d>", "<d>一</d><d>二</d><d>三"])
+def test_preserve_exact_dialogue_includes_order_and_balanced_blocks(changed):
+    original = "turns <d>一</d><d>二</d>"
+    data = dict(original_prompt=original, candidate_prompt="turns " + changed,
+                semantic_contract_json='{"required_groups":[{"id":"x","scope":"full","any_of":["turns"]}]}',
+                accept_candidate_after_review=True)
+    result = audit_prompt_semantics(**data)
+    assert result[0] == original and result[2:4] == (False, "REJECT")
+    assert json.loads(result[-1])["findings"][0]["code"] == "exact_dialogue_mismatch"
+    assert audit_prompt_semantics(**data, preserve_exact_dialogue=False)[3] == "ACCEPTED"
+
+
+def test_mixed_cjk_anchor_keeps_latin_word_edges():
+    contract = json.dumps({"required_groups": [{"id": "x", "scope": "full", "any_of": ["turn动作"]}]})
+    assert _run(candidate=GOOD_CANDIDATE + " return动作", contract=contract, accept=True)[3] == "REJECT"
+    assert _run(candidate=GOOD_CANDIDATE + " 她turn动作很快", contract=contract, accept=True)[3] == "ACCEPTED"
+
+
+def test_duplicate_scoped_field_cannot_move_a_forbidden_phrase_to_music():
+    contract = json.dumps({"forbidden_groups": [{"id": "x", "scope": "integrated", "any_of": ["still"]}]})
+    candidate = GOOD_CANDIDATE + "\nintegrated_multimodal_description: stands still"
+    result = _run(candidate=candidate, contract=contract, accept=True)
+    assert result[0] == SOURCE and result[2:4] == (False, "REJECT")

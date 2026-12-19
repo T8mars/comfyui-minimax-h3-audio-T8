@@ -248,15 +248,116 @@ def test_mix_receipt_write_failure_does_not_poison_retry(tmp_path,monkeypatch,fa
     assert len(list(tmp_path.rglob('*.s16')))==len(list(tmp_path.rglob('*.wav')))==1
 
 
-def test_repeated_mix_analysis_checks_same_size_pcm_change(tmp_path):
+def test_repeated_mix_analysis_checks_same_size_pcm_change(tmp_path,monkeypatch):
     store,output,project,records,*_ = fixture(tmp_path)
     film = prepare_film(store,project,records,output)
     args = (store,project['id'],film['id'],str(uuid4()),{
         'project':project,'film_sha256':film['sha256'],'dialogue_asset':None,'music_asset':None})
     row = mix_film.prepare(*args)
     original = mix_film._verified_pcm(store,row['tracks']['original'])
+    # Replaying an immutable analysis does not allocate a second set of WAVs.
+    with monkeypatch.context() as patch:
+        patch.setattr(mix_film.shutil, 'disk_usage', lambda _: type('Disk', (), {'free':0})())
+        assert mix_film.prepare(*args) == row
+        with pytest.raises(ValueError, match='空间不足'):
+            mix_film.prepare(*args[:3], str(uuid4()), args[-1])
+
     changed = b'\x7f'*original.stat().st_size
     original.write_bytes(changed)
     with pytest.raises(ValueError,match='固定混音音源'):
         mix_film.prepare(*args)
     assert original.read_bytes()==changed
+
+
+@pytest.mark.parametrize('fade_in,fade_out,count', [(1, 0, 501), (0, 1, 501), (1, 1, 4000)])
+def test_fades_use_the_actual_last_sample_and_reach_peak(tmp_path, fade_in, fade_out, count):
+    pcm = np.full((count, 2), 20000, dtype='<i2')
+    recipe = defaults({'original': count}, 2)
+    recipe['tracks']['original'].update(fade_in=fade_in, fade_out=fade_out)
+    wav = tmp_path / 'full.wav'
+    render_wav({'original': pcm}, recipe, 2, wav, block=73)
+    signal = read_pcm(wav.read_bytes())
+    assert signal[0, 0] == (0 if fade_in else 20000)
+    assert signal[count - 1, 0] == (0 if fade_out else 20000)
+    assert signal.max() == 20000 and not signal[count:].any()
+
+
+@pytest.mark.parametrize('overflow', [32768, 32769, -32769])
+def test_late_overload_does_not_clip_or_leave_partial_audio(tmp_path, overflow):
+    wav = tmp_path / 'retry.wav'
+    original = np.full((4000, 2), 2000, dtype='<i2')
+    music = np.zeros_like(original)
+    original[-1] = 16384 if overflow > 0 else -16384
+    music[-1] = overflow - int(original[-1, 0])
+    sources = {'original': original, 'music': music}
+    recipe = defaults({k: len(v) for k, v in sources.items()}, 2)
+    recipe['tracks']['music']['points'][0]['gain_db10'] = 0
+    with pytest.raises(ValueError, match="没有自动压缩"):
+        render_wav(sources, recipe, 2, wav, block=2000)
+    assert not wav.exists()
+    original[-1] = [32767, -32768]
+    music[-1] = 0
+    render_wav(sources, recipe, 2, wav, block=2000)
+    assert np.array_equal(read_pcm(wav.read_bytes()), original)
+    with pytest.raises(FileExistsError):
+        render_wav(sources, recipe, 2, wav)
+    assert np.array_equal(read_pcm(wav.read_bytes()), original)
+
+
+@pytest.mark.parametrize('block', [0, -2, False, True, 1.5])
+def test_mix_never_claims_a_full_render_from_invalid_block_size(tmp_path, block):
+    wav = tmp_path / 'bad.wav'
+    source = np.zeros((2000, 2), dtype='<i2')
+    with pytest.raises(ValueError, match='块'):
+        render_wav({'original': source}, defaults({'original': 2000}, 1), 1, wav, block=block)
+    assert not wav.exists()
+
+
+def test_empty_sources_do_not_produce_an_apparently_valid_silent_file(tmp_path):
+    with pytest.raises(ValueError, match='音轨'):
+        render_wav({}, defaults({}, 1), 1, tmp_path / 'empty.wav')
+
+
+def _timed_packets(path, drift=0):
+    with av.open(str(path), 'w') as container:
+        if path.suffix == '.mkv':
+            video = container.add_stream('ffv1', rate=24)
+            video.width, video.height, video.pix_fmt = 64, 32, 'bgr0'
+        audio = container.add_stream('pcm_s16le', rate=48000)
+        audio.layout = 'stereo'
+        if path.suffix == '.mkv':
+            for index in range(5):
+                picture = av.VideoFrame.from_ndarray(np.zeros((32, 64, 3), dtype=np.uint8), format='rgb24')
+                picture.pts = index
+                container.mux(video.encode(picture))
+            container.mux(video.encode())
+        for i in range(5):
+            frame = av.AudioFrame.from_ndarray(np.zeros((1, 2048), dtype='<i2'), format='s16', layout='stereo')
+            frame.sample_rate, frame.pts, frame.time_base = 48000, i*(1024+drift), Fraction(1, 48000)
+            container.mux(audio.encode(frame))
+        container.mux(audio.encode())
+
+
+@pytest.mark.parametrize("operation", ["mix_pcm_clock", "dialogue_audio", "external"])
+def test_pcm_millisecond_rounding_is_not_a_gap(tmp_path, operation):
+    # Matroska stores 1024-sample packets at 0, 21, 43, 64, 85 ms.
+    source = tmp_path / "continuous.mkv"
+    _timed_packets(source)
+    options = {"output_npy": tmp_path / 'audio.npy'} if operation == 'dialogue_audio' else {}
+    result = run_media(operation, source, **options)
+    clock = result['decoded_clock']['audio'] if operation == 'external' else result
+    assert clock['samples'] == 5120
+    assert clock['end_time'] == {'num': 8, 'den': 75}
+
+
+@pytest.mark.parametrize("drift", [-1, 1])
+def test_mix_native_sample_grid_rejects_a_single_missing_or_repeated_sample(tmp_path, drift):
+    from h3_audio_t8_pkg.director_media_worker import mix_pcm_clock
+
+    source = tmp_path / 'off.nut'
+    _timed_packets(source, drift)
+    with av.open(str(source)) as f:
+        pts = [fr.pts*fr.time_base for fr in f.decode(audio=0)]
+        assert pts[1] - pts[0] == Fraction(1024 + drift, 48000)
+    with pytest.raises(ValueError, match='PTS 间隙或重叠'):
+        mix_pcm_clock(source)

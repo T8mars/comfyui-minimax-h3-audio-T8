@@ -25,7 +25,7 @@
     "h3_t8/pih3_dwd.py": "62e135c523e901cd9874e218fcad7cb4b04fb4f30558cdf745397e316f4247e4",
     "h3_t8/prompt_edit_scope.py": "ddc3faa5d0b38637053f24bd9c24ca572d2dc8bfb2d9896072a90305e2feb974",
     "tests/test_community_sampling_admission_ci.py": "433da74027157f3e913638589ca6c7cb603ace2a849508ec2993c5810cd03ada",
-    "tools/sampling_admission_successor.py": "9a3e18e748e4e0c6d99a1214a6238dfcd22593825c95e05cd6180f5b812a4cd4",
+    "tools/sampling_admission_successor.py": "bcb3863eff10f0fc40aaf85f702cc32430674c99a3145a4fdea8676d21cd4698",
     "tools/verify_sampling_history.py": "bcb6e258968c9ff2a34251c6c52a92cfee43133d648518de2d6df54216b9ef38"
   },
   "baseline_commit": "2820d285ce2b563008715a4a04b8b000727f3de7",
@@ -210,7 +210,7 @@
       "previous": "90ada296686f375f11337568e9fbc026fd7543506d2437dc98ff16fbb9f5be7f"
     },
     "h3_t8/director_keyframes.py": {
-      "current": "a7756884569e8c41e05cd30580130b64a496e3a157569f2a54c29128e538d78a",
+      "current": "3cbd45e47dcf74bd00e871018780350ab89e99c7b0f90531e3e568674d257c1c",
       "previous": "33a08a034eb160da56abb5471493b23cbdc84a51e69adf1673a9ecbdd9066d90"
     },
     "h3_t8/director_mask_author.py": {
@@ -222,7 +222,7 @@
       "previous": "bcd25fa3bd8938bbbdded47d5b73df4c54c7870e1249125cc47f5813d1414939"
     },
     "h3_t8/director_project.py": {
-      "current": "331eee36d95abe57a21fd2de609f5e42a6dd97eb09ba5b7f226b91a7ea7025c9",
+      "current": "1939dbe80b27b94ec12d465ed31124b6e8f91eb6edfdee9a5acb1fd742607731",
       "previous": "bc75b351cd6803d565de6576cf39dfdeb363fbcb5b627956cad156c73b5944e4"
     },
     "h3_t8/director_radar.py": {
@@ -329,6 +329,10 @@
       "current": "161cc3a19f174c72a826261a5320d789dc5e1094cd2b161db341fe00205d65d4",
       "previous": "329ed3575d7f20fa5c20c8ef0463d9d65b0739a95e8d716fe6f47e15e550715e"
     },
+    "h3_t8/timing_plan.py": {
+      "current": "99cd66d8b11a816ea662a2d96443c25aeb736536f638538a40a9b95e03339361",
+      "previous": "e77a97c178246ca25668bd43d35300dabf29663ff4084e4e08fb5476af1bccb3"
+    },
     "tests/test_director_generation.py": {
       "current": "0a50db81d15a2046ddd6b9529a8281520d3eac3defe7cf1ecc80bd5506a4323d",
       "previous": "3edb0e68cf18603e0907cf32ffefdd764bf05fdb881854aea26bf72a9b2f6f38"
@@ -378,7 +382,7 @@
       "previous": "ee436293f8a6b61ca9b79f8def13c701e090ca3aee21203fd51c5baecb24c3a5"
     },
     "web/director/session.mjs": {
-      "current": "2f1909f451cef1cde997e7cb78ff05ac24f542d74f4b5074e2309720d5f48d69",
+      "current": "24242810853cff134c23d445b695dd786a104b84f4a2e7fa2854736048745c8a",
       "previous": "f813ee5043a7d6164fba6a8e7ff56e4dabdfec66ff66e3a0ba1007498745c37e"
     },
     "web/director/workbench.mjs": {

@@ -1,6 +1,6 @@
 // Persistent D1 services; UI drafts are separate from saved server revisions.
 import { radarCandidateInputState } from './radar_state.mjs';
-import {middleAssetIds,middleInputState,remapMiddleAsset,requiresMiddleProtocol,assertMiddleProtocol,validateMiddleDraft} from './keyframes_state.mjs';
+import {shotDuration,middleAssetIds,middleInputState,remapMiddleAsset,requiresMiddleProtocol,assertMiddleProtocol,validateMiddleDraft} from './keyframes_state.mjs';
 import {controlAssetIds,controlInputState,controlSamplingMode,remapControlAsset,requiresControlProtocol,assertControlProtocol,validateControlProject} from './control_state.mjs';
 import {sha256UTF8} from './content_hash.mjs';
 import {configurationEvidenceText} from './candidate_diagnostics.mjs';
@@ -610,9 +610,7 @@ export function makeDirectorServices(ctx) {
         const scopeJSON = stableJSON(doc.referenceScope || []);
         let cursor = 0;
         const shotRows = doc.shots.map((s,i)=>{
-            const events = s.writingMode === 'advanced' ? s.events || [] : [];
-            const seconds = !s.autoDuration ? s.manualDuration : events.length ? Math.max(...events.map(e=>e.end))
-                : s.sound === 'record' && s.audio ? s.end-s.start : s.manualDuration;
+            const seconds = shotDuration(s);
             const end = cursor === null ? NaN : cursor + Math.ceil(seconds*24);
             const span = Number.isSafeInteger(end) && end>cursor ? `[${cursor}, ${end})` : '待修正镜头时长';
             cursor = span.startsWith('[') ? end : null;

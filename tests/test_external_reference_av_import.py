@@ -300,3 +300,40 @@ def test_actual_core_audio_normalization_and_tail_wrapper_match_direct_codec(tmp
     assert torch.equal(package.tensors["voice_latent"], direct)
     assert report["native_encode_chunks"][1]["right_zero_padding_samples"] == 799
     assert not torch.cuda.is_initialized()
+
+
+def test_chunked_audio_snapshots_each_native_result_before_next_encode(tmp_path, identity):
+    class ReusableAudio(TinyAudio):
+        scratch = torch.empty(1, 32, 2, 400)
+
+        def encode(self, values):
+            return self.scratch.copy_(super().encode(values))
+
+    path = tmp_path / "scratch.safetensors"
+    pcm = torch.zeros(1, 2, 640000)
+    pcm[..., 320000:] = .5
+    vae = ReusableAudio()
+    expected = torch.cat([TinyAudio().encode(block.movedim(1, -1)) for block in pcm.chunk(2, dim=-1)], dim=-1)
+    asset(path, "audio", expected)
+    package, report = audio(path, pcm, vae, encoding_profile="author_10s_native_exact")
+    assert torch.equal(package.tensors["voice_latent"], expected)
+    assert vae.spans == [320000, 320000] and report["native_encode_calls"] == 2
+    asset(path, "audio", expected[..., 400:].repeat(1, 1, 1, 2))
+    with pytest.raises(ValueError, match="exactly match"):
+        audio(path, pcm, vae, encoding_profile="author_10s_native_exact")
+
+
+def test_native_exact_cannot_promote_mixed_precision_chunks(tmp_path, identity):
+    class ChangingPrecision(TinyAudio):
+        def encode(self, values):
+            encoded = super().encode(values)
+            return encoded.half() if len(self.spans) == 1 else encoded
+
+    path = tmp_path / "precision.safetensors"
+    pcm = torch.zeros(1, 2, 320800)
+    # Cat would silently promote the first 10 seconds to the precision of the tail.
+    promoted = torch.cat([TinyAudio().encode(pcm[..., :320000].movedim(1, -1)).half(),
+                          TinyAudio().encode(pcm[..., 320000:].movedim(1, -1))], dim=-1)
+    asset(path, "audio", promoted)
+    with pytest.raises(ValueError, match="dtype"):
+        audio(path, pcm, ChangingPrecision(), encoding_profile="author_10s_native_exact")

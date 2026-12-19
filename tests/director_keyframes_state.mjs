@@ -142,3 +142,46 @@ test('generated positions reject collisions with bound endpoints but not inactiv
     shot.mode='first';
     assert.equal(resolveMiddlePosition(shot,row).frame,109);
 });
+
+
+test('half-up ties follow the exact percentage threshold and detect a repeated frame',()=>{
+    const shot=make(),row=shot.middleKeyframes.items[0];
+    shot.manualDuration=51/24;row.position=29;
+    assert.equal(resolveMiddlePosition(shot,row).frame,15);
+    shot.middleKeyframes.items.push({...row,id:'duplicate',position_mode:'frame',position:15});
+    assert.ok(directorDraftIssues(doc(shot),shot,assets).some(i=>i.message.includes('定位到帧 15')));
+    shot.manualDuration=376/24;row.position=9.2;
+    assert.equal(resolveMiddlePosition(shot,row).frame,35);
+    shot.manualDuration=51/24;row.position=28.999999;
+    assert.equal(resolveMiddlePosition(shot,row).frame,14);
+});
+
+test('audio selection clocks do not acquire a phantom visible frame',()=>{
+    const shot=make();
+    Object.assign(shot,{autoDuration:true,sound:'record',audio:'recording',start:.6,end:1.1});
+    assert.equal(middleFrameClock(shot).visible,12);
+    shot.end=1.100001;
+    assert.equal(middleFrameClock(shot).visible,13);
+    shot.start=.172;shot.end=.547;
+    assert.equal(middleFrameClock(shot).visible,9);
+});
+
+test('trim ties and canvas span match the nearest-even OutputTrim without source offset drift',()=>{
+    const shot=make();
+    Object.assign(shot,{sound:'record',audio:'recording',manualDuration:23/24});
+    for(const start of [0,.6,117.8,86399]){
+        shot.start=start;
+        assert.equal(middleFrameClock(shot).deliveryStart,50);
+    }
+    shot.manualDuration=124/24+1e-12;
+    assert.equal(middleFrameClock(shot).generated,141);
+});
+
+test('draft errors retain displayed row numbers after disabled rows',()=>{
+    const shot=make(),row=shot.middleKeyframes.items[0];
+    shot.middleKeyframes.items.unshift({...row,id:'off',enabled:false});
+    row.asset_id=null;row.position=101;
+    const errors=directorDraftIssues(doc(shot),shot,assets).filter(i=>i.field==='middleKeyframes');
+    assert.equal(errors.length,2);
+    assert.ok(errors.every(i=>i.message.includes('第 2 项')));
+});

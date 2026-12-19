@@ -215,3 +215,69 @@ def test_fresh_conditioning_detects_mid_qwen_encoder_change_and_keeps_master_aud
 
     with pytest.raises(ValueError, match="encoder differs"):
         build_conditioning(**{**args, "clip": ChangedClip()})
+
+
+@pytest.mark.parametrize("kind,frames", [("image", 1), ("video", 5)])
+def test_same_grid_create_preserves_rgb_without_8bit_roundtrip(encoders, kind, frames):
+    video, _ = encoders
+    source = torch.linspace(0, 1, frames * 32 * 64 * 3).reshape(frames, 32, 64, 3)
+    package, report = runtime.create_package("A", kind=kind, frames=source, video_vae=video,
+                                             width=64, height=32)
+    assert torch.equal(source, video.encode_calls[0])
+    assert torch.equal(package.tensors["visual_rgb"], source)
+    assert report["reference_dimensions"] == [64, 32]
+    source.zero_()
+    assert package.tensors["visual_rgb"].max() == 1
+
+
+def test_resize_detaches_input_and_rejects_empty_visual_source(encoders):
+    video, _ = encoders
+    with pytest.raises(ValueError, match="Visual source"):
+        runtime.create_package("A", frames=torch.empty(1, 0, 32, 3), width=32, height=32, video_vae=video)
+    rgb = torch.ones((1, 64, 32, 3), requires_grad=True)
+    package, _ = runtime.create_package("A", frames=rgb, width=32, height=32, video_vae=video)
+    assert package.tensors["visual_rgb"].shape == (1, 32, 32, 3)
+    assert not video.encode_calls[0].requires_grad
+
+
+@pytest.mark.parametrize("kind", ["audio", "image", "video"])
+def test_create_rejects_encoder_mutation_of_bound_input(encoders, monkeypatch, kind):
+    video, audio = encoders
+    encoder = audio if kind == "audio" else video
+    original = encoder.encode
+
+    def mutate(value):
+        result = original(value)
+        value.mul_(.5)
+        return result
+
+    monkeypatch.setattr(encoder, "encode", mutate)
+    frames = torch.full((5 if kind == "video" else 1, 32, 32, 3), .75)
+    sound = make_audio(.1)
+    kwargs = {"audio": sound, "audio_vae": audio} if kind == "audio" else {"frames": frames, "video_vae": video}
+    with pytest.raises(ValueError, match="changed during encoding"):
+        runtime.create_package("A", kind=kind, width=32, height=32, **kwargs)
+    assert frames.eq(.75).all() and sound["waveform"].eq(.1).all()
+
+
+@pytest.mark.parametrize("clock", ["sample_rate", "audio_sample_rate"])
+def test_voice_clock_is_not_truncated_before_resample(encoders, clock):
+    _, audio = encoders
+    source = make_audio(.1)
+    if clock == "sample_rate":
+        source[clock] = 32000.9
+    else:
+        audio.audio_sample_rate = 32000.9
+    with pytest.raises(ValueError, match="sample_rate"):
+        runtime.create_package("A", kind="audio", audio=source, audio_vae=audio)
+    assert not audio.encode_calls
+
+
+@pytest.mark.parametrize("dtype", [torch.int16, torch.complex64])
+def test_voice_samples_are_not_silently_cast_from_raw_pcm_or_complex(encoders, dtype):
+    _, audio = encoders
+    source = make_audio(.1)
+    source["waveform"] = source["waveform"].to(dtype)
+    with pytest.raises(ValueError, match="Voice source"):
+        runtime.create_package("A", kind="audio", audio=source, audio_vae=audio)
+    assert not audio.encode_calls

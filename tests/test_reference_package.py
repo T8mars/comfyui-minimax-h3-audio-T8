@@ -158,3 +158,50 @@ def test_models_refmods_registration_preserves_extra_dirs_and_exact_selection(tm
             resolve_installed_package(wrong)
     with pytest.raises(FileNotFoundError):
         resolve_installed_package("Missing.safetensors")
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_single_token_voice_with_transposed_time_axis_retains_exact_bytes(dtype):
+    members, tensors = fixture()
+    voice = torch.arange(64, dtype=dtype).view(1, 1, 32, 2).movedim(1, -1)
+    assert voice.is_contiguous() and voice.stride(-1) != 1
+    expected = voice.clone(memory_format=torch.contiguous_format)
+    assert tensor_record(voice) == tensor_record(expected)
+    tensors["voice"] = voice
+    package = capture_package(members, tensors)
+    assert package.verify()["tensors"]["voice"] == tensor_record(expected)
+    assert torch.equal(package.tensors["voice"], expected)
+
+
+@pytest.mark.parametrize("fault", ["missing_bytes", "float_shape", "overlap", "gap"])
+def test_package_rejects_inconsistent_layout_before_tensor_loading(tmp_path, monkeypatch, fault):
+    import h3_audio_t8_pkg.reference_package as rp
+
+    package = capture_package(*fixture())
+    path = tmp_path / "shape.safetensors"
+    save_file(package.tensors, path, metadata={META_KEY: package.manifest_json})
+    raw = path.read_bytes()
+    length = struct.unpack("<Q", raw[:8])[0]
+    header = json.loads(raw[8:8+length])
+    payload = raw[8+length:]
+    if fault == "float_shape":
+        header["voice"]["shape"][0] = 1.0
+    elif fault == "overlap":
+        start, stop = header["voice"]["data_offsets"]
+        header["voice"]["data_offsets"] = [1, 1 + stop - start]
+    elif fault == "gap":
+        payload += b"\x00"
+    else:
+        payload = payload[:-1]
+    encoded = canonical(header).encode()
+    path.write_bytes(struct.pack("<Q", len(encoded)) + encoded + payload)
+    monkeypatch.setattr(rp, "safe_open", lambda *a, **k: pytest.fail("bad layout reached tensor loader"))
+    with pytest.raises(ValueError, match="offset"):
+        load_package(path)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_single_pcm_sample_stride_is_not_part_of_the_tensor_identity(dtype):
+    sample = torch.arange(6, dtype=dtype)[2::7]
+    assert sample.is_contiguous() and sample.stride() == (7,)
+    assert tensor_record(sample) == tensor_record(torch.tensor([2.], dtype=dtype))

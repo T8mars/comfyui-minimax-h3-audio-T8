@@ -37,3 +37,30 @@ def test_audio_window_slices_and_zero_pads_at_source_start():
 def test_invalid_scene_duration_fails():
     with pytest.raises(ValueError):
         make_timing_plan(0, 0)
+
+
+@pytest.mark.parametrize("frame_count", [11, 23, 63, 95, 99, 111, 123])
+def test_record_context_half_frame_rounds_even_independent_of_source_origin(frame_count):
+    for origin in (0., .6, 12.125, 117.8, 86399.):
+        plan = make_timing_plan(origin, frame_count / 24)
+        assert plan.frame_count == 124
+        assert round(plan.final_trim_start_seconds * 24) == round((124 - frame_count) / 2)
+
+
+def test_one_real_fractional_tail_cannot_overrun_the_generated_canvas():
+    import math
+    duration = math.nextafter(124 / 24, math.inf)
+    plan = make_timing_plan(.6, duration)
+    assert math.ceil(duration * 24) <= plan.frame_count
+    assert make_timing_plan(.6, 124 / 24).frame_count == 124
+    assert make_timing_plan(10_000_000., 158 / 24).frame_count == 158
+
+
+@pytest.mark.parametrize("field", ["scene_start_seconds", "scene_duration_seconds", "warmup_seconds",
+                                   "cooldown_seconds", "source_duration_seconds"])
+@pytest.mark.parametrize("invalid", [float("inf"), float("nan"), 10**400])
+def test_invalid_clock_reports_a_value_error(field, invalid):
+    args = dict(scene_start_seconds=0., scene_duration_seconds=1.)
+    args[field] = invalid
+    with pytest.raises(ValueError):
+        make_timing_plan(**args)

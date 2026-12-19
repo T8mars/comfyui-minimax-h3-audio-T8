@@ -8,7 +8,7 @@ import unicodedata
 from typing import Any, Mapping
 
 from .prompt_rewriter_8b import parse_rewritten_prompt
-from .prompt_tags import MEDIA_TAG_RE, canonicalize_media_tags
+from .prompt_tags import MEDIA_TAG_RE, canonicalize_media_tags, unique_prompt_fields
 
 
 SCHEMA = "minimax_h3_prompt_semantic_contract_audit/v1"
@@ -16,7 +16,11 @@ ALLOWED_SCOPES = frozenset({"full", "integrated", "soundscape", "music"})
 GROUP_KEYS = frozenset({"id", "any_of", "scope"})
 ROOT_KEYS = frozenset({"required_groups", "forbidden_groups"})
 SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
-DIALOGUE_RE = re.compile(r"<d>.*?</d>", flags=re.IGNORECASE | re.DOTALL)
+DIALOGUE_TAG = re.compile(r"</?d>", re.IGNORECASE)
+REWRITE_FIELD = re.compile(
+    r"^\s*(integrated_multimodal_description|overall_soundscape|non_diegetic_music)\s*:",
+    re.IGNORECASE | re.MULTILINE,
+)
 SPACE_RE = re.compile(r"\s+")
 
 MAX_PROMPT_UTF8_BYTES = 400_000
@@ -62,28 +66,36 @@ def _uses_substring_matching(value: str) -> bool:
 def _contains_phrase(haystack: str, phrase: str) -> bool:
     normalized_haystack = _normalize(haystack)
     normalized_phrase = _normalize(phrase)
-    if _uses_substring_matching(normalized_phrase):
-        return normalized_phrase in normalized_haystack
-    # ASCII action anchors may legitimately touch CJK text without a space. Keep
-    # ASCII word boundaries strict enough to reject "turn" inside "return", but
-    # do not treat a neighboring CJK codepoint as part of the same Latin token.
-    word_class = r"[0-9a-z_]" if normalized_phrase.isascii() else r"\w"
-    left = (
-        rf"(?<!{word_class})"
-        if normalized_phrase[0].isalnum() or normalized_phrase[0] == "_"
-        else ""
-    )
-    right = (
-        rf"(?!{word_class})"
-        if normalized_phrase[-1].isalnum() or normalized_phrase[-1] == "_"
-        else ""
-    )
+    # Each end has its own boundary: "turn动作" may touch Chinese text,
+    # but its Latin edge must still not match the suffix of "return动作".
+    def boundary(char):
+        if _uses_substring_matching(char) or not (char.isalnum() or char == "_"):
+            return ""
+        return r"[0-9a-z_]" if char.isascii() else r"\w"
+
+    first, last = boundary(normalized_phrase[0]), boundary(normalized_phrase[-1])
+    left = rf"(?<!{first})" if first else ""
+    right = rf"(?!{last})" if last else ""
     return re.search(left + re.escape(normalized_phrase) + right, normalized_haystack) is not None
 
 
+def _dialogue_blocks(text: str) -> tuple[list[str], bool]:
+    start = None
+    blocks = []
+    for match in DIALOGUE_TAG.finditer(text):
+        if match.group()[1] == "/":
+            if start is None:
+                return blocks, False
+            blocks.append(text[start:match.end()])
+            start = None
+        elif start is not None:
+            return blocks, False
+        else:
+            start = match.start()
+    return blocks, start is None
+
+
 def _parse_groups(value: Any, name: str, seen_ids: set[str]) -> list[dict[str, Any]]:
-    if value is None:
-        return []
     if not isinstance(value, list):
         raise ValueError(f"{name} must be a JSON array")
     if len(value) > MAX_GROUPS_PER_KIND:
@@ -154,7 +166,7 @@ def _parse_contract(value: Any) -> dict[str, list[dict[str, Any]]]:
             f"{MAX_CONTRACT_UTF8_BYTES}-byte UTF-8 safety limit"
         )
     try:
-        parsed = json.loads(value)
+        parsed = json.loads(value, object_pairs_hook=unique_prompt_fields)
     except json.JSONDecodeError as error:
         raise ValueError(
             f"semantic_contract_json is invalid JSON at line {error.lineno}, column {error.colno}"
@@ -169,10 +181,10 @@ def _parse_contract(value: Any) -> dict[str, list[dict[str, Any]]]:
     seen_ids: set[str] = set()
     return {
         "required_groups": _parse_groups(
-            parsed.get("required_groups"), "required_groups", seen_ids
+            parsed.get("required_groups", []), "required_groups", seen_ids
         ),
         "forbidden_groups": _parse_groups(
-            parsed.get("forbidden_groups"), "forbidden_groups", seen_ids
+            parsed.get("forbidden_groups", []), "forbidden_groups", seen_ids
         ),
     }
 
@@ -233,6 +245,9 @@ def audit_prompt_semantics(
         if group["scope"] != "full"
     }
     if non_full_scopes:
+        fields = [name.casefold() for name in REWRITE_FIELD.findall(candidate)]
+        if len(set(fields)) != len(fields):
+            parse_warnings.append("rewriter output contains duplicate scoped fields")
         for warning in parse_warnings:
             findings.append(
                 {"code": "candidate_structure_warning", "message": warning}
@@ -284,12 +299,19 @@ def audit_prompt_semantics(
                 }
             )
 
-    source_dialogue = Counter(DIALOGUE_RE.findall(source))
-    candidate_dialogue = Counter(DIALOGUE_RE.findall(candidate))
-    if bool(preserve_exact_dialogue) and source_dialogue != candidate_dialogue:
+    source_blocks, source_balanced = _dialogue_blocks(source)
+    candidate_blocks, candidate_balanced = _dialogue_blocks(candidate)
+    source_dialogue = Counter(source_blocks)
+    candidate_dialogue = Counter(candidate_blocks)
+    if preserve_exact_dialogue and (
+        not source_balanced or not candidate_balanced or source_blocks != candidate_blocks
+    ):
         findings.append(
             {
                 "code": "exact_dialogue_mismatch",
+                "source_balanced": source_balanced,
+                "candidate_balanced": candidate_balanced,
+                "order_changed": source_blocks != candidate_blocks and source_dialogue == candidate_dialogue,
                 "missing": _counter_rows(source_dialogue - candidate_dialogue),
                 "added": _counter_rows(candidate_dialogue - source_dialogue),
             }

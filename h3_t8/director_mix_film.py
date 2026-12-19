@@ -22,7 +22,7 @@ from .ffmpeg_utils import resolve_ffmpeg
 
 ANALYSIS_SCHEMA = 't8.director.mix_analysis.v1'
 RENDER_SCHEMA = 't8.director.mix_render.v1'
-PCM_POLICY = 'continuous_decoded_samples_stereo_48k_s16le_v2'
+PCM_POLICY = 'continuous_decoded_samples_stereo_48k_s16le_v3'
 _HEX = re.compile(r'^[0-9a-f]{64}$')
 _CACHE_LOCK = threading.RLock()
 _PCM_BYTES = 4
@@ -220,8 +220,6 @@ def prepare(store,owner,film_id,analysis_id,value):
     # A single fixed WAV has a format limit, independent of input media sizes.
     if not 1<=cursor*HOP<=(0xFFFFFFFF-36)//_PCM_BYTES:
         raise ValueError('整片 PCM 超出标准 WAV 容量，请按段混音')
-    if shutil.disk_usage(store.root).free < 2*cursor*HOP*_PCM_BYTES+64*1024**2:
-        raise ValueError('可用空间不足以保存固定 PCM 与试听文件')
     declared = {row['id']:row for row in project['assets']}
     bound = {}
     for role in ('dialogue','music'):
@@ -246,6 +244,9 @@ def prepare(store,owner,film_id,analysis_id,value):
             for receipt in row['tracks'].values():
                 _verified_pcm(store,receipt)
             return row
+        # Reading an existing verified analysis allocates no new PCM or WAV.
+        if shutil.disk_usage(store.root).free < 2*cursor*HOP*_PCM_BYTES+64*1024**2:
+            raise ValueError('可用空间不足以保存固定 PCM 与试听文件')
         executable = resolve_ffmpeg()
         tracks = {'original':_original(store,manifest,executable)}
         for role, registered in bound.items():

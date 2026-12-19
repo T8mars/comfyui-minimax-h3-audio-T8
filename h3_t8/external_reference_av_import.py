@@ -179,8 +179,13 @@ def import_audio(path, source_audio, audio_vae, *, expected_sha256, member_ordin
         encoded = audio_vae.encode(pcm[..., start:stop].movedim(1, -1)).detach().cpu().contiguous()
         if list(encoded.shape) != [1, 32, 2, (stop - start + 799) // 800]:
             raise ValueError("Native audio encoder changed the selected PCM chunk geometry")
+        # A codec may reuse its CPU output storage for the next chunk.
+        # Snapshot before that call, and never let cat promote mixed dtypes
+        # while claiming native byte parity.
+        if pieces and encoded.dtype != pieces[0].dtype:
+            raise ValueError("Native audio encoder changed dtype between chunks")
         tensor_record(encoded)
-        pieces.append(encoded)
+        pieces.append(encoded.clone() if stop < length else encoded)
         spans.append({"sample_start": start, "sample_stop": stop,
                       "right_zero_padding_samples": (-(stop - start)) % 800})
     encoded = torch.cat(pieces, dim=-1)

@@ -209,12 +209,11 @@ def new_project():
 
 
 def _number(value, label, minimum=0):
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (int, float))
-        or not math.isfinite(value)
-        or value < minimum
-    ):
+    try:
+        valid = type(value) in (int, float) and math.isfinite(value) and value >= minimum
+    except OverflowError:  # An imported JSON integer need not fit a binary64 clock.
+        valid = False
+    if not valid:
         raise ValueError(f"{label} 必须是有效数字且 ≥ {minimum}")
     return value
 

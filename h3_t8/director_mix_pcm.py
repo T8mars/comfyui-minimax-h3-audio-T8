@@ -1,7 +1,9 @@
 """Director post-production mixer: one deterministic PCM path for all outputs."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
+import os
 import wave
 
 import numpy as np
@@ -82,9 +84,9 @@ def _track_block(source, track, first, end, solo=False):
     envelope = np.power(10.0,gain_db/200.0)
     audible = min(intended,len(source)-source_start)
     attack, release = track['fade_in']*HOP, track['fade_out']*HOP
-    if attack and release and audible < attack+release:
-        # A fractional last frame can make adjacent fades overlap in PCM.
-        # Keep their ratio, sharing one full-gain sample instead of dipping.
+    if 1 < audible <= attack+release:
+        # A last frame may contain fewer than HOP samples. Fit the ramps
+        # to actual sample intervals and share one full-gain sample.
         attack = round((audible-1)*attack/(attack+release))
         release = audible-1-attack
     if attack:
@@ -113,9 +115,34 @@ def peaks(source, columns=144):
     return [[int(source[a:b].min()),int(source[a:b].max())] for a,b in zip(cut[:-1],cut[1:])]
 
 
+@contextmanager
+def _new_wav_target(target):
+    """An interrupted mix must not leave a playable but incomplete WAV."""
+    output = target.open('xb')
+    created = None
+    try:
+        with output:
+            created = os.fstat(output.fileno())
+            with wave.open(output, 'wb') as wav:
+                yield wav
+    except BaseException:
+        # Never unlink an existing file or a replacement supplied by another writer.
+        try:
+            if created is not None and os.path.samestat(created, target.lstat()):
+                target.unlink()
+        except OSError:
+            pass
+        raise
+
+
 def render_wav(sources, config, frames, target, *, solo=None, block=48000):
     """Write fixed-rate, sample-accurate stereo WAV. No limiter or model calls."""
-    if any(source.dtype != np.dtype('<i2') or source.ndim!=2 or source.shape[1]!=CHANNELS or not len(source)
+    if type(block) is not int or block < 1:
+        raise ValueError('混音块大小必须是正整数样本数')
+    if not sources:
+        raise ValueError('混音至少需要一条音轨')
+    if any(not isinstance(source, np.ndarray) or source.dtype != np.dtype('<i2')
+           or source.ndim!=2 or source.shape[1]!=CHANNELS or not len(source)
            for source in sources.values()):
         raise ValueError('波形必须为已校验的 48kHz 双声道 PCM16')
     validate_recipe(config,{role:len(source) for role,source in sources.items()},frames)
@@ -124,7 +151,7 @@ def render_wav(sources, config, frames, target, *, solo=None, block=48000):
     tracks,duck = config['tracks'],config['duck']
     digest = hashlib.sha256()
     peak = 0
-    with target.open('xb') as output, wave.open(output,'wb') as wav:
+    with _new_wav_target(target) as wav:
         wav.setparams((CHANNELS,SAMPLE_BYTES,RATE,0,'NONE','not compressed'))
         for start in range(0,frames*HOP,block):
             end = min(frames*HOP,start+block)
@@ -138,10 +165,12 @@ def render_wav(sources, config, frames, target, *, solo=None, block=48000):
                     signal *= _duck_block(sources[duck['from']],tracks[duck['from']],start,end,duck['amount'])[:,None]
                 mixed += signal
             min_value, max_value = float(mixed.min()),float(mixed.max())
-            if min_value < -1-1e-12 or max_value > 1+1e-12:
+            # PCM16 has -32768 but no +32768. Do not silently clip the
+            # positive endpoint or allow it to wrap on the signed cast.
+            if min_value < -1-1e-12 or np.rint(max_value*32768) > 32767:
                 raise ValueError('混音超出 0 dBFS；请降低相关轨道增益，没有自动压缩或归一化')
             peak = max(peak,abs(min_value),abs(max_value))
-            raw = np.clip(np.rint(mixed*32768),-32768,32767).astype('<i2').tobytes()
+            raw = np.rint(mixed*32768).astype('<i2').tobytes()
             digest.update(raw)
             wav.writeframesraw(raw)
     return {'rate':RATE,'channels':CHANNELS,'samples':frames*HOP,'pcm_sha256':digest.hexdigest(),

@@ -36,13 +36,21 @@ export function duplicateMiddleRows(shot,uuid){
 export function removeMiddleAsset(shot,id){
     if(shot.middleKeyframes)shot.middleKeyframes.items=middleRows(shot).filter(row=>row.asset_id!==id);
 }
-export function middleFrameClock(shot){
-    let duration=shot.manualDuration;
+export function shotDuration(shot){
+    let duration=shot.manualDuration ?? shot.duration;
     const events=shot.writingMode==='advanced'?(shot.events||[]):[];
     if(shot.autoDuration){
         if(events.length)duration=Math.max(...events.map(row=>row.end));
-        else if(shot.sound==='record'&&shot.audio)duration=shot.end-shot.start;
+        else if(shot.sound==='record'&&shot.audio){
+            duration=shot.end-shot.start;
+            const ticks=Math.round(duration*24);
+            if(shot.start>0&&ticks>0&&Math.abs(duration-ticks/24)<=Number.EPSILON*shot.end)duration=ticks/24;
+        }
     }
+    return duration;
+}
+export function middleFrameClock(shot){
+    const duration=shotDuration(shot);
     const visible=Math.ceil(duration*24),requested=Math.max(5,visible);
     if(!Number.isFinite(visible)||visible<1)throw Error('镜头时长无法映射到有限的24fps帧轴');
     const aligned=n=>n+((5-n)%17+17)%17;
@@ -50,10 +58,9 @@ export function middleFrameClock(shot){
 
     // Match AudioWindow's minimum context, grid epsilon and OutputTrim's
     // nearest-even rounding. Source offset itself is not a generated frame.
-    const extra=Math.max(0,124/24-duration);
-    const start=shot.start-extra/2,end=shot.start+duration+extra/2;
-    const generated=aligned(Math.max(5,Math.ceil((end-start)*24-1e-9)));
-    const trim=(shot.start-start)*24,lower=Math.floor(trim);
+    if(!Number.isFinite(shot.start))throw Error('录音选区起点必须是有限数字');
+    const generated=aligned(Math.max(124,visible));
+    const trim=Math.max(0,124-duration*24)/2,lower=Math.floor(trim);
     const deliveryStart=trim-lower===.5?lower+lower%2:Math.round(trim);
     if(!Number.isFinite(generated)||!Number.isFinite(deliveryStart))throw Error('录音选区无法映射到有限的24fps帧轴');
     return {visible,generated,duration,deliveryStart};
@@ -72,7 +79,8 @@ export function resolveMiddlePosition(shot,row){
         frame=Math.floor(value*24+.5);
     }else if(row.position_mode==='percent'){
         if(value<0||value>100)throw Error('百分比必须在0到100之间');
-        frame=Math.floor(value/100*(count-1)+.5);
+        const span=count-1,lower=Math.floor(value/100*span);
+        frame=lower+Number(value>=(lower*100+50)/span);
     }else throw Error('未知定位方式');
     if(!Number.isSafeInteger(frame)||frame<=0||frame>=count-1)throw Error(`中间帧须在1到${count-2}，当前为${frame}`);
     const start=clock.deliveryStart??0,end=start+clock.visible;

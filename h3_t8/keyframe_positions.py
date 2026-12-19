@@ -29,7 +29,11 @@ def resolve_position(mode, value, frame_count, *, fps=24, label="keyframe"):
     else:
         if not 0 <= value <= 100:
             raise ValueError(f"{label} percent must be between 0 and 100")
-        frame = int(math.floor(value / 100 * (frame_count - 1) + .5))
+        # Compare in the original percent units. Both 29% of 50 and
+        # 9.2% of 375 can fall below their exact half in binary arithmetic.
+        span = frame_count - 1
+        lower = math.floor(value / 100 * span)
+        frame = lower + int(value >= (lower * 100 + 50) / span)
     if frame <= 0 or frame >= frame_count - 1:
         raise ValueError(f"{label} resolves to frame {frame}; middle keyframes must be in 1..{frame_count - 2}")
     return frame

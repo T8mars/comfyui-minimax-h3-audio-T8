@@ -44,6 +44,14 @@ def make_timing_plan(
     ensure_minimum_context: bool = True,
     source_duration_seconds: float = 0.0,
 ) -> TimingPlan:
+    try:
+        valid = all(not isinstance(value, bool) and math.isfinite(value) for value in (
+            scene_start_seconds, scene_duration_seconds, warmup_seconds, cooldown_seconds, source_duration_seconds
+        ))
+    except (OverflowError, TypeError):
+        valid = False
+    if not valid:
+        raise ValueError("Scene, context and source clocks must be finite numbers")
     if scene_start_seconds < 0:
         raise ValueError("scene_start_seconds cannot be negative")
     if scene_duration_seconds <= 0:
@@ -51,21 +59,25 @@ def make_timing_plan(
     if warmup_seconds < 0 or cooldown_seconds < 0:
         raise ValueError("warmup_seconds and cooldown_seconds cannot be negative")
 
-    required = warmup_seconds + scene_duration_seconds + cooldown_seconds
-    if ensure_minimum_context:
-        required = max(required, MIN_TRAINED_FRAMES / FPS)
-    extra = max(
-        0.0, required - (warmup_seconds + scene_duration_seconds + cooldown_seconds)
-    )
-    ideal_start = scene_start_seconds - warmup_seconds - extra / 2.0
-    ideal_end = (
-        scene_start_seconds + scene_duration_seconds + cooldown_seconds + extra / 2.0
-    )
-
-    frame_count = align_frame_count(math.ceil((ideal_end - ideal_start) * FPS - 1e-9))
+    # Work in frame units relative to the requested clip. Subtracting two
+    # absolute timestamps made both the padded length and half-frame rounding
+    # depend on the recording's start offset.
+    visible = float(scene_duration_seconds) * FPS
+    head = float(warmup_seconds) * FPS
+    context = head + visible + float(cooldown_seconds) * FPS
+    if not math.isfinite(context):
+        raise ValueError("Requested duration cannot be represented in frames")
+    required = max(context, MIN_TRAINED_FRAMES) if ensure_minimum_context else context
+    trim_start = (head + (required - context) / 2) / FPS
+    ideal_start = scene_start_seconds - trim_start
+    # Keep the historical context tolerance, but the Director explicitly
+    # delivers ceil(visible) frames and those must actually fit on the canvas.
+    frame_count = align_frame_count(max(math.ceil(visible), math.ceil(required - 1e-9)))
     render_duration = frame_count / FPS
     # Grid alignment extends the tail, never shifts the user's requested scene.
     ideal_end = ideal_start + render_duration
+    if not math.isfinite(ideal_end) or ideal_end <= ideal_start:
+        raise ValueError("Source time range cannot be represented")
     slice_start = max(0.0, ideal_start)
     left_pad = max(0.0, -ideal_start)
     available_end = (
@@ -74,7 +86,6 @@ def make_timing_plan(
     slice_end = min(ideal_end, available_end)
     slice_duration = max(0.0, slice_end - slice_start)
     right_pad = max(0.0, render_duration - left_pad - slice_duration)
-    trim_start = scene_start_seconds - ideal_start
 
     return TimingPlan(
         frame_count=frame_count,

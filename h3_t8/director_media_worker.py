@@ -47,6 +47,16 @@ def _rational(value):
     return {'num': value.numerator, 'den': value.denominator}
 
 
+def _pcm_end(frame, first, offset, rate, message):
+    # Check every packet against the accumulated sample grid, not against
+    # the previous rounded timestamp. For example 1024 samples at 48 kHz
+    # alternate between 21 and 22 ms ticks in Matroska.
+    expected = first + Fraction(offset, rate)
+    if frame.samples <= 0 or abs(frame.pts * frame.time_base - expected) > frame.time_base / 2:
+        raise ValueError(message)
+    return expected + Fraction(frame.samples, rate)
+
+
 def dialogue_audio(path, target):
     """Decode one complete track to planar float32 without rate/channel conversion."""
     import av
@@ -65,17 +75,16 @@ def dialogue_audio(path, target):
         decoded_count = 0
         arrays = []
         for frame in src.decode(stream):
-            if frame.pts is None or not frame.time_base or frame.sample_rate != rate or len(frame.layout.channels) != channels:
+            if (frame.pts is None or not frame.time_base or frame.time_base <= 0
+                    or frame.sample_rate != rate or len(frame.layout.channels) != channels):
                 raise ValueError('原音轨缺少连续 PTS 或中途更改声道/采样率')
             at = Fraction(frame.pts) * frame.time_base
             if first is None:
                 first = at
-            if last is not None and abs(at-last) > Fraction(1, rate):
-                raise ValueError('音轨存在 PTS 间隙，未移位或暗中补静音')
+            last = _pcm_end(frame, first, decoded_count, rate, '音轨存在 PTS 间隙，未移位或暗中补静音')
             decoded_count += frame.samples
             if decoded_count * channels * 4 > 256*1024**2:
                 raise ValueError('PCM 超出源音频编辑缓冲区；原轨未改动')
-            last = at + Fraction(frame.samples, rate)
             for result in converter.resample(frame):
                 arrays.append(result.to_ndarray())
         for result in converter.resample(None):
@@ -497,11 +506,10 @@ def external(path):
                         or len(decoded.layout.channels) != media['audio_channels']):
                     raise ValueError('外部take音频缺PTS或中途改变采样格式')
                 current = decoded.pts * Fraction(decoded.time_base)
-                if end is not None and abs(current - end) > Fraction(1, decoded.sample_rate):
-                    raise ValueError('音频PTS不连续，需显式另存处理，不自动补静音或对齐')
                 if first is None:
                     first = current
-                end = current + Fraction(decoded.samples, decoded.sample_rate)
+                end = _pcm_end(decoded, first, samples, decoded.sample_rate,
+                               '音频PTS不连续，需显式另存处理，不自动补静音或对齐')
                 samples += decoded.samples
                 pts_digest.update(f'{current.numerator}/{current.denominator}:{decoded.samples}\n'.encode('ascii'))
             if samples != media['audio_samples'] or first is None:
@@ -638,9 +646,7 @@ def mix_pcm_clock(path):
             at=Fraction(frame.pts)*frame.time_base
             if first is None:
                 first=at
-            if last is not None and abs(at-last)>Fraction(1,rate):
-                raise ValueError('独立音轨有 PTS 间隙或重叠；请先另存校准版本，不暗中跳样本')
-            last=at+Fraction(frame.samples,rate)
+            last = _pcm_end(frame, first, total, rate, '独立音轨有 PTS 间隙或重叠；请先另存校准版本，不暗中跳样本')
             total+=frame.samples
             points.update(f'{at.numerator}/{at.denominator}:{frame.samples}\n'.encode('ascii'))
         if first is None:

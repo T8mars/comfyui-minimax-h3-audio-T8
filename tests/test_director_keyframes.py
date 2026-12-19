@@ -264,3 +264,39 @@ def test_generated_middle_cannot_double_book_visible_endpoint(scene, sound, fram
         shot.update(mode='first', last=None, simplePrompt='原声独立首帧')
         shot[FIELD]['items'][0]['position'] = frame
         assert compile_project(project, store)['ready']
+
+
+@pytest.mark.parametrize("percent,count,expected", [(29, 51, 15), (35, 91, 32), (9.2, 376, 35), (28.999999, 51, 14)])
+def test_percent_middle_uses_actual_half_up_threshold(percent, count, expected):
+    assert resolve_position("percent", percent, count) == expected
+
+
+def test_auto_audio_does_not_move_visible_end_and_next_reference_window():
+    from h3_audio_t8_pkg.director_keyframes import shot_clock
+    from h3_audio_t8_pkg.director_reference_scope import project_windows
+    shot = new_project()["doc"]["shots"][0]
+    shot.update(sound="record", audio="rec", start=.6, end=1.1, autoDuration=True)
+    following = dict(shot, id="next", sound="native", manualDuration=1)
+    before = deepcopy(shot)
+    assert shot_clock(shot)["requested_seconds"] == .5
+    assert project_windows([shot, following], {})["next"] == (12, 36)
+    assert before == shot
+    shot["end"] = 1.100001
+    assert shot_clock(shot)["delivery_trim_frames"] == 13
+    shot.update(start=.172, end=.547)
+    assert shot_clock(shot)["delivery_trim_frames"] == 9
+
+
+def test_percent_tie_actually_conflicts_with_frame_request(scene):
+    store, project, shot, images = scene
+    shot.update(manualDuration=51 / 24, duration=51 / 24)
+    shot[FIELD] = draft([entry(images[2]["id"], "percent", 29), entry(images[1]["id"], "frame", 15)])
+    result = compile_project(project, store)
+    assert not result["ready"] and any("都定位到帧15" in row["message"] for row in result["errors"])
+
+
+def test_enormous_json_clock_fails_as_invalid_input_not_overflow():
+    project = new_project()
+    project["doc"]["shots"][0]["manualDuration"] = 10**400
+    with pytest.raises(ValueError, match="manualDuration"):
+        validate_project(project)

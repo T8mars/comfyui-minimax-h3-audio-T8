@@ -1,6 +1,6 @@
 // Fast, draft-only hints. Never load models, read media bytes, or authorize queueing.
 // The server compiler remains authoritative for aliases, dimensions and dependencies.
-import {middleRows,resolveMiddlePosition} from './keyframes_state.mjs';
+import {middleRows,resolveMiddlePosition,shotDuration} from './keyframes_state.mjs';
 import {controlDraftIssues} from './control_state.mjs';
 import {transitionDraftIssue} from './transition_ui.mjs';
 export function directorDraftIssues(doc, shot, assets = []) {
@@ -29,7 +29,8 @@ export function directorDraftIssues(doc, shot, assets = []) {
     const middle=middleRows(shot,true),frames=new Set();
     const recordingMiddle=shot.sound==='record'&&shot.mode==='first'&&first;
     if(middle.length&&(!first||(!last&&!recordingMiddle)))add('middleKeyframes','中间关键帧需要首尾模式的首帧、尾帧，或原音驱动的首帧模式；草稿保留，不自动切换。');
-    for(const [index,row] of middle.entries()){
+    for(const [index,row] of middleRows(shot).entries()){
+        if(row.enabled===false)continue;
         const image=media.get(row.asset_id);
         if(!image||image.kind!=='image'||image.missing)add('middleKeyframes',`中间关键帧第 ${index+1} 项缺少可用图片。`);
         try{const {frame}=resolveMiddlePosition(shot,row);
@@ -42,9 +43,7 @@ export function directorDraftIssues(doc, shot, assets = []) {
     if((doc.global||'').includes('@missing_'))add('global','全片设定包含未绑定引用，请重新选择对应素材。');
     if((prompt||'').includes('@missing_')||events.some(event=>(event.text||'').includes('@missing_')))add('prompt','本镜包含未绑定引用，请重新选择对应素材，不能直接生成。');
     if (!(prompt || '').trim() && !events.some(event => (event.text || '').trim()) && shot.sound !== 'record') add('prompt','填写本镜提示词，或在高级模式添加台词／动作。');
-    let duration = shot.manualDuration ?? shot.duration;
-    if (shot.autoDuration && events.length) duration = Math.max(...events.map(event => event.end));
-    else if (shot.autoDuration && shot.sound === 'record' && shot.audio) duration = shot.end - shot.start;
+    const duration = shotDuration(shot);
     if (!Number.isFinite(duration) || duration <= 0) add('timing','本镜时长必须大于 0。');
     if (events.some(event => !Number.isFinite(event.start) || !Number.isFinite(event.end) || event.start < 0 || event.end <= event.start || event.end > duration || !Number.isInteger(event.start * 24) || !Number.isInteger(event.end * 24))) add('events','事件时间需要在本镜范围内，并落在 24fps 帧网格。');
     return issues;

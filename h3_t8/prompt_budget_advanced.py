@@ -7,7 +7,7 @@ import re
 
 import torch
 
-from .prompt_tags import MEDIA_TAG_RE, canonicalize_media_tags, prepare_prompt
+from .prompt_tags import MEDIA_TAG_RE, canonicalize_media_tags, prepare_prompt, unique_prompt_fields
 
 
 PROMPT_BUDGET_SCHEMA = "minimax_h3_t8_prompt_budget_v1"
@@ -28,30 +28,40 @@ def _estimated_token_count(text: str) -> int:
 
     cjk_count = len(_CJK.findall(text))
     non_cjk = _CJK.sub(" ", text)
-    pieces = re.findall(r"[A-Za-z0-9_]+|[^\w\s]", non_cjk, flags=re.UNICODE)
-    latin_proxy = sum(max(1, math.ceil(len(piece.encode("utf-8")) / 4)) for piece in pieces)
-    return int(cjk_count + latin_proxy)
+    pieces = re.findall(r"\w+|[^\w\s]", non_cjk, flags=re.UNICODE)
+    other_proxy = sum(max(1, math.ceil(len(piece.encode("utf-8")) / 4)) for piece in pieces)
+    return int(cjk_count + other_proxy)
+
+
+def _weighted_token(item) -> bool:
+    # ComfyUI uses (id, weight[, word_id]). A list of integer IDs is a
+    # tokenizer section, not a single weighted token.
+    return (
+        isinstance(item, (tuple, list)) and len(item) in (2, 3)
+        and type(item[0]) is int
+        and (type(item[1]) is float or (isinstance(item, tuple) and type(item[1]) is int))
+        and (len(item) == 2 or type(item[2]) is int)
+    )
 
 
 def _sequence_token_count(value) -> int | None:
+    """Count every section of one compiled text; unknown layouts are not exact."""
     if isinstance(value, torch.Tensor):
-        if value.numel() == 0:
-            return 0
-        return int(value.shape[-1]) if value.ndim >= 1 else 1
-    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
-        if not value:
-            return 0
-        if all(
-            isinstance(item, Sequence)
-            and not isinstance(item, (str, bytes, bytearray))
-            and len(item) >= 1
-            and isinstance(item[0], int)
-            for item in value
-        ):
-            return len(value)
-        child_counts = [count for item in value if (count := _sequence_token_count(item)) is not None]
-        return max(child_counts) if child_counts else None
-    return None
+        if (value.ndim not in (1, 2) or value.dtype == torch.bool
+                or value.is_floating_point() or value.is_complex()):
+            return None
+        return value.numel()
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
+        return None
+    if all(type(item) is int for item in value) or all(_weighted_token(item) for item in value):
+        return len(value)
+    total = 0
+    for item in value:
+        count = _sequence_token_count(item)
+        if count is None:
+            return None
+        total += count
+    return total
 
 
 def _clip_token_count(clip, text: str) -> tuple[int | None, dict, str | None]:
@@ -61,15 +71,17 @@ def _clip_token_count(clip, text: str) -> tuple[int | None, dict, str | None]:
         tokenized = clip.tokenize(text)
     except Exception as error:  # Tokenizers differ across ComfyUI/model revisions.
         return None, {}, f"{type(error).__name__}: {error}"
-    if isinstance(tokenized, Mapping):
-        per_encoder = {
-            str(key): count
-            for key, value in tokenized.items()
-            if (count := _sequence_token_count(value)) is not None
-        }
-    else:
-        count = _sequence_token_count(tokenized)
-        per_encoder = {"default": count} if count is not None else {}
+    if not isinstance(tokenized, Mapping):
+        tokenized = {"default": tokenized}
+    per_encoder = {}
+    for key, value in tokenized.items():
+        # Tokenizer metadata is not another text encoder.
+        if "input_ids" in tokenized and key in {"attention_mask", "token_type_ids", "position_ids"}:
+            continue
+        count = _sequence_token_count(value)
+        if count is None or (count == 0 and text.strip()):
+            return None, {}, f"Unsupported or empty token sequence for {key}"
+        per_encoder[str(key)] = count
     return (max(per_encoder.values()) if per_encoder else None), per_encoder, None
 
 
@@ -78,11 +90,14 @@ def _parse_assignments(value: str) -> list[dict]:
     if not text:
         return []
     try:
-        payload = json.loads(text)
+        payload = json.loads(text, object_pairs_hook=unique_prompt_fields)
     except json.JSONDecodeError as error:
         raise ValueError(f"media_assignments_json is invalid JSON: {error}") from error
     if isinstance(payload, Mapping):
-        payload = payload.get("subjects", payload.get("assignments", []))
+        keys = [name for name in ("subjects", "assignments") if name in payload]
+        if len(keys) > 1 or (payload and not keys):
+            raise ValueError("media_assignments_json object requires either subjects or assignments")
+        payload = payload[keys[0]] if keys else []
     if not isinstance(payload, list):
         raise ValueError("media_assignments_json must be a list or an object with subjects")
     assignments = []
@@ -97,13 +112,19 @@ def _parse_assignments(value: str) -> list[dict]:
             )
         assignment = {"subject_id": subject_id}
         for key in ("picture_ordinal", "video_ordinal", "audio_ordinal"):
-            ordinal = int(raw.get(key, 0) or 0)
+            value = raw.get(key, 0)
+            if value is None or value == "":
+                value = 0
+            if (type(value) not in (int, str, float)
+                    or (isinstance(value, float) and not value.is_integer())):
+                raise ValueError(f"media assignment {index} {key} must be an integer")
+            ordinal = int(value)
             if ordinal < 0:
                 raise ValueError(f"media assignment {index} {key} cannot be negative")
             assignment[key] = ordinal
         if not any(assignment[key] for key in assignment if key.endswith("_ordinal")):
             raise ValueError(f"media assignment {index} has no media ordinal")
-        role = str(raw.get("role") or "subject_reference").strip()[:128]
+        role = str(raw.get("role") or "subject_reference").strip()
         assignment["role"] = role or "subject_reference"
         assignments.append(assignment)
     return assignments

@@ -5,10 +5,20 @@ import re
 
 
 MEDIA_TAG_RE = re.compile(
-    r"<\s*(Image|Picture|Video|Audio)\s*(\d+)\s*>|"
-    r"(?<![\w<])(Image|Picture|Video|Audio)\s*#?\s*(\d+)\b(?!\s*>)",
+    r"<\s*(Image|Picture|Video|Audio)\s*#?\s*(\d+)\s*>|"
+    r"(?<![\w<])(Image|Picture|Video|Audio)\s*#?\s*(\d+)\b(?!\.\d|\s*>)",
     re.IGNORECASE,
 )
+
+
+def unique_prompt_fields(pairs):
+    """Do not silently replace a user-specified binding or semantic constraint."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate prompt JSON field: {key}")
+        result[key] = value
+    return result
 
 
 def canonicalize_media_tags(prompt: str) -> str:

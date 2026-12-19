@@ -72,8 +72,16 @@ def shot_clock(shot, assets=None):
             duration = max(item["end"] for item in events)
         elif shot["sound"] == "record" and shot.get("audio"):
             duration = shot["end"] - shot["start"]
+            # Subtracting two independently rounded timestamps (e.g.
+            # 0.547 - 0.172) may add a phantom frame. Compensate only
+            # within the endpoint precision, never for a real subframe.
+            ticks = round(_number(duration * FPS, "录音选区帧数"))
+            uncertainty = math.ulp(1.) * shot["end"]
+            if shot["start"] > 0 and ticks > 0 and abs(duration - ticks / FPS) <= uncertainty:
+                duration = ticks / FPS
     _number(duration, "镜头时长")
-    if duration <= 0 or not math.isfinite(duration * FPS):
+    _number(duration * FPS, "镜头帧数")
+    if duration <= 0:
         raise ValueError("镜头时长必须大于0且形成有限帧数")
     visible = math.ceil(duration * FPS)
     requested = max(5, visible)

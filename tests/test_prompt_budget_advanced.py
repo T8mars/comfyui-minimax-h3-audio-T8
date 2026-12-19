@@ -3,6 +3,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+import torch
+
 from h3_audio_t8_pkg.prompt_budget_advanced import compile_prompt_budget
 
 
@@ -295,3 +298,80 @@ def test_prompt_budget_frontend_workflow_is_importable_and_documented():
     assert workflow["last_node_id"] == max(nodes)
     assert workflow["last_link_id"] == 0
     assert workflow["links"] == []
+
+
+@pytest.mark.parametrize("tokens", [
+    [1, 2, 3, 4, 5],
+    [[1, 2], [3, 4, 5]],
+    [[(1, 1.), (2, 1.)], [(3, 1.), (4, 1.), (5, 1.)]],
+    [[(i, 1., i) for i in range(5)]],
+    torch.tensor([[1, 2, 3, 4, 5]]),
+])
+def test_exact_budget_counts_all_id_sections_per_encoder(tokens):
+    class OtherClip:
+        def tokenize(self, text):
+            return {"a": tokens, "b": [[(6, 1.), (7, 1.)]]}
+
+    result = compile_prompt_budget(**_args(clip=OtherClip(), require_exact_token_count=True, token_limit=4))
+    report = json.loads(result[-1])
+    assert result[1:3] == (False, "ABSTAIN") and result[5] == 5
+    assert report["exact_token_count_per_encoder"] == {"a": 5, "b": 2}
+    assert report["findings"][0]["code"] == "token_budget_exceeded"
+
+
+@pytest.mark.parametrize("tokens", [
+    {"a": []},
+    {"a": [1, 2], "b": ["unknown"]},
+    {"a": [[(1, 1.)], ["unknown"]]},
+    {"a": torch.zeros((1, 4, 128))},
+    {"a": torch.tensor([[True, False]])},
+])
+def test_no_exact_claim_for_partial_or_unsupported_tokenization(tokens):
+    class OtherClip:
+        def tokenize(self, text):
+            return tokens
+
+    result = compile_prompt_budget(**_args(clip=OtherClip(), require_exact_token_count=True))
+    assert result[1:3] == (False, "ABSTAIN") and result[5] == -1
+    assert json.loads(result[-1])["token_count_method_for_limit"] == "planning_estimate"
+
+
+def test_exact_counts_skip_masks_but_keep_distinct_encoders():
+    class OtherClip:
+        def tokenize(self, text):
+            return {"input_ids": [1, 2], "attention_mask": [True, True], "second": [3, 4, 5]}
+
+    result = compile_prompt_budget(**_args(clip=OtherClip(), require_exact_token_count=True))
+    assert result[1] and result[5] == 3
+    assert json.loads(result[-1])["exact_token_count_per_encoder"] == {"input_ids": 2, "second": 3}
+
+
+@pytest.mark.parametrize("prompt", ["Привет мир", "مرحبا بالعالم", "Γειά σου", "éééééé"])
+def test_planning_estimate_does_not_drop_unicode_letters(prompt):
+    result = compile_prompt_budget(**_args(prompt=prompt, token_limit=1, media_assignments_json="[]"))
+    assert result[0] == prompt and result[4] > 1 and result[5] == -1
+    assert result[1:3] == (False, "ABSTAIN")
+
+
+def test_long_role_binding_is_audited_intact():
+    role = "角色" * 64 + "末尾不可截断"
+    data = [{"id": "a", "picture_ordinal": "1", "role": role}]
+    args = _args(prompt="", media_assignments_json=json.dumps(data))
+    result = compile_prompt_budget(**args)
+    assert role in result[0] and json.loads(result[-2])["assignments"][0]["role"] == role
+    args["character_limit"] = len(result[0]) - 1
+    over = compile_prompt_budget(**args)
+    assert over[0] == result[0] and over[1:3] == (False, "ABSTAIN")
+
+
+@pytest.mark.parametrize("data", [
+    '[{"id":"a","picture_ordinal":1.5}]',
+    '[{"id":"a","picture_ordinal":true}]',
+    '[{"id":"a","picture_ordinal":1,"audio_ordinal":-0.1}]',
+    '[{"id":"a","picture_ordinal":2,"picture_ordinal":1}]',
+    '{"subject_id":"a","picture_ordinal":1}',
+    '{"subjects":[],"assignments":[{"id":"a","picture_ordinal":1}]}',
+])
+def test_malformed_assignments_cannot_be_rounded_or_dropped(data):
+    with pytest.raises(ValueError):
+        compile_prompt_budget(**_args(media_assignments_json=data))

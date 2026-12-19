@@ -64,3 +64,21 @@ def test_non_strict_explicit_disconnected_tag_is_demoted_to_text():
     )
     assert prompt == "Use Video 3"
     assert len(warnings) == 1
+
+
+def test_hash_aliases_work_inside_angle_brackets_for_all_prompt_consumers():
+    raw = "以<Image #1>为首帧，< Video#2 >和<Audio #1>。"
+    expected = "以<Picture 1>为首帧，<Video 2>和<Audio 1>。"
+    assert canonicalize_media_tags(raw) == expected
+    assert canonicalize_media_tags(expected) == expected
+    actual, warnings = prepare_prompt(raw, {"pictures": 1, "videos": 2, "audios": 3}, source_audio_ordinal=3)
+    assert actual == expected.replace("Audio 1", "Audio 3") and not warnings
+    with pytest.raises(ValueError, match="Picture 2"):
+        prepare_prompt("<Picture #2>", {})
+
+
+def test_decimal_numbers_in_plain_prose_do_not_create_media_tags():
+    raw = "Video 2.5 seconds; Audio 1.25 speed. Picture 1."
+    expected = "Video 2.5 seconds; Audio 1.25 speed. <Picture 1>."
+    assert canonicalize_media_tags(raw) == expected
+    assert prepare_prompt(raw, {"pictures": 1, "videos": 1, "audios": 1}) == (expected, [])
