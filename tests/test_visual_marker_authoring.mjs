@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {createHash,webcrypto} from "node:crypto";
-import {addMarker,connectedFields,portableSHA256,readDraft,rgbSHA,setDraft} from "../web/visual_marker_editor.mjs";
+import {addMarker,connectedFields,portableSHA256,readDraft,previewSHA,rgbSHA,setDraft} from "../web/visual_marker_editor.mjs";
 import {DraftHistory,boxHandles,gestureMoved,hitMarker,renderMarkedRGBA,transformBox,validBox} from "../web/visual_marker_authoring.mjs";
 import {directSource,imageSource} from "../web/visual_marker_source.mjs";
 
@@ -39,7 +39,10 @@ test("LAN HTTP without WebCrypto preserves the identical float32 RGB binding",as
     const descriptor=Object.getOwnPropertyDescriptor(globalThis,"crypto"),pixels={width:2,height:1,data:new Uint8ClampedArray([3,9,128,255,23,11,255,255])};
     try{
         Object.defineProperty(globalThis,"crypto",{configurable:true,value:webcrypto});const expected=await rgbSHA(pixels);
+        const bound=await previewSHA(pixels,expected);
+        assert.notEqual(await previewSHA({width:1,height:2},expected),bound);
         Object.defineProperty(globalThis,"crypto",{configurable:true,value:undefined});assert.equal(await rgbSHA(pixels),expected);
+        assert.equal(await previewSHA(pixels,expected),bound);
     }finally{if(descriptor)Object.defineProperty(globalThis,"crypto",descriptor);else delete globalThis.crypto;}
 });
 test("suggested colors are distinct but same-color inputs remain legal",()=>{
@@ -141,4 +144,12 @@ test("LoadImage preserves official input/output/temp annotations and filename sp
     const g=graph(),n={},origin=load();connect(g,n,"image",origin);
     for(const type of ["input","output","temp"]){origin.widgets[0].value=`sub/ photo .png [${type}]`;
         assert.deepEqual(imageSource(n),{filename:" photo .png",subfolder:"sub",type});}
+});
+
+
+test("fractional endpoints rounded to the same pixel still render one column",()=>{
+    const tiny={width:3,height:4,data:new Uint8ClampedArray(48)};
+    const markers=[{color:"#ff0000",xyxy:[1/3,0,0.33333333333333337,1]}];
+    const result=renderMarkedRGBA(tiny,{markers},"render_rectangles",1);
+    assert.deepEqual([result.data[0],result.data[4],result.data[8]],[0,255,0]);
 });

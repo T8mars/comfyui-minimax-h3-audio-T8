@@ -1,6 +1,5 @@
 """Real Core CPU consumers; tiny random networks never qualify trained quality."""
 import asyncio
-import copy
 import importlib.util
 import json
 import os
@@ -319,7 +318,6 @@ def test_example_prompt_validates_against_actual_core_and_t8_input_schemas(monke
     import execution
     import nodes
     from comfy_extras import nodes_custom_sampler, nodes_minimax_h3
-    from h3_audio_t8_pkg.nodes import MiniMaxH3AudioConditioningT8, MiniMaxH3AVDecodeT8
     api = json.loads((Path(__file__).resolve().parents[1] /
                       'examples/workflows/99-sulphur3/S3_Corrector_T2VA_EXP_API.json').read_text('utf-8'))
     classes = asyncio.run(comfy_entrypoint().get_node_list())
@@ -443,3 +441,74 @@ def test_independent_implementation_matches_original_upstream_network_and_soft_c
     torch.testing.assert_close(actual, expected, atol=2e-6, rtol=2e-5)
     for a, b in zip(bound_residual(actual, velocity, .5, .001), upstream.bound_residual(expected, velocity, .5, .001)):
         torch.testing.assert_close(a, b, atol=2e-6, rtol=2e-5)
+
+
+def test_close_sigma_entries_keep_their_own_inclusive_window():
+    chosen = tiny_corrector()
+    sigmas = torch.tensor([1., .5, .4999997, .1, 0.])
+    args = packed_args(chosen, schedule=sigmas)
+    corrected = hook(chosen, start_step=1, end_step=1)
+    assert corrected(args) is not args["denoised"]
+    assert corrected({**args, "sigma": sigmas[2:3]}) is args["denoised"]
+    assert adapter._step_interval(.5, sigmas) == (1, float(sigmas[2]))
+    # The sampler may pass a single-precision sigma for a double schedule.
+    mixed = torch.tensor([1., .6, .2, 0.], dtype=torch.float64)
+    mid = packed_args(chosen, sigma=.6, schedule=mixed)
+    assert corrected(mid) is not mid["denoised"]
+
+
+@pytest.mark.parametrize("fault", ["trailing", "missing", "batch", "flat"])
+def test_bad_packing_fails_before_video_can_broadcast_into_another_batch(fault):
+    chosen = tiny_corrector()
+    args = packed_args(chosen)
+    if fault == "trailing":
+        args["denoised"] = torch.nn.functional.pad(args["denoised"], (0, 1))
+    elif fault == "missing":
+        args["input"] = args["input"][..., :-1]
+    elif fault == "batch":
+        args["denoised"] = args["denoised"].expand(2, -1, -1)
+    else:
+        args["input"] = args["input"].flatten(1)
+    with pytest.raises(ValueError, match="packed"):
+        hook(chosen)(args)
+
+
+def test_declared_extra_stream_is_preserved_after_video_and_audio():
+    chosen = tiny_corrector()
+    args = packed_args(chosen)
+    extra = torch.tensor([[[3., 4., 5.]]])
+    args["model"].latent_shapes.append(extra.shape)
+    for key in ("input", "denoised"):
+        args[key] = torch.cat([args[key], extra], dim=-1)
+    out = hook(chosen)(args)
+    assert torch.equal(out[..., -3:], extra)
+
+
+@pytest.mark.parametrize("key", ["input", "denoised", "caption"])
+def test_bad_values_rejected_even_if_custom_network_would_ignore_them(key, monkeypatch):
+    chosen = tiny_corrector()
+    args = packed_args(chosen)
+    tensor = args["cond"][0]["cross_attn"] if key == "caption" else args[key]
+    tensor.flatten()[0] = float("nan")
+    monkeypatch.setattr(chosen["network"], "forward", lambda *a: pytest.fail("invalid inputs reached network"))
+    with pytest.raises(ValueError, match="finite"):
+        hook(chosen)(args)
+
+
+def test_parameterless_post_cfg_network_delegates_and_preserves_provider_errors():
+    class Custom(torch.nn.Module):
+        def forward(self, video, velocity, sigma, following, caption):
+            return torch.ones_like(video)
+
+    chosen = tiny_corrector()
+    args = packed_args(chosen)
+    chosen["network"] = Custom()
+    fn = hook(chosen)
+    assert not torch.equal(fn(args), args["denoised"])
+
+    def broken(*args):
+        raise RuntimeError("external forward failed")
+
+    chosen["network"].forward = broken
+    with pytest.raises(RuntimeError, match="external forward failed"):
+        fn(args)

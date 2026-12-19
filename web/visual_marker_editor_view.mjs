@@ -1,5 +1,5 @@
 import { COLORS, addMarker, connectedFields, editMarker, normalizedBox, readDraft, removeMarker,
-    rgbSHA, setDraft, sourcePoint, validateSpec } from "./visual_marker_editor.mjs";
+    previewSHA, rgbSHA, setDraft, sourcePoint, validateSpec } from "./visual_marker_editor.mjs";
 import { DraftHistory, boxHandles, gestureMoved, hitMarker, renderMarkedRGBA, transformBox,
     validBox } from "./visual_marker_authoring.mjs";
 
@@ -343,10 +343,12 @@ export function openMarkerEditorView(node,{upstreamSource=()=>null,locateSource=
             // Backend IMAGE has no alpha: preview its actual RGB, not transparent
             // compositing against the editor background. RGB hash stays exact.
             for(let i=3;i<pixels.data.length;i+=4)pixels.data[i]=255;
-            const sha=await rgbSHA(pixels);
+            const rgb=await rgbSHA(pixels),sha=await previewSHA(pixels,rgb);
             if(disposed||epoch!==imageEpoch)return;
-            raw=pixels;sourceSHA=sha;if(!previewBaselineSHA)previewBaselineSHA=sha;canvas.width=raw.width;canvas.height=raw.height;draw();
-            say(`底图 ${raw.width}×${raw.height} · RGB ${sha.slice(0,16)}。运行时仍核对实际输入；EXIF／ICC／透明度或中间处理导致不同，请选择实际RGB结果，不要清除绑定。`);
+            // Opening an unchanged legacy preview must not create a dirty edit.
+            if(!previewBaselineSHA||previewBaselineSHA===rgb)previewBaselineSHA=sha;
+            raw=pixels;sourceSHA=sha;canvas.width=raw.width;canvas.height=raw.height;draw();
+            say(`底图 ${raw.width}×${raw.height} · 尺寸与RGB ${sha.slice(0,16)}。运行时仍核对实际输入；EXIF／ICC／透明度或中间处理导致不同，请选择实际RGB结果，不要清除绑定。`);
         }catch(error){if(!disposed&&epoch===imageEpoch)say(`读取失败：${error.message}${raw?"；保留上一张有效底图。":""}`);}
         finally{if(!disposed&&epoch===imageEpoch){loading=false;load.disabled=false;updateButtons();}}
     }

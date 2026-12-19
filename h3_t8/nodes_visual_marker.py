@@ -123,6 +123,9 @@ class MiniMaxH3VisualMarkerRelayConditioningEXPT8(io.ComfyNode):
         from .nodes_reference_package import RECIPE
         from .visual_marker_binding import POLICIES
         original = MiniMaxH3PromptRelayConditioningT8Advanced.define_schema()
+        # This adapter always inserts an image. Plain Relay's T2VA default
+        # cannot run here; keep its options and any explicit workflow choice.
+        next(item for item in original.inputs if item.id == "task_type").default = "auto"
         original.node_id = cls.__name__
         original.display_name = "H3 Marker · External Relay / 外置分段条件 (EXP/T8)"
         original.category = CATEGORY

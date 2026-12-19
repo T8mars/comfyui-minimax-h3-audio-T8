@@ -160,9 +160,18 @@ export async function rgbSHA(imageData) {
     for (let i=0,j=0;i<imageData.data.length;i+=4) {
         rgb[j++]=imageData.data[i]/255; rgb[j++]=imageData.data[i+1]/255; rgb[j++]=imageData.data[i+2]/255;
     }
+    return hexSHA(new Uint8Array(rgb.buffer));
+}
+
+// The old RGB digest alone cannot distinguish the same bytes in a different raster.
+export function previewSHA({width,height},rgbDigest) {
+    return hexSHA(new TextEncoder().encode(''+width+'x'+height+':'+rgbDigest));
+}
+
+async function hexSHA(data) {
     const bytes=globalThis.crypto?.subtle
-        ? new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256",rgb))
-        : await portableSHA256(new Uint8Array(rgb.buffer));
+        ? new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256",data))
+        : await portableSHA256(data);
     return [...bytes].map(b=>b.toString(16).padStart(2,"0")).join("");
 }
 

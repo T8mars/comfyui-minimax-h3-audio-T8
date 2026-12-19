@@ -147,3 +147,12 @@ def test_invalid_source_and_duplicate_json_never_rebind_the_workflow(editor):
     editor.get_by_text("撤销", exact=True).click()
     assert text.input_value() == original
     assert editor.evaluate("node.widgets[3].value") == ""
+
+
+def test_applied_source_binding_covers_dimensions_and_rgb(editor):
+    from hashlib import sha256
+
+    editor.get_by_text("应用并完成", exact=True).click()
+    pixels = sha256(bytes(800 * 450 * 3 * 4)).hexdigest()
+    expected = sha256(f"800x450:{pixels}".encode("ascii")).hexdigest()
+    assert editor.evaluate("node.widgets[3].value") == expected

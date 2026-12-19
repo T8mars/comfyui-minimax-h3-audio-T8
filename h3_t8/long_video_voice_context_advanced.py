@@ -36,8 +36,17 @@ def _load_json(value: str, name: str) -> Any:
     text = str(value or "").strip()
     if not text:
         return {} if name == "voice_bindings_json" else []
+
+    def unique_fields(pairs):
+        fields = {}
+        for key, item in pairs:
+            if key in fields:
+                raise ValueError(f"{name} contains duplicate field {key!r}")
+            fields[key] = item
+        return fields
+
     try:
-        return json.loads(text)
+        return json.loads(text, object_pairs_hook=unique_fields)
     except json.JSONDecodeError as error:
         raise ValueError(f"{name} is invalid JSON: {error}") from error
 
@@ -63,14 +72,18 @@ def _voice_bindings(value: str) -> dict[str, int]:
             raise ValueError("every voice binding needs a non-empty character_id")
         if character in result:
             raise ValueError(f"duplicate voice binding for {character}")
-        ordinal = int(raw_ordinal)
-        if not 1 <= ordinal <= 9:
-            raise ValueError(f"audio ordinal for {character} must be between 1 and 9")
+        try:
+            ordinal = int(raw_ordinal)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError(f"audio ordinal for {character} must be an integer between 1 and 9") from None
+        if (isinstance(raw_ordinal, bool) or not 1 <= ordinal <= 9
+                or (not isinstance(raw_ordinal, str) and raw_ordinal != ordinal)):
+            raise ValueError(f"audio ordinal for {character} must be an integer between 1 and 9")
         result[character] = ordinal
     return result
 
 
-def _dialogue_turns(value: str, total_frames: int) -> list[dict[str, Any]]:
+def _dialogue_turns(value: str, total_frames: int, duration: float) -> list[dict[str, Any]]:
     payload = _load_json(value, "dialogue_timeline_json")
     if isinstance(payload, Mapping) and "turns" in payload:
         payload = payload["turns"]
@@ -84,10 +97,18 @@ def _dialogue_turns(value: str, total_frames: int) -> list[dict[str, Any]]:
         text = str(raw.get("text", "") or "").strip()
         if not character or not text:
             raise ValueError(f"dialogue turn {index} needs character_id/speaker and text")
-        start_seconds = float(raw.get("start_seconds", -1.0))
-        end_seconds = float(raw.get("end_seconds", -1.0))
-        if not math.isfinite(start_seconds) or not math.isfinite(end_seconds):
-            raise ValueError(f"dialogue turn {index} times must be finite")
+        times = (raw.get("start_seconds"), raw.get("end_seconds"))
+        try:
+            start_seconds, end_seconds = map(float, times)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError(f"dialogue turn {index} times must be finite numbers") from None
+        if any(isinstance(time, bool) for time in times) or not (
+            math.isfinite(start_seconds) and math.isfinite(end_seconds)
+        ):
+            raise ValueError(f"dialogue turn {index} times must be finite numbers")
+        # Rounding may hide a negative start or an overrun of up to half a frame.
+        if not 0 <= start_seconds < end_seconds <= duration:
+            raise ValueError(f"dialogue turn {index} must satisfy 0 <= start < end <= total duration")
         start_frame = round(start_seconds * FPS)
         end_frame = round(end_seconds * FPS)
         if start_frame < 0 or end_frame <= start_frame or end_frame > total_frames:
@@ -117,6 +138,12 @@ def _segment_bounds(segment) -> tuple[int, int, int]:
     return start, stop, render_start
 
 
+def _boolean(value: object, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"{name} must be an explicit boolean")
+    return value
+
+
 def build_long_video_voice_context_plan(
     chain_id: str,
     total_duration_seconds: float,
@@ -130,6 +157,7 @@ def build_long_video_voice_context_plan(
 ) -> tuple[dict, str, str, bool, bool, str]:
     if cross_boundary_policy not in {"abstain", "duplicate_exact_text_exp"}:
         raise ValueError("cross_boundary_policy must be abstain or duplicate_exact_text_exp")
+    _boolean(first_shot_review_required, "first_shot_review_required")
     segments = build_long_video_chain_plan(
         chain_id,
         total_duration_seconds,
@@ -142,7 +170,7 @@ def build_long_video_voice_context_plan(
     )
     total_frames = sum(item.plan.final_frame_count for item in segments)
     bindings = _voice_bindings(voice_bindings_json)
-    turns = _dialogue_turns(dialogue_timeline_json, total_frames)
+    turns = _dialogue_turns(dialogue_timeline_json, total_frames, float(total_duration_seconds))
     missing_bindings = sorted({item["character_id"] for item in turns} - set(bindings))
     if missing_bindings:
         raise ValueError("missing voice binding(s): " + ", ".join(missing_bindings))
@@ -290,9 +318,9 @@ def release_long_video_voice_context_plan(
     expected = _hash({key: value for key, value in plan.items() if key != "plan_hash"})
     if plan_hash != expected:
         raise ValueError("voice context plan hash does not match its contents")
-    mechanically_ready = bool(plan.get("ready"))
-    review_required = bool(plan.get("first_shot_review_required"))
-    approved = bool(first_shot_approved)
+    mechanically_ready = _boolean(plan.get("ready"), "ready")
+    review_required = _boolean(plan.get("first_shot_review_required"), "first_shot_review_required")
+    approved = _boolean(first_shot_approved, "first_shot_approved")
     released = mechanically_ready and (approved or not review_required)
     prompts = [
         {"prompt": str(item.get("prompt", "")), "note": "released voice context plan"}

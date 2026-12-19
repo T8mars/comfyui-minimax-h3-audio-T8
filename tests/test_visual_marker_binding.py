@@ -163,3 +163,44 @@ def test_adapter_native_schema_and_execute_return_real_recipe_and_binding():
     info = MiniMaxH3VisualMarkerConditioningEXPT8.define_schema()
     assert info.is_experimental and len(info.outputs) == 8
     assert "prompt_recipe" in [x.id for x in info.inputs] and "prompt" not in [x.id for x in info.inputs]
+
+
+def test_pre_tokenize_digest_uses_native_canonicalized_media_tags():
+    from h3_audio_t8_pkg.visual_marker import digest
+    _, _, recipe = material()
+    aliased = prepare_marker_prompt(recipe.plan, "Look at Image #1.")[3]
+    out, clip, *_ = build(aliased)
+    receipt = out[-1]["text_recipe"].metadata["t8_visual_marker_binding"]
+    assert out[3] == clip.tokenize_calls[0][0] and out[3].startswith("Look at <Picture 1>.")
+    assert receipt["pre_tokenize_prompt_sha256"] == digest({"text": out[3]})
+
+
+def test_hybrid_binding_checks_the_live_qwen_list_after_keyframe_insertion():
+    clean, _, recipe = material()
+
+    class ReplacingClip(CountingClip):
+        def tokenize(self, prompt, **kwargs):
+            items = kwargs["minimax_ref_items"]
+            assert len(items) == 4 and "<Picture 4>" in prompt
+            items[3] = {"type": "image", "data": torch.zeros_like(items[3]["data"])}
+            return super().tokenize(prompt, **kwargs)
+
+    with pytest.raises(ValueError, match="Qwen pixels changed"):
+        build(recipe, first_frame=clean, last_frame=clean, other_images=[clean],
+              marker_position=2, clip=ReplacingClip())
+
+
+def test_split_rejects_diverging_vae_and_qwen_resize_geometry(monkeypatch):
+    from h3_audio_t8_pkg import conditioning
+    _, marked, recipe = material()
+    resize = conditioning._resize_reference_image
+
+    def cropped(image, *args):
+        resized, width, height = resize(image, *args)
+        if image is marked:
+            return resized[:, :, :-1], width - 1, height
+        return resized, width, height
+
+    monkeypatch.setattr(conditioning, "_resize_reference_image", cropped)
+    with pytest.raises(ValueError, match="dimensions differ"):
+        build(recipe, policy="clean_vae_marked_qwen")

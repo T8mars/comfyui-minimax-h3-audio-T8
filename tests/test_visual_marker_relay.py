@@ -1,6 +1,8 @@
 """Actual native temporal spans remain externally owned; tiny CPU encoders only."""
 import json
 
+import pytest
+
 from helpers import FakeAudioVAE, FakeVideoVAE
 from test_prompt_relay_advanced import NativeLikeFakeClip, _plan
 from test_visual_marker_binding import material
@@ -60,7 +62,6 @@ def test_manual_relay_marker_does_not_rewrite_external_plan_text():
 
 
 def test_derived_marker_plan_cannot_bless_noncanonical_or_arbitrary_text():
-    import pytest
     from h3_audio_t8_pkg.visual_marker_binding import bind_marker_relay_plan, insert_marker_reference
     _, _, recipe = material()
     plan, *_ = _plan(local_prompts="Walk once.")
@@ -83,3 +84,37 @@ def test_relay_split_is_explicit_and_new_schema_does_not_mutate_original():
     assert schema.is_experimental and len(schema.outputs) == 9 and len(original.outputs) == 7
     assert "prompt_recipe" in [item.id for item in schema.inputs]
     assert "prompt_recipe" not in [item.id for item in original.inputs]
+
+
+def test_new_marker_relay_default_accepts_its_required_picture_not_plain_t2va():
+    from h3_audio_t8_pkg.nodes_prompt_relay_advanced import MiniMaxH3PromptRelayConditioningT8Advanced
+    _, _, recipe = material()
+    plan, *_ = _plan(local_prompts="Walk once.")
+    schema = MiniMaxH3VisualMarkerRelayConditioningEXPT8.define_schema()
+    task = next(item for item in schema.inputs if item.id == "task_type")
+    result, _ = run(recipe, plan, task_type=task.default)
+    assert json.loads(result[-1])["native_picture_ordinal"] == 1
+    original = MiniMaxH3PromptRelayConditioningT8Advanced.define_schema()
+    plain = next(item for item in original.inputs if item.id == "task_type")
+    assert plain.default == "T2VA" and task.options == plain.options
+    with pytest.raises(ValueError, match="cannot include reference"):
+        run(recipe, plan, task_type="T2VA")
+
+
+@pytest.mark.parametrize("changed", ["prompt", "clean_image"])
+def test_relay_does_not_reuse_receipt_from_another_prompt_or_clean_image(changed):
+    from h3_audio_t8_pkg.visual_marker_binding import bind_marker_relay_plan, insert_marker_reference
+    clean, _, recipe = material("provided_marked")
+    plan, *_ = _plan(local_prompts="Walk once.")
+    policy = "clean_vae_marked_qwen"
+    result, _ = run(recipe, plan, reference_policy=policy, clean_image=clean)
+    receipt = json.loads(result[-1])
+    prompt = result[4]
+    if changed == "prompt":
+        plan, *_ = _plan(local_prompts="Wave once.")
+        prompt = prompt.replace("Walk once.", "Wave once.")
+    else:
+        clean = clean + .1
+    _, selected = insert_marker_reference(recipe, [], policy=policy, clean_image=clean, external_plan_text=True)
+    with pytest.raises(ValueError, match="prompt" if changed == "prompt" else "selection changed"):
+        bind_marker_relay_plan(plan, selected, receipt, prompt)

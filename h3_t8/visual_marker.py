@@ -5,6 +5,7 @@ identity recognition, voice ownership, or guaranteed marker removal.
 """
 from dataclasses import dataclass
 import hashlib
+from itertools import combinations
 import json
 import math
 
@@ -97,7 +98,7 @@ def parse_markers(raw, mode):
         coordinates = marker.get("xyxy")
         if coordinates is not None:
             if (type(coordinates) is not list or len(coordinates) != 4
-                    or any(type(x) not in (int, float) or not math.isfinite(x) for x in coordinates)
+                    or any(type(x) not in (int, float) for x in coordinates)
                     or not 0 <= coordinates[0] < coordinates[2] <= 1
                     or not 0 <= coordinates[1] < coordinates[3] <= 1):
                 raise ValueError("xyxy must be finite, nonempty normalized source-image coordinates")
@@ -137,8 +138,10 @@ def checked_image(image):
 
 def _pixel_box(coordinates, width, height):
     x0, y0, x1, y1 = coordinates
-    return [math.floor(x0 * width), math.floor(y0 * height),
-            min(width, math.ceil(x1 * width)), min(height, math.ceil(y1 * height))]
+    left, top = math.floor(x0 * width), math.floor(y0 * height)
+    # Distinct subpixel endpoints can multiply to the same integer in float64.
+    return [left, top, min(width, max(left + 1, math.ceil(x1 * width))),
+            min(height, max(top + 1, math.ceil(y1 * height)))]
 
 
 @dataclass(frozen=True)
@@ -166,11 +169,14 @@ def prepare_markers(image, markers_json, *, mode="render_rectangles", line_width
         raise ValueError("line_width must be an explicit 1..32 pixel integer")
     source = checked_image(image)
     before = tensor_record(source)
-    if (not isinstance(expected_source_sha256, str) or (expected_source_sha256 and
-            (len(expected_source_sha256) != 64 or expected_source_sha256 != before["sha256"]))):
+    width, height = int(source.shape[2]), int(source.shape[1])
+    # Existing workflows carry the original float32 RGB digest. New previews
+    # also bind the dimensions, so reshaping identical bytes cannot move boxes.
+    rgb = before["sha256"]
+    preview = hashlib.sha256(f"{width}x{height}:{rgb}".encode("ascii")).hexdigest()
+    if not isinstance(expected_source_sha256, str) or expected_source_sha256 not in ("", rgb, preview):
         raise ValueError("Editor preview and actual IMAGE differ; reload the correct source or explicitly clear the preview binding")
     marked = source.clone()
-    width, height = int(source.shape[2]), int(source.shape[1])
     pixels, warnings = [], []
     for marker in spec["markers"]:
         box = _pixel_box(marker["xyxy"], width, height) if marker["xyxy"] is not None else None
@@ -179,7 +185,7 @@ def prepare_markers(image, markers_json, *, mode="render_rectangles", line_width
                             else "unobserved" if box is None else "user_declared_not_detected"})
         if mode == "render_rectangles":
             x0, y0, x1, y1 = box
-            color = torch.tensor([int(marker["color_rgb"][i:i+2], 16) / 255. for i in (1, 3, 5)])
+            color = marked.new_tensor([int(marker["color_rgb"][i:i+2], 16) / 255. for i in (1, 3, 5)])
             stroke = min(line_width, x1 - x0, y1 - y0)
             marked[:, y0:min(y0+stroke, y1), x0:x1] = color
             marked[:, max(y1-stroke, y0):y1, x0:x1] = color
@@ -192,11 +198,12 @@ def prepare_markers(image, markers_json, *, mode="render_rectangles", line_width
     actors = [item for item in spec["markers"] if item["kind"] == "actor"]
     if len({item["color_rgb"] for item in actors}) < len(actors):
         warnings.append("Multiple actor markers share a color; rely on explicit descriptions/relations, not color alone")
-    for index, left in enumerate(spec["markers"]):
-        for right in spec["markers"][index+1:]:
-            a, b = left["xyxy"], right["xyxy"]
-            if a is not None and b is not None and min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[1], b[1]):
-                warnings.append(f"Overlapping markers may be ambiguous: {left['marker_id']}/{right['marker_id']}")
+    # Adjacent normalized rectangles can share a rendered column or row.
+    boxes, field = (pixels, "source_pixel_xyxy") if mode == "render_rectangles" else (spec["markers"], "xyxy")
+    for left, right in combinations(boxes, 2):
+        a, b = left[field], right[field]
+        if a is not None and b is not None and min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[1], b[1]):
+            warnings.append(f"Overlapping markers may be ambiguous: {left['marker_id']}/{right['marker_id']}")
     warnings.append("Soft 2D image guidance only; no hard trajectory, voice identity or marker-removal guarantee")
     if tensor_record(source) != before:
         raise ValueError("Input pixels changed during marker preparation")

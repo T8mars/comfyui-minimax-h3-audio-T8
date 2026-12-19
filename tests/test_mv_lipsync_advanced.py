@@ -5,6 +5,7 @@ from contextlib import nullcontext
 import hashlib
 import inspect
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -44,11 +45,6 @@ VOCAL_LOCK_V2_WORKFLOW_PATH = (
 VOCAL_LOCK_V3_WORKFLOW_PATH = (
     Path(__file__).resolve().parents[1]
     / "examples/workflows/24-mv-lipsync/"
-    "2026-09-01_H3_Local_MV_VocalLock_V3_Official_Ref2V_Turbo4_Advanced_EXP.json"
-)
-VOCAL_LOCK_V3_USER_WORKFLOW_PATH = (
-    Path(__file__).resolve().parents[3]
-    / "user/default/workflows/MiniMax H3 T8/24-mv-lipsync/"
     "2026-09-01_H3_Local_MV_VocalLock_V3_Official_Ref2V_Turbo4_Advanced_EXP.json"
 )
 
@@ -562,7 +558,21 @@ def test_vocal_lock_v3_workflow_adds_visual_contract_and_same_reference_prefix_c
     assert "恰好一名人物和一张人脸" in note_text
     assert "accepted只表示文件和合同已落盘" in note_text
     assert "32秒/5镜通过后才允许约90秒终验" in note_text
-    assert VOCAL_LOCK_V3_USER_WORKFLOW_PATH.read_text(encoding="utf-8") == VOCAL_LOCK_V3_WORKFLOW_PATH.read_text(encoding="utf-8")
+
+
+def test_installed_vocal_lock_v3_workflow_matches_repository():
+    custom_nodes = Path(__file__).resolve().parents[1].parent
+    if custom_nodes.name.casefold() == "custom_nodes":
+        core_root = custom_nodes.parent
+    elif os.environ.get("T8_TEST_COMFY_ROOT"):
+        core_root = Path(os.environ["T8_TEST_COMFY_ROOT"])
+    else:
+        pytest.skip("Deployment comparison requires a ComfyUI/custom_nodes installation")
+    installed = (
+        core_root / "user/default/workflows/MiniMax H3 T8/24-mv-lipsync"
+        / VOCAL_LOCK_V3_WORKFLOW_PATH.name
+    )
+    assert installed.read_text(encoding="utf-8") == VOCAL_LOCK_V3_WORKFLOW_PATH.read_text(encoding="utf-8")
 
 
 def test_renderer_runs_scenes_serially_resumes_and_muxes_master_song_once(
@@ -789,3 +799,81 @@ def test_implementation_has_no_network_client_or_submitted_prompt_queue():
     assert "urllib.request" not in source
     assert '"/prompt"' not in source
     assert "unload_all_models" not in source
+
+
+@pytest.mark.parametrize("seconds", [5.0, 7.0])
+def test_v1_rejects_stale_duration_before_acquiring_render_lock(monkeypatch, tmp_path, seconds):
+    _, plan = _plans(6.0)
+    monkeypatch.setattr(mv, "long_video_chain_root", lambda _chain: tmp_path)
+    monkeypatch.setattr(mv, "_exclusive_loop_lock", lambda _: pytest.fail("render started"))
+    with pytest.raises(ValueError, match="full_song.*144"):
+        mv.run_local_mv_in_node_loop(
+            object(), object(), object(), object(), torch.zeros((1, 32, 32, 3)),
+            _audio(seconds), plan, chain_id="stale", width=32, height=32, base_seed=1,
+            steps=4, shift_video=12, shift_audio=3, sampler_name="euler", scheduler="simple",
+            resume_existing=True, filename_prefix="test", bit_depth=8, crf=18, model_id="test",
+        )
+    assert not list(tmp_path.iterdir())
+
+
+def test_v1_stem_requires_same_frame_duration_not_same_sample_rate():
+    song = _audio(6)
+    plan = mv.build_mv_scene_plan(song, vocal_stem=_audio(6.01, 44100))[0]
+    assert plan["total_frames"] == 144
+    with pytest.raises(ValueError, match="vocal_stem.*144"):
+        mv.build_mv_scene_plan(song, vocal_stem=_audio(5, 44100))
+
+
+@pytest.mark.parametrize("rate", [0, -1, True, 8000.5])
+def test_mv_audio_rate_is_positive_and_integral(rate):
+    with pytest.raises(ValueError, match="sample_rate"):
+        mv.build_mv_scene_plan({**_audio(1), "sample_rate": rate}, manual_boundaries_json="[0.5]")
+
+
+def test_vocal_lock_rejects_nonfinite_samples_even_between_decimated_points():
+    song = _audio(6, 48000)
+    song["waveform"][..., 1] = torch.nan
+    with pytest.raises(ValueError, match="full_song.*finite"):
+        mv._validate_vocal_lock_audio_contract(song, _audio(6), 144)
+
+
+@pytest.mark.parametrize("rate", [44100, 11025])
+def test_vocal_activity_uses_pcm_clock_without_accumulated_hop_rounding(rate):
+    song = _audio(11, rate)
+    vocal = torch.zeros_like(song["waveform"])
+    vocal[..., 10 * rate:] = 0.1
+    plan = mv.build_mv_vocal_lock_scene_plan(
+        song, {**song, "waveform": vocal}, analysis_hop_ms=20, manual_boundaries_json="[10]",
+        vocal_active_ratio=1.0,
+    )[0]
+    assert [s["vocal_activity_ratio"] for s in plan["scenes"]] == [0, 1]
+    assert [s["performance_state"] for s in plan["scenes"]] == ["non_vocal", "vocal_active"]
+
+
+def test_non_hop_cut_never_leaks_vocals_into_previous_silent_scene():
+    song = _audio(4, 44100)
+    vocal = torch.zeros_like(song["waveform"])
+    cut = round(49 * 44100 / 24)
+    vocal[..., cut:] = 0.2
+    track = {**song, "waveform": vocal}
+    plan = mv.build_mv_vocal_lock_scene_plan(
+        song, track, analysis_hop_ms=500, manual_boundaries_json="[2.04]"
+    )[0]
+    assert [s["vocal_activity_ratio"] for s in plan["scenes"]] == [0, 1]
+    assert [s["performance_state"] for s in plan["scenes"]] == ["non_vocal", "vocal_active"]
+    assert plan["scenes"][0]["audio_activity_score"] == 0
+    parts = [mv._audio_window(track, s["start_frame"], s["frame_count"], name="vocal")["waveform"]
+             for s in plan["scenes"]]
+    assert parts[0].shape[-1] == cut
+    assert torch.equal(torch.cat(parts, dim=-1), vocal)
+
+
+def test_short_final_vocal_block_counts_only_its_actual_duration():
+    song = _audio(2.125)
+    vocal = torch.zeros_like(song["waveform"])
+    vocal[..., 16000:] = 0.2
+    plan = mv.build_mv_vocal_lock_scene_plan(
+        song, {**song, "waveform": vocal}, analysis_hop_ms=500,
+    )[0]
+    assert plan["scenes"][0]["vocal_activity_ratio"] == round(1000 / 17000, 6)
+    assert plan["scenes"][0]["performance_state"] == "non_vocal"

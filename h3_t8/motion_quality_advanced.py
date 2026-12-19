@@ -58,7 +58,7 @@ def _validate_h3_sigmas(sigmas: torch.Tensor, profile: str) -> torch.Tensor:
         raise ValueError("H3 sigmas contain NaN or Inf")
     if float(values.min()) < -1e-9 or float(values.max()) > 1.0 + 1e-9:
         raise ValueError("H3 Flow sigmas must stay inside the normalized [0, 1] range")
-    if abs(float(values[-1])) > 1e-9:
+    if float(values[-1]) != 0.0:
         raise ValueError("H3 sigma schedule must end at exactly zero")
     if not bool(torch.all(values[:-1] > values[1:])):
         raise ValueError("H3 sigmas must be strictly descending with no duplicate steps")
@@ -84,6 +84,12 @@ def _inverse_shift_sigma(sigmas: torch.Tensor, shift: float) -> torch.Tensor:
     if not bool(torch.isfinite(base).all()):
         raise ValueError("inverse sigma shift produced NaN or Inf")
     return base
+
+
+def _audio_clock(values: torch.Tensor, shift_video: float, shift_audio: float) -> torch.Tensor:
+    if not math.isfinite(shift_audio) or shift_audio <= 0.0:
+        raise ValueError("shift_audio must be finite and greater than zero")
+    return time_shift_sigma(values, shift_video, shift_audio)
 
 
 def _selected_intervals(
@@ -186,7 +192,7 @@ def build_av_sigma_tail_schedule(
         raise ValueError("schedule apply blocked: " + "; ".join(blockers))
 
     output = sigmas
-    inserted: list[dict[str, Any]] = []
+    inserted_after: list[int] = []
     if applied:
         counts = _balanced_insert_counts(extra_substeps, len(selected))
         counts_by_interval = dict(zip(selected, counts, strict=True))
@@ -202,19 +208,8 @@ def build_av_sigma_tail_schedule(
             start_base = base_sigmas[interval]
             end_base = base_sigmas[interval + 1]
             inserted_base = start_base + (end_base - start_base) * fractions
-            inserted_video_cpu = shift_sigma(inserted_base, shift_video)
-            inserted_video = inserted_video_cpu.to(device=sigmas.device, dtype=sigmas.dtype)
-            pieces.append(inserted_video)
-            inserted_audio_cpu = shift_sigma(inserted_base, shift_audio)
-            for local_index in range(count):
-                inserted.append(
-                    {
-                        "after_input_index": interval,
-                        "base_sigma": float(inserted_base[local_index]),
-                        "video_sigma": float(inserted_video_cpu[local_index]),
-                        "audio_sigma": float(inserted_audio_cpu[local_index]),
-                    }
-                )
+            pieces.append(shift_sigma(inserted_base, shift_video).to(sigmas))
+            inserted_after.extend([interval] * count)
         pieces.append(sigmas[-1:])
         output = torch.cat(pieces)
 
@@ -226,7 +221,18 @@ def build_av_sigma_tail_schedule(
     if input_cursor != values.numel():
         raise RuntimeError("internal error: output schedule did not preserve every original sigma knot")
 
-    audio_values = time_shift_sigma(output_values, shift_video, shift_audio)
+    # Report the knots that survived the output dtype conversion, not the ideal grid.
+    output_base = _inverse_shift_sigma(output_values, shift_video)
+    audio_values = _audio_clock(output_values, shift_video, shift_audio)
+    inserted = [
+        {
+            "after_input_index": interval,
+            "base_sigma": float(output_base[interval + offset]),
+            "video_sigma": float(output_values[interval + offset]),
+            "audio_sigma": float(audio_values[interval + offset]),
+        }
+        for offset, interval in enumerate(inserted_after, start=1)
+    ]
     actual_nfe = int(output_values.numel() - 1)
     original_nfe = int(values.numel() - 1)
     report = {
@@ -250,7 +256,7 @@ def build_av_sigma_tail_schedule(
         "selected_intervals": selected,
         "spacing": spacing,
         "requested_extra_substeps": int(extra_substeps),
-        "inserted_substeps": len(inserted) if applied else 0,
+        "inserted_substeps": len(inserted),
         "original_nfe": original_nfe,
         "actual_nfe": actual_nfe,
         "estimated_sampler_time_increase_percent": (
@@ -259,10 +265,10 @@ def build_av_sigma_tail_schedule(
         "all_original_knots_preserved": True,
         "input_schedule_sha256": _schedule_sha(values),
         "output_schedule_sha256": _schedule_sha(output_values),
-        "base_sigmas": [float(value) for value in _inverse_shift_sigma(output_values, shift_video)],
+        "base_sigmas": [float(value) for value in output_base],
         "video_sigmas": [float(value) for value in output_values],
         "audio_sigmas": [float(value) for value in audio_values],
-        "inserted_points": inserted if applied else [],
+        "inserted_points": inserted,
         "apply_blockers": blockers,
         "joint_av_forward_notice": (
             "Every added sigma is one additional full joint H3 audio-video DiT evaluation."
@@ -317,19 +323,20 @@ def build_av_sigma_same_nfe_schedule(
     output = sigmas
     if applied:
         base_sigmas = _inverse_shift_sigma(values, shift_video)
-        progress = 1.0 - base_sigmas
-        warped_progress = progress.clone()
-        selected = progress > start_progress
-        if bool(selected.any()):
-            normalized = (progress[selected] - start_progress) / (1.0 - start_progress)
-            warped_progress[selected] = start_progress + (1.0 - start_progress) * (
-                1.0 - torch.pow(1.0 - normalized, tail_power)
-            )
-        warped_base = 1.0 - warped_progress
-        warped_video = shift_sigma(warped_base, shift_video)
-        output = warped_video.to(device=sigmas.device, dtype=sigmas.dtype)
+        # Warp remaining base time directly: 1 - (1 - tiny) loses valid tail steps.
+        # A partial schedule may start inside the selected tail; keep that knot too.
+        span = 1.0 - start_progress
+        selected = base_sigmas < span
+        selected[0] = selected[-1] = False
+        warped_base = span * torch.pow(base_sigmas[selected] / span, tail_power)
+        warped_video = values.clone()
+        warped_video[selected] = shift_sigma(warped_base, shift_video)
+        output = warped_video.to(sigmas)
 
     output_values = _validate_h3_sigmas(output, "custom_strict")
+    if applied and torch.equal(output_values, values):
+        applied = False
+        output = sigmas
     original_nfe = int(values.numel() - 1)
     actual_nfe = int(output_values.numel() - 1)
     if actual_nfe != original_nfe:
@@ -338,7 +345,7 @@ def build_av_sigma_same_nfe_schedule(
         raise RuntimeError("internal error: same-NFE redistribution changed a schedule endpoint")
 
     output_base = _inverse_shift_sigma(output_values, shift_video)
-    audio_values = time_shift_sigma(output_values, shift_video, shift_audio)
+    audio_values = _audio_clock(output_values, shift_video, shift_audio)
     report = {
         "schema": "minimax_h3_av_sigma_same_nfe_redistribution_t8_v1",
         "status": "applied_exp" if applied else "report_only",
@@ -348,6 +355,8 @@ def build_av_sigma_same_nfe_schedule(
             if mode == "report_only"
             else "tail_power_is_identity"
             if not changes_schedule
+            else "no_interior_knot_changed"
+            if not applied
             else None
         ),
         "profile": profile,
@@ -390,6 +399,12 @@ def _compact_hash(value: Any) -> str:
     return hashlib.sha256(packed.encode("utf-8")).hexdigest()
 
 
+def _audit_int(value: Any, field: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"motion audit {field} must be an integer")
+    return value
+
+
 def build_motion_repair_plan(
     timeline: dict[str, Any],
     audit_report_json: str,
@@ -421,7 +436,7 @@ def build_motion_repair_plan(
         raise ValueError("audit_report_json must come from MiniMax H3 Motion Quality Audit")
     if not isinstance(audit.get("risk_ranges"), list):
         raise ValueError("motion audit report is missing risk_ranges")
-    if int(audit.get("risk_range_count", -1)) != len(audit["risk_ranges"]):
+    if _audit_int(audit.get("risk_range_count"), "risk_range_count") != len(audit["risk_ranges"]):
         raise ValueError("motion audit risk_range_count does not match risk_ranges")
     audit_fps = float(audit.get("fps", 0.0))
     timeline_fps = float(timeline.get("fps", 0.0))
@@ -431,7 +446,7 @@ def build_motion_repair_plan(
         )
 
     if audit_scope == "single_shot":
-        shot_index = int(single_shot_index)
+        shot_index = _audit_int(single_shot_index, "single_shot_index")
         if shot_index < 0 or shot_index >= len(timeline["shots"]):
             raise ValueError(
                 f"single_shot_index must be between 0 and {len(timeline['shots']) - 1}"
@@ -443,7 +458,7 @@ def build_motion_repair_plan(
         shot_index = None
         expected_frames = int(timeline["total_frames"])
         frame_offset = 0
-    audit_frames = int(audit.get("frame_count", -1))
+    audit_frames = _audit_int(audit.get("frame_count"), "frame_count")
     if audit_frames != expected_frames:
         raise ValueError(
             f"motion audit frame_count {audit_frames} does not match expected {expected_frames} "
@@ -457,17 +472,23 @@ def build_motion_repair_plan(
     for range_index, item in enumerate(audit["risk_ranges"]):
         if not isinstance(item, dict):
             raise ValueError(f"motion audit range {range_index} must be an object")
-        raw_start = int(item.get("raw_start_frame", -1))
-        raw_end = int(item.get("raw_end_frame", -1))
+        raw_start = _audit_int(item.get("raw_start_frame"), "raw_start_frame")
+        raw_end = _audit_int(item.get("raw_end_frame"), "raw_end_frame")
         if raw_start < 0 or raw_end < raw_start or raw_end >= audit_frames:
             raise ValueError(f"motion audit range {range_index} is outside the audited frames")
         if mapping_basis == "suggested_repair_window":
-            local_start = int(item.get("suggested_repair_start_frame", raw_start))
-            local_end = int(item.get("suggested_repair_end_frame", raw_end))
+            local_start = _audit_int(
+                item.get("suggested_repair_start_frame", raw_start), "suggested_repair_start_frame"
+            )
+            local_end = _audit_int(
+                item.get("suggested_repair_end_frame", raw_end), "suggested_repair_end_frame"
+            )
         else:
             local_start, local_end = raw_start, raw_end
         if local_start < 0 or local_end < local_start or local_end >= audit_frames:
             raise ValueError(f"motion audit mapped range {range_index} is invalid")
+        if local_start > raw_start or local_end < raw_end:
+            raise ValueError(f"motion audit repair window {range_index} must cover the raw risk range")
         global_start = frame_offset + local_start
         global_end = frame_offset + local_end
         mapped_indices = []
@@ -681,12 +702,14 @@ def _legal_repair_window(
     expanded_start = max(0, raw_start - context_frames)
     expanded_end = min(frame_count - 1, raw_end + context_frames)
     needed = expanded_end - expanded_start + 1
-    legal_lengths = [length for length in range(5, frame_count + 1, 17) if length >= needed]
-    if not legal_lengths:
+    length = 5 + 17 * ((needed - 5 + 16) // 17)
+    if length > frame_count:
         return expanded_start, expanded_end, False
-    length = legal_lengths[0]
+    # An even-length window centred on a floored midpoint can omit the last frame.
+    earliest = max(0, expanded_end + 1 - length)
+    latest = min(expanded_start, frame_count - length)
     center = (raw_start + raw_end) // 2
-    start = max(0, min(center - length // 2, frame_count - length))
+    start = max(earliest, min(center - length // 2, latest))
     return start, start + length - 1, True
 
 
@@ -726,7 +749,9 @@ def audit_motion_quality(
     if repair_context_frames < 0:
         raise ValueError("repair_context_frames cannot be negative")
 
-    masks = _prepare_masks(face_mask, frame_count, height, width)
+    masks = None
+    if roi_mode == "connected_mask":
+        masks = _prepare_masks(face_mask, frame_count, height, width)
     if roi_mode == "manual_static_roi":
         top, bottom, left, right = _manual_roi_bounds(
             height,
@@ -736,6 +761,8 @@ def audit_motion_quality(
             roi_width,
             roi_height,
         )
+        if bottom - top < 2 or right - left < 2:
+            raise ValueError("manual ROI must cover at least 2x2 pixels to measure sharpness")
     else:
         top, bottom, left, right = 0, height, 0, width
 
@@ -744,12 +771,9 @@ def audit_motion_quality(
     instability = [0.0, 0.0]
     previous = None
     previous_previous = None
-    previous_mask = None
     for frame_index in range(frame_count):
         gray = _frame_to_gray(frames[frame_index])[top:bottom, left:right]
-        mask = None
-        if masks is not None and roi_mode == "connected_mask":
-            mask = masks[frame_index, top:bottom, left:right]
+        mask = None if masks is None else masks[frame_index]
 
         grad_x = (gray[:, 1:] - gray[:, :-1]).abs()
         grad_y = (gray[1:, :] - gray[:-1, :]).abs()
@@ -760,21 +784,16 @@ def audit_motion_quality(
         )
 
         if previous is not None:
-            pair_mask = None
-            if mask is not None and previous_mask is not None:
-                pair_mask = mask * previous_mask
+            pair_mask = None if masks is None else mask * masks[frame_index - 1]
             motion.append(_weighted_mean((gray - previous).abs(), pair_mask))
-        if previous_previous is not None:
-            triple_mask = None
-            if mask is not None and previous_mask is not None:
-                triple_mask = mask * previous_mask
-            instability.append(
-                _weighted_mean((gray - 2.0 * previous + previous_previous).abs(), triple_mask)
-            )
+            if previous_previous is not None:
+                triple_mask = None if masks is None else pair_mask * masks[frame_index - 2]
+                instability.append(
+                    _weighted_mean((gray - 2.0 * previous + previous_previous).abs(), triple_mask)
+                )
 
         previous_previous = previous
         previous = gray
-        previous_mask = mask
 
     sharpness_tensor = torch.tensor(sharpness, dtype=torch.float64)
     motion_tensor = torch.tensor(motion, dtype=torch.float64)

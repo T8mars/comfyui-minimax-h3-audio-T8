@@ -552,6 +552,9 @@ def build_conditioning(
         prompt_primary_audio_ordinal=prompt_primary_audio_ordinal,
         strict=strict_prompt_tags,
     )
+    if marker_receipt is not None:
+        from .visual_marker_binding import seal_marker_receipt
+        marker_receipt = seal_marker_receipt(marker_receipt, conditioned_prompt)
 
     if keyframes and real_ref_blocks:
         hybrid_route = assert_hybrid_layout_contract()
@@ -628,7 +631,7 @@ def build_conditioning(
     if visual_marker_binding is not None:
         from .visual_marker_binding import verify_consumed_binding
         from .reference_package import canonical
-        verify_consumed_binding(visual_marker_binding, marker_receipt, real_ref_items)
+        verify_consumed_binding(visual_marker_binding, marker_receipt, ref_items if keyframes else real_ref_items)
         report_lines.append("visual_marker_binding=" + canonical(marker_receipt))
     if prepared_refs is not None:
         current_refs = prepared_reference_set.conditioning_inputs(video_vae, audio_vae)

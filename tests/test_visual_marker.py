@@ -161,3 +161,42 @@ def test_nodes_execute_without_model_or_detection_and_schema_has_distinct_output
         info = cls.define_schema()
         assert info.node_id == cls.__name__ and info.is_experimental
     assert len(NODES[1].define_schema().outputs) == 5
+
+
+def test_source_pixels_are_float32_even_with_a_lower_precision_torch_default():
+    image = source()
+    expected, _, report = prepare_markers(image, DEFAULT_MARKERS)
+    previous = torch.get_default_dtype()
+    try:
+        torch.set_default_dtype(torch.bfloat16)
+        actual, plan, _ = prepare_markers(image, DEFAULT_MARKERS)
+    finally:
+        torch.set_default_dtype(previous)
+    assert torch.equal(actual, expected)
+    assert plan.verify() == report
+
+
+def test_adjacent_boxes_warn_only_if_the_rendered_pixels_overlap():
+    spec = json.loads(DEFAULT_MARKERS)
+    spec["markers"][0]["xyxy"] = [0, 0, .5, 1]
+    spec["markers"][1].update(xyxy=[.5, 0, 1, 1], color="red")
+    for width in (95, 96):
+        marked, _, report = prepare_markers(source()[:, :, :width], json.dumps(spec), line_width=1)
+        overlap = [s for s in report["warnings"] if "Overlapping" in s]
+        assert bool(overlap) == (width == 95)
+        assert torch.equal(marked[0, 20, width // 2], torch.tensor([1., 48 / 255., 48 / 255.]))
+
+
+def test_out_of_range_integer_is_a_marker_coordinate_error_not_float_overflow():
+    spec = json.loads(DEFAULT_MARKERS)
+    spec["markers"][0]["xyxy"] = [0, 0, 10 ** 400, 1]
+    with pytest.raises(ValueError, match="xyxy"):
+        parse_markers(json.dumps(spec), "render_rectangles")
+
+
+def test_subpixel_rectangle_still_marks_a_pixel_when_both_endpoints_round_to_one():
+    spec = json.loads(DEFAULT_MARKERS)
+    spec["markers"][0]["xyxy"] = [1 / 3, 1 / 3, .33333333333333337, .33333333333333337]
+    marked, _, report = prepare_markers(torch.zeros(1, 3, 3, 3), json.dumps(spec))
+    assert report["pixel_rectangles"][0]["source_pixel_xyxy"] == [1, 1, 2, 2]
+    assert torch.equal(marked[0, 1, 1], torch.tensor([0., 223 / 255., 1.]))

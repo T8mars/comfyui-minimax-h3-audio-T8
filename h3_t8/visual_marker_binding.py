@@ -4,6 +4,9 @@ The existing native builder owns media ordering, VAE, text encoding and audio.
 Only the selected opt-in image is affected. No CLIP wrapper/global monkeypatch.
 """
 from dataclasses import dataclass
+import json
+
+import torch
 
 from .reference_package import canonical, tensor_record
 from .visual_marker import MarkerPromptRecipe, checked_image, compose_marker_text, digest
@@ -88,6 +91,8 @@ def marker_image_inputs(binding, original, vae_rgb, width, height, size_mode, re
     qwen_rgb = vae_rgb
     if binding.policy == "clean_vae_marked_qwen":
         qwen_rgb, _, _ = resize(binding.recipe.plan.marked_image, width, height, size_mode)
+        if qwen_rgb.shape != vae_rgb.shape:
+            raise ValueError("Resized marker Qwen/VAE dimensions differ; expected aligned reference images")
     observed = {"policy": binding.policy, "plan_sha256": record["sha256"],
                 "recipe_sha256": binding.recipe.sha256,
                 "actual_raw_image_index": binding.raw_image_index,
@@ -124,19 +129,27 @@ def bind_native_prompt(binding, observed, keyframe_count, native_prompt):
                "manual_original": binding.recipe.mode == "manual_original",
                "text_owner": "external_compiled_plan_plus_static_legend" if binding.external_plan_text else "marker_prompt_recipe",
                "actions_appended_as_global": not binding.external_plan_text and binding.recipe.mode == "generated",
-               "pre_tokenize_prompt_sha256": digest({"text": full}),
                "static_legend": legend, "one_off_actions": actions,
                "new_native_text_encoding": True, "old_embedding_modified": False}
-    receipt["binding_sha256"] = digest(receipt)
     return full, receipt
 
 
-def verify_consumed_binding(binding, receipt, real_ref_items):
+def seal_marker_receipt(receipt, conditioned_prompt):
+    """Bind the exact text sent to tokenize, after native media-tag normalization."""
+    sealed = {**receipt, "pre_tokenize_prompt_sha256": digest({"text": conditioned_prompt})}
+    sealed["binding_sha256"] = digest(sealed)
+    return sealed
+
+
+def verify_consumed_binding(binding, receipt, ref_items):
     binding.verify()
     if digest({k: v for k, v in receipt.items() if k != "binding_sha256"}) != receipt["binding_sha256"]:
         raise ValueError("Marker binding receipt changed during native encoding")
-    item = real_ref_items[binding.raw_image_index - 1]
-    if item["type"] != "image" or tensor_record(item["data"].detach().cpu()) != receipt["actual_qwen_rgb"]:
+    # The tokenizer sees a separate list prefixed with any first/last frames.
+    index = receipt["native_picture_ordinal"] - 1
+    item = ref_items[index] if 0 <= index < len(ref_items) else None
+    if (not isinstance(item, dict) or item.get("type") != "image" or not torch.is_tensor(item.get("data"))
+            or tensor_record(item["data"].detach().cpu()) != receipt["actual_qwen_rgb"]):
         raise ValueError("Actual marker Qwen pixels changed during encoding")
 
 
@@ -156,7 +169,8 @@ def bind_marker_relay_plan(plan, binding, receipt, conditioned_prompt):
         raise ValueError("Marker Relay binding receipt changed")
     ordinal = receipt["keyframe_picture_count"] + binding.raw_image_index
     if (ordinal != receipt["native_picture_ordinal"] or receipt["recipe_sha256"] != binding.recipe.sha256
-            or receipt["policy"] != binding.policy or receipt["actual_raw_image_index"] != binding.raw_image_index):
+            or receipt["policy"] != binding.policy or receipt["actual_raw_image_index"] != binding.raw_image_index
+            or receipt["source_vae_rgb"] != json.loads(binding.identity_json)["vae_source"]):
         raise ValueError("Marker Relay recipe/media selection changed")
     _, legend, _ = compose_marker_text(binding.recipe, actual_picture_ordinal=ordinal)
     expected = original["compiled_prompt"]
@@ -164,6 +178,9 @@ def bind_marker_relay_plan(plan, binding, receipt, conditioned_prompt):
         expected += ("\n\n" if expected else "") + legend
     if expected != conditioned_prompt:
         raise ValueError("Marker Relay compiled text changed beyond its exact static legend; use canonical connected media tags")
+    if (receipt["text_owner"] != "external_compiled_plan_plus_static_legend"
+            or receipt["pre_tokenize_prompt_sha256"] != digest({"text": conditioned_prompt})):
+        raise ValueError("Marker Relay receipt belongs to a different prompt or text owner")
     derived = dict(original)
     derived.pop("plan_hash")
     derived["compiled_prompt"] = expected

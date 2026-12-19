@@ -120,7 +120,8 @@ class MiniMaxH3AVSigmaTailSubdivisionT8Advanced(io.ComfyNode):
                     "accept_turbo_schedule_ood",
                     default=False,
                     tooltip=(
-                        "Required before adding untrained intermediate times to an 8-step Turbo schedule."
+                        "Acknowledge experimental Turbo times to suppress the warning. "
+                        "Only apply_exp with extra steps changes the schedule."
                     ),
                     advanced=True,
                 ),
@@ -178,7 +179,8 @@ class MiniMaxH3AVSigmaSameNFERedistributionT8Advanced(io.ComfyNode):
             description=(
                 "Default-off causal-control schedule. It keeps the exact joint AV model-call "
                 "count and endpoints while optionally redistributing existing base-flow times. "
-                "Turbo dual-clock validation uses eight steps and requires explicit OOD consent."
+                "Turbo uses an eight-step baseline. Unacknowledged experimental times "
+                "trigger a warning, not a block."
             ),
             category=CATEGORY,
             inputs=[

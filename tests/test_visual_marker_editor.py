@@ -36,3 +36,15 @@ def test_overlapping_same_color_actors_warn_without_banning_shared_target():
     _, _, report = prepare_markers(torch.zeros(1, 32, 64, 3), json.dumps(spec))
     assert any("share a color" in message for message in report["warnings"])
     assert any("Overlapping" in message for message in report["warnings"])
+
+
+def test_editor_binds_raster_dimensions_even_when_rgb_byte_order_matches():
+    import hashlib
+
+    source = torch.zeros((1, 32, 64, 3))
+    old = tensor_record(source)["sha256"]
+    binding = hashlib.sha256(f"64x32:{old}".encode("ascii")).hexdigest()
+    _, _, report = prepare_markers(source, DEFAULT_MARKERS, expected_source_sha256=binding)
+    assert report["editor_preview_source_verified"]
+    with pytest.raises(ValueError, match="preview and actual IMAGE differ"):
+        prepare_markers(source.reshape(1, 64, 32, 3), DEFAULT_MARKERS, expected_source_sha256=binding)

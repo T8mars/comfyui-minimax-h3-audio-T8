@@ -82,8 +82,9 @@ export function renderMarkedRGBA(source,spec,mode,lineWidth) {
         const hex=COLORS[marker.color?.toLowerCase()]??marker.color;
         if(!/^#[0-9a-f]{6}$/i.test(hex??""))throw Error(`${marker.marker_id} 颜色无效。`);
         const rgb=[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16));
-        const p=marker.xyxy,[l,t,r,b]=[Math.floor(p[0]*width),Math.floor(p[1]*height),
-            Math.min(width,Math.ceil(p[2]*width)),Math.min(height,Math.ceil(p[3]*height))];
+        const p=marker.xyxy,l=Math.floor(p[0]*width),t=Math.floor(p[1]*height);
+        const r=Math.min(width,Math.max(l+1,Math.ceil(p[2]*width)));
+        const b=Math.min(height,Math.max(t+1,Math.ceil(p[3]*height)));
         const stroke=Math.min(lineWidth,r-l,b-t);
         const band=(x0,y0,x1,y1)=>{for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++){
             const i=(y*width+x)*4;data[i]=rgb[0];data[i+1]=rgb[1];data[i+2]=rgb[2];}};

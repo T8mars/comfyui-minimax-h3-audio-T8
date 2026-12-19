@@ -113,6 +113,20 @@ def test_two_tail_insertions_keep_audio_clock_monotonic_and_report_exact_nfe():
     assert audio_sigmas[-1].item() == 0.0
 
 
+def test_tail_insertions_report_returned_knots_after_dtype_rounding():
+    sigmas = native_flow_sigmas(8, 12.0).half()
+    output, nfe, text = _build_schedule(
+        sigmas, mode="apply_exp", extra_substeps=3, tail_intervals=2,
+        accept_turbo_schedule_ood=True,
+    )
+    report = json.loads(text)
+    assert nfe == 11 and report["video_sigmas"] == output.tolist()
+    assert [point["after_input_index"] for point in report["inserted_points"]] == [6, 7, 7]
+    for index, point in zip([7, 9, 10], report["inserted_points"], strict=True):
+        for clock in ("base", "video", "audio"):
+            assert point[f"{clock}_sigma"] == report[f"{clock}_sigmas"][index]
+
+
 def test_turbo_apply_warns_on_ood_and_requires_exact_eight_step_input(caplog):
     sigmas = native_flow_sigmas(8, 12.0)
     output, nfe, text = _build_schedule(sigmas, mode='apply_exp', extra_substeps=1)
@@ -168,6 +182,48 @@ def _build_same_nfe(sigmas, **overrides):
     }
     values.update(overrides)
     return build_av_sigma_same_nfe_schedule(sigmas, **values)
+
+
+@pytest.mark.parametrize("builder", [_build_schedule, _build_same_nfe])
+def test_dual_clocks_reject_nonpositive_audio_shift_and_nonzero_endpoint(builder):
+    with pytest.raises(ValueError, match="shift_audio"):
+        builder(torch.tensor([0.8, 0.4, 0.0]), profile="custom_strict", shift_audio=0.0)
+    with pytest.raises(ValueError, match="end at exactly zero"):
+        builder(torch.tensor([0.8, 0.4, 1e-11]), profile="custom_strict")
+
+
+def test_same_nfe_partial_schedule_warps_only_interior_points():
+    sigmas = torch.tensor([0.75, 0.5, 0.25, 0.0], dtype=torch.float64)
+    original = sigmas.clone()
+    output, nfe, text = _build_same_nfe(
+        sigmas, mode="apply_exp", profile="custom_strict", shift_video=1.0,
+        start_progress=0.0, tail_power=2.0,
+    )
+    assert nfe == 3 and json.loads(text)["applied"] is True
+    assert torch.equal(sigmas, original)
+    assert output.tolist() == [0.75, 0.25, 0.0625, 0.0]
+
+
+def test_same_nfe_preserves_unselected_prefix_and_resolvable_small_tail():
+    sigmas = torch.tensor([1.0, 0.9, 0.55, 1e-5, 0.0], dtype=torch.float64)
+    output, nfe, _ = _build_same_nfe(
+        sigmas, mode="apply_exp", profile="custom_strict", shift_video=1.0,
+        start_progress=0.5, tail_power=5.0,
+    )
+    assert nfe == 4 and torch.equal(output[:3], sigmas[:3])
+    assert output[-2].item() == pytest.approx(0.5 * (2e-5)**5, abs=0.0, rel=1e-12)
+
+
+def test_same_nfe_no_interior_change_is_not_reported_as_applied():
+    sigmas = native_flow_sigmas(8, 12.0)
+    output, nfe, text = _build_same_nfe(
+        sigmas, mode="apply_exp", start_progress=0.99, accept_turbo_schedule_ood=True,
+    )
+    report = json.loads(text)
+    assert nfe == 8 and output is sigmas
+    assert report["applied"] is False and report["noop_reason"]
+    assert report["all_original_knots_preserved"] is True
+    assert report["input_schedule_sha256"] == report["output_schedule_sha256"]
 
 
 def test_same_nfe_report_only_is_exact_identity_and_reports_causal_contract():
@@ -329,6 +385,47 @@ def test_motion_audit_manual_roi_and_connected_mask_are_strict():
         )
 
 
+def test_motion_audit_only_uses_pixels_common_to_all_three_instability_frames():
+    frames = torch.zeros((5, 4, 4, 1))
+    frames[0, :, 2:] = 1.0
+    masks = torch.ones((5, 4, 4))
+    masks[0, :, 2:] = 0.0
+    risk, _, _, text = _audit(frames, roi_mode="connected_mask", face_mask=masks)
+    assert risk is False
+    assert json.loads(text)["per_frame"][2]["temporal_instability_proxy"] == 0.0
+    frames[0, :, :2] = 0.5
+    risk, _, _, text = _audit(frames, roi_mode="connected_mask", face_mask=masks)
+    assert risk is True
+    assert json.loads(text)["per_frame"][2]["temporal_instability_proxy"] == 0.5
+
+
+@pytest.mark.parametrize("roi_mode", ["full_frame", "manual_static_roi"])
+def test_motion_audit_ignores_inactive_mask_input(roi_mode):
+    frames = torch.zeros((5, 16, 16, 3))
+    assert _audit(frames, roi_mode=roi_mode, face_mask=torch.zeros(16, 16)) == _audit(
+        frames, roi_mode=roi_mode,
+    )
+
+
+def test_motion_audit_too_narrow_roi_has_a_geometry_error_not_a_json_error():
+    with pytest.raises(ValueError, match="ROI.*2x2"):
+        _audit(torch.zeros((5, 16, 16, 3)), roi_mode="manual_static_roi", roi_width=0.01)
+
+
+@pytest.mark.parametrize("context", [0, 4])
+def test_even_repair_window_covers_both_inclusive_edges_and_context(context):
+    frames = torch.zeros((78, 2, 2, 1))
+    start, stop = 10 + context, 30 - context
+    frames[start:stop:2] = 1.0
+    frames[start + 1:stop:2] = 0.25
+    _, count, ranges, _ = _audit(frames, repair_context_frames=context)
+    assert count == 1
+    window = json.loads(ranges)[0]
+    assert (window["raw_start_frame"], window["raw_end_frame"]) == (start, stop + 1)
+    assert window["suggested_length_is_17n_plus_5"] is True
+    assert (window["suggested_repair_start_frame"], window["suggested_repair_end_frame"]) == (10, 31)
+
+
 def _motion_timeline():
     return build_studio_timeline(
         "motion_repair_test",
@@ -479,6 +576,25 @@ def test_motion_repair_plan_rejects_wrong_scope_dimensions_and_malformed_ranges(
                 ],
             ),
         )
+
+
+def test_motion_repair_plan_cannot_move_an_audited_risk_into_another_shot():
+    timeline = _motion_timeline()
+    audit = _audit_report(44, [{
+        "raw_start_frame": 22, "raw_end_frame": 23,
+        "suggested_repair_start_frame": 0, "suggested_repair_end_frame": 21,
+    }])
+    with pytest.raises(ValueError, match="cover"):
+        _repair_plan(timeline, audit)
+    plan, count, _, _ = _repair_plan(timeline, audit, mapping_basis="raw_risk_range")
+    assert count == 1 and plan["selected_indices"] == [1]
+
+
+@pytest.mark.parametrize("start", [True, 21.9])
+def test_motion_repair_plan_never_truncates_audit_frame_numbers(start):
+    audit = _audit_report(44, [{"raw_start_frame": start, "raw_end_frame": 22}])
+    with pytest.raises(ValueError, match="raw_start_frame"):
+        _repair_plan(_motion_timeline(), audit, mapping_basis="raw_risk_range")
 
 
 def test_new_node_schemas_are_default_off_and_appendable():

@@ -1,4 +1,4 @@
-"""Verify archived schemas plus only the explicitly reviewed optional inputs."""
+"""Verify archived schemas plus only explicitly reviewed differences."""
 from copy import deepcopy
 
 
@@ -28,10 +28,43 @@ COMPOSE_DESCRIPTION_SUFFIX = (
 )
 
 
+# Exact old/new pairs, not a blanket exemption for descriptions or defaults.
+# The marker-specific entry always supplies an image; plain Relay stays T2VA.
+REVIEWED_FIELDS = {
+    "MiniMaxH3VisualMarkerRelayConditioningEXPT8": (
+        ("input", "required", "task_type", 1, "default"), "T2VA", "auto",
+    ),
+    "MiniMaxH3AVSigmaTailSubdivisionT8Advanced": (
+        ("input", "required", "accept_turbo_schedule_ood", 1, "tooltip"),
+        "Required before adding untrained intermediate times to an 8-step Turbo schedule.",
+        "Acknowledge experimental Turbo times to suppress the warning. "
+        "Only apply_exp with extra steps changes the schedule.",
+    ),
+    "MiniMaxH3AVSigmaSameNFERedistributionT8Advanced": (
+        ("description",),
+        "Default-off causal-control schedule. It keeps the exact joint AV model-call "
+        "count and endpoints while optionally redistributing existing base-flow times. "
+        "Turbo dual-clock validation uses eight steps and requires explicit OOD consent.",
+        "Default-off causal-control schedule. It keeps the exact joint AV model-call "
+        "count and endpoints while optionally redistributing existing base-flow times. "
+        "Turbo uses an eight-step baseline. Unacknowledged experimental times "
+        "trigger a warning, not a block.",
+    ),
+}
+
+
 def assert_compatible(earlier, later):
     old = earlier.GET_NODE_INFO_V1()
     got = deepcopy(later.GET_NODE_INFO_V1())
     node_id = earlier.define_schema().node_id
+    if node_id in REVIEWED_FIELDS:
+        path, before, after = REVIEWED_FIELDS[node_id]
+        previous, current = old, got
+        for key in path[:-1]:
+            previous, current = previous[key], current[key]
+        assert previous[path[-1]] == before, (node_id, path)
+        assert current[path[-1]] == after, (node_id, path)
+        current[path[-1]] = before
     expected = APPENDED.get(node_id, {})
     if expected:
         old_optional = old["input"].get("optional", {})

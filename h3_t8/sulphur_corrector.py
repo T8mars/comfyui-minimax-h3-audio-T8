@@ -132,9 +132,14 @@ def _schedule(value):
     return value.detach().to(device='cpu', dtype=torch.float64)
 
 
-def _step_interval(sigma, sigmas):
+def _step_interval(sigma, sigmas, sigma_dtype=torch.float64):
     values = _schedule(sigmas)
-    index = int((values[:-1] >= sigma - 1e-6).sum()) - 1
+    starts = values[:-1]
+    # A fixed epsilon can skip a real short interval. Prefer exact matches;
+    # only round for a sampler that actually passed a lower-precision sigma.
+    if sigma_dtype.is_floating_point and sigma_dtype != values.dtype and not (starts == sigma).any():
+        starts = starts.to(dtype=sigma_dtype)
+    index = int((starts >= sigma).sum()) - 1
     index = max(0, min(index, values.numel() - 2))
     return index, float(values[index + 1])
 
@@ -168,13 +173,20 @@ class CorrectorPostCFG:
         if schedule is None:
             log.warning('H3 Corrector skipped: sampler did not provide sample_sigmas; connect optional sigmas')
             return denoised
-        index, following = _step_interval(s, schedule)
+        index, following = _step_interval(s, schedule, sigma.dtype)
         if index < self.start_step or (self.end_step >= 0 and index > self.end_step):
             return denoised
         shapes = getattr(args['model'], 'latent_shapes', None)
         if not shapes or len(shapes) < 2:
             raise ValueError('H3 Corrector requires packed audio+video latent_shapes from the sampler')
-        video = comfy.utils.unpack_latents(args['input'], shapes)[0]
+        # Core unpacks against the live batch. Its unpacker otherwise discards
+        # trailing data and mismatched batches can silently broadcast.
+        noisy = args['input']
+        if (not isinstance(noisy, torch.Tensor) or not isinstance(denoised, torch.Tensor)
+                or noisy.ndim != 3 or noisy.shape[1] != 1 or noisy.shape != denoised.shape
+                or noisy.shape[2] != sum(math.prod(shape[1:]) for shape in shapes)):
+            raise ValueError('Corrector needs matching packed [B,1,N] input and prediction for latent_shapes')
+        video = comfy.utils.unpack_latents(noisy, shapes)[0]
         prediction = comfy.utils.unpack_latents(denoised, shapes)[0]
         caption = next((c['cross_attn'] for c in (args.get('cond') or [])
                         if c.get('cross_attn') is not None), None)
@@ -184,16 +196,26 @@ class CorrectorPostCFG:
             caption = caption.expand(video.shape[0], -1, -1)
         # Some or all Core-owned layers can be offloaded. The sampler's
         # live prediction selects the execution device, not a parameter.
-        device = denoised.device if self._uses_core_cast else next(self.network.parameters()).device
+        device = denoised.device
+        if not self._uses_core_cast:
+            # Parameterless providers can own buffers, or run on the input device.
+            for member in ('parameters', 'buffers'):
+                owner = next(iter(getattr(self.network, member, lambda: ())()), None)
+                if owner is not None:
+                    device = owner.device
+                    break
         if device.type == 'meta':
             raise RuntimeError('Corrector weights have not been loaded from disk')
         z = video.to(device=device, dtype=torch.float32)
         velocity = (prediction.to(device=device, dtype=torch.float32) - z) / s
+        caption = caption.to(device=device, dtype=torch.float32)
+        if not (torch.isfinite(z).all() & torch.isfinite(velocity).all() & torch.isfinite(caption).all()):
+            raise ValueError('Corrector requires finite video, velocity and caption states')
         # Match the original precision contract even inside a caller's CPU
         # autocast scope: FP32 CPU, FP32 weights with BF16 CUDA operations.
         autocast = torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == 'cuda')
         with torch.no_grad(), autocast:
-            raw = self.network(z, velocity, s, following, caption.to(device=device, dtype=torch.float32))
+            raw = self.network(z, velocity, s, following, caption)
         if raw.shape != video.shape or not torch.isfinite(raw).all():
             raise ValueError('Corrector returned a mismatched shape or nonfinite residual')
         applied, ratio = bound_residual(raw, velocity, self.budget_fraction, self.velocity_floor)

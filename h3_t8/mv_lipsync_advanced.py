@@ -15,9 +15,9 @@ import torch
 
 import comfy.model_management
 
-from .audio_ops import decode_av_latent, trim_av_output
+from .audio_ops import decode_av_latent, trim_av_output, validated_pcm
 from .conditioning import build_conditioning
-from .core import FPS, MIN_TRAINED_FRAMES, align_frame_count, validate_audio
+from .core import FPS, MIN_TRAINED_FRAMES, align_frame_count
 from .long_video_delivery import (
     _cleanup_temporary,
     _mux_video_with_raw_audio,
@@ -120,26 +120,48 @@ def _manual_boundary_frames(value: str, total_frames: int) -> list[int]:
     return sorted(frames)
 
 
-def _block_rms(waveform: torch.Tensor, sample_rate: int, hop_ms: int) -> torch.Tensor:
-    # Audio normally arrives on CPU. Work on one detached mono copy only and cap the
-    # analysis rate; the original full-rate waveform remains authoritative for rendering.
-    mono = waveform[0].detach().float().mean(dim=0).cpu()
-    stride = max(1, int(sample_rate) // 8000)
-    mono = mono[::stride]
-    analysis_rate = float(sample_rate) / stride
-    hop = max(1, round(analysis_rate * int(hop_ms) / 1000.0))
-    block_count = max(1, math.ceil(int(mono.numel()) / hop))
-    padded = torch.nn.functional.pad(mono, (0, block_count * hop - int(mono.numel())))
-    return padded.reshape(block_count, hop).square().mean(dim=1).sqrt()
+def _mv_audio(audio, name: str, total_frames: int | None = None):
+    waveform, rate = validated_pcm(audio, name)
+    frames = max(1, round(int(waveform.shape[-1]) / rate * FPS))
+    if total_frames is not None and frames != total_frames:
+        raise ValueError(
+            f"{name} resolves to {frames} frames at {FPS}fps but the MV scene plan "
+            f"requires {total_frames}; align both audio inputs with the scene plan before rendering"
+        )
+    if not torch.isfinite(torch.stack(torch.aminmax(waveform.detach()))).all():
+        raise ValueError(f"{name} samples must be finite")
+    return waveform, rate, frames
+
+
+def _block_rms(
+    waveform: torch.Tensor, sample_rate: int, hop_ms: int,
+    start_frame: int = 0, end_frame: int | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    # Cut at the same absolute PCM ticks as _audio_window. A block straddling
+    # a manual scene cut must never assign the next singer to the silent scene.
+    start = round(start_frame * sample_rate / FPS)
+    stop = None if end_frame is None else round(end_frame * sample_rate / FPS)
+    audio = waveform[0, :, start:stop].detach().float().cpu()
+    samples = audio.shape[-1]
+    if not samples:
+        return torch.empty(0), torch.empty(0, dtype=torch.long)
+    # Compute each hop from the original clock, not a rounded decimated hop.
+    # Weight the final partial block by its actual number of samples.
+    step = max(1000, sample_rate * int(hop_ms))
+    starts = torch.arange(0, samples * 1000, step, dtype=torch.long) // 1000
+    lengths = torch.diff(starts, append=starts.new_tensor([samples]))
+    power = audio[0].square()
+    for channel in audio[1:]:
+        power.addcmul_(channel, channel)
+    power.div_(audio.shape[0])
+    return torch.segment_reduce(power, "mean", lengths=lengths).sqrt(), lengths
 
 
 def _candidate_scores(
-    waveform: torch.Tensor,
-    sample_rate: int,
+    rms: torch.Tensor,
     hop_ms: int,
     total_frames: int,
 ) -> dict[int, float]:
-    rms = _block_rms(waveform, sample_rate, hop_ms)
     if int(rms.numel()) == 1:
         return {}
     low = torch.quantile(rms, 0.10)
@@ -213,22 +235,6 @@ def _dynamic_boundaries(
     return boundaries
 
 
-def _scene_activity(
-    rms: torch.Tensor,
-    hop_ms: int,
-    start_frame: int,
-    end_frame: int,
-) -> float:
-    start = max(0, math.floor(start_frame / FPS * 1000 / hop_ms))
-    end = min(int(rms.numel()), math.ceil(end_frame / FPS * 1000 / hop_ms))
-    if end <= start:
-        return 0.0
-    low = float(torch.quantile(rms, 0.10))
-    high = float(torch.quantile(rms, 0.90))
-    value = float(rms[start:end].mean())
-    return max(0.0, min(1.0, (value - low) / max(high - low, 1e-8)))
-
-
 def validate_mv_scene_plan(value: Mapping) -> dict:
     if not isinstance(value, Mapping):
         raise ValueError("MV Scene Plan must come from the local MV Vocal Scene Planner node")
@@ -272,7 +278,7 @@ def build_mv_scene_plan(
     manual_boundaries_json: str = "",
     vocal_stem=None,
 ) -> tuple[dict, int, float, str, str]:
-    waveform, sample_rate = validate_audio(full_song, "full_song")
+    waveform, sample_rate, total_frames = _mv_audio(full_song, "full_song")
     if vocal_policy not in {"assume_vocal", "energy_proxy", "vocal_stem_required"}:
         raise ValueError(
             "vocal_policy must be assume_vocal, energy_proxy, or vocal_stem_required"
@@ -291,7 +297,6 @@ def build_mv_scene_plan(
     if not 20 <= int(analysis_hop_ms) <= 500:
         raise ValueError("analysis_hop_ms must be between 20 and 500")
 
-    total_frames = max(1, round(int(waveform.shape[-1]) / sample_rate * FPS))
     minimum = max(1, round(float(min_scene_seconds) * FPS))
     target = max(minimum, round(float(target_scene_seconds) * FPS))
     maximum = round(float(max_scene_seconds) * FPS)
@@ -300,17 +305,17 @@ def build_mv_scene_plan(
             "min_scene_seconds and target_scene_seconds cannot exceed max_scene_seconds"
         )
 
-    analysis_audio = vocal_stem if vocal_stem is not None else full_song
-    analysis_waveform, analysis_rate = validate_audio(analysis_audio, "analysis_audio")
-    analysis_rms = _block_rms(analysis_waveform, analysis_rate, int(analysis_hop_ms))
+    if vocal_stem is not None:
+        waveform, sample_rate, _ = _mv_audio(vocal_stem, "vocal_stem", total_frames)
+    analysis_rms, _ = _block_rms(waveform, sample_rate, analysis_hop_ms)
+    low = float(torch.quantile(analysis_rms, 0.10))
+    high = float(torch.quantile(analysis_rms, 0.90))
     manual = _manual_boundary_frames(manual_boundaries_json, total_frames)
     if manual:
         boundaries = [0, *manual, total_frames]
         source = "manual"
     else:
-        scores = _candidate_scores(
-            analysis_waveform, analysis_rate, int(analysis_hop_ms), total_frames
-        )
+        scores = _candidate_scores(analysis_rms, int(analysis_hop_ms), total_frames)
         boundaries = _dynamic_boundaries(total_frames, scores, minimum, target, maximum)
         source = "local_audio_dp"
 
@@ -319,7 +324,9 @@ def build_mv_scene_plan(
     for index, (start, end) in enumerate(zip(boundaries, boundaries[1:])):
         frame_count = end - start
         render = align_frame_count(max(MIN_TRAINED_FRAMES, frame_count))
-        activity = _scene_activity(analysis_rms, int(analysis_hop_ms), start, end)
+        window, lengths = _block_rms(waveform, sample_rate, analysis_hop_ms, start, end)
+        level = float((window * lengths).sum()) / max(1, int(lengths.sum()))
+        activity = max(0.0, min(1.0, (level - low) / max(high - low, 1e-8)))
         if vocal_stem is not None:
             performance_state = "vocal_active" if activity >= 0.12 else "non_vocal"
         elif vocal_policy == "assume_vocal":
@@ -414,24 +421,17 @@ def build_mv_vocal_lock_scene_plan(
     audio_contract = _validate_vocal_lock_audio_contract(
         full_song, vocal_lock_audio, int(base["total_frames"])
     )
-    waveform, sample_rate = validate_audio(vocal_lock_audio, "vocal_lock_audio")
-    rms = _block_rms(waveform, sample_rate, int(analysis_hop_ms))
+    waveform, sample_rate = validated_pcm(vocal_lock_audio, "vocal_lock_audio")
+    rms, _ = _block_rms(waveform, sample_rate, analysis_hop_ms)
     global_peak = float(rms.max()) if int(rms.numel()) else 0.0
     active_threshold = max(1e-5, global_peak * 0.08)
     plan = json.loads(_canonical_json(base))
     plan.pop("plan_hash", None)
     for scene in plan["scenes"]:
-        start = max(0, math.floor(scene["start_frame"] / FPS * 1000 / analysis_hop_ms))
-        end = min(
-            int(rms.numel()),
-            math.ceil(scene["end_frame"] / FPS * 1000 / analysis_hop_ms),
+        window, lengths = _block_rms(
+            waveform, sample_rate, analysis_hop_ms, scene["start_frame"], scene["end_frame"]
         )
-        window = rms[start:end]
-        ratio = (
-            float((window >= active_threshold).float().mean())
-            if int(window.numel())
-            else 0.0
-        )
+        ratio = int(lengths[window >= active_threshold].sum()) / max(1, int(lengths.sum()))
         scene["vocal_activity_ratio"] = round(ratio, 6)
         scene["vocal_activity_threshold_rms"] = round(active_threshold, 8)
         scene["performance_state"] = (
@@ -1215,7 +1215,7 @@ def build_mv_vocal_lock_visual_prompt_plan(
 
 
 def _audio_window(audio, start_frame: int, frame_count: int, *, name: str) -> dict:
-    waveform, sample_rate = validate_audio(audio, name)
+    waveform, sample_rate = validated_pcm(audio, name)
     start_sample = round(int(start_frame) * sample_rate / FPS)
     end_sample = round((int(start_frame) + int(frame_count)) * sample_rate / FPS)
     target_samples = end_sample - start_sample
@@ -1229,14 +1229,8 @@ def _audio_window(audio, start_frame: int, frame_count: int, *, name: str) -> di
 def _validate_vocal_lock_audio_contract(full_song, vocal_lock_audio, total_frames: int) -> dict:
     result = {}
     for name, audio in (("full_song", full_song), ("vocal_lock_audio", vocal_lock_audio)):
-        waveform, sample_rate = validate_audio(audio, name)
+        waveform, sample_rate, resolved_frames = _mv_audio(audio, name, total_frames)
         duration_seconds = int(waveform.shape[-1]) / int(sample_rate)
-        resolved_frames = round(duration_seconds * FPS)
-        if resolved_frames != int(total_frames):
-            raise ValueError(
-                f"{name} resolves to {resolved_frames} frames at {FPS}fps but the MV scene plan "
-                f"requires {int(total_frames)}; align both audio inputs before Vocal Lock rendering"
-            )
         rms = float(waveform.detach().float().square().mean().sqrt().cpu())
         peak = float(waveform.detach().float().abs().max().cpu())
         if name == "vocal_lock_audio" and (rms < 1e-5 or peak < 1e-4):
@@ -1277,7 +1271,7 @@ def _mux_master_audio(
     input_path = Path(video_path).resolve()
     if not input_path.is_file():
         raise FileNotFoundError(f"assembled MV video is missing: {input_path}")
-    waveform, sample_rate = validate_audio(master_audio, "full_song")
+    _, sample_rate, _ = _mv_audio(master_audio, "full_song", total_frames)
     target_samples = round(int(total_frames) * sample_rate / FPS)
     audio_array, audio_report = _normalize_audio(master_audio, target_samples)
     safe_name = "".join(
@@ -1482,6 +1476,8 @@ def run_local_mv_in_node_loop(
     elif cast_binding is not None:
         raise ValueError("Cast binding cannot alter an existing MV route")
     scene_plan = prompt_plan["scene_plan"]
+    if route_revision == "v1":
+        _mv_audio(full_song, "full_song", int(scene_plan["total_frames"]))
     scenes = scene_plan["scenes"]
     prompts = prompt_plan["segments"]
     audio_sources = _mv_audio_sources(full_song, vocal_lock_audio)
