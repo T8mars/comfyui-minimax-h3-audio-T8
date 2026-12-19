@@ -13,6 +13,7 @@ from comfy.ldm.modules import attention as core_attention
 from comfy.model_management import InterruptProcessingException
 
 from h3_audio_t8_pkg import attention_hooks_advanced as hooks
+from h3_audio_t8_pkg.fast_h3_v2_advanced import _sparse_patch
 from h3_audio_t8_pkg.h3_core_compat import set_h3_attention_backend
 
 
@@ -24,10 +25,9 @@ def sparse_module():
 def test_sparse_hook_vsa_preserves_padding_gate_and_live_lengths(monkeypatch, coarse):
     # CPU contract spy; actual CUDA numerical checks live in the GPU evidence.
     sparse = sparse_module()
-    patch = sparse.SparseAttnPatch(tau=1.3, topk_ratio=.5, vsa=True,
-                                  sigma_start=1., sigma_end=0., min_tokens=0,
-                                  dense_blocks=set(), sink_conditioning='exact_kv', extra_tokens=0,
-                                  verbose=False)
+    patch = _sparse_patch(sparse, tau=1.3, topk_ratio=.5, vsa=True,
+                          sigma_start=1., sigma_end=0., min_tokens=0,
+                          dense_blocks=set(), sink_conditioning='exact_kv', extra_tokens=0, verbose=False)
     layout = minimax.PackedLayout(7, 5, 14, 10, 3)
     n, heads, dim = layout.seq_len, 2, 128
     q = torch.randn(1, heads, n, dim)
@@ -70,7 +70,9 @@ def test_sparse_hook_rejects_layout_changing_qkv_without_dense_fallback(changed)
 
 def test_official_producer_attention_closure_authentication_rejects_forged_marker():
     sparse = sparse_module()
-    patch = sparse.SparseAttnPatch(1.3, 0., False, 1., 0., 0, set(), 'off', 0, False)
+    patch = _sparse_patch(sparse, tau=1.3, topk_ratio=0., vsa=False,
+                          sigma_start=1., sigma_end=0., min_tokens=0,
+                          dense_blocks=set(), sink_conditioning='off', extra_tokens=0, verbose=False)
     block = SimpleNamespace(attn=object())
     replacement = sparse.make_h3_block_patch(block, 3, patch)
     attention = inspect.getclosurevars(replacement).nonlocals['attention']

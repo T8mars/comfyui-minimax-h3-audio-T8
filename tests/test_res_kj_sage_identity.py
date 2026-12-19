@@ -56,7 +56,13 @@ def test_actual_RoPE_public_op_native_binary_partial_path_and_hot_CPU_identity()
     contract = inspect_rope_kitchen(ck)
     assert contract == inspect_rope_kitchen(ck)
     assert contract["dispatch_content_verified"] and not contract["CUDA_execution_qualified"]
-    assert contract["CUDA_binary"]["sha256"] == "d41adbb507c46868446beb1d756d3953a4fc5b9187970baf83f7abe5993c58b9"
+    native_by_source = {
+        "a6cc073c46db51f1ff055065daa809ab217d642adfc8b0f552be049bbe18b4a3":
+            "d41adbb507c46868446beb1d756d3953a4fc5b9187970baf83f7abe5993c58b9",
+        "a9cbf1d900e68d0a4449ccff968fbe0793f5fbc88f29afcf4e90ac3e7fd0d579":
+            "5229f25c9886b2207b60162407d6da6d31b92a76a2763ac676124598b7f0e3d1",
+    }
+    assert contract["CUDA_binary"]["sha256"] == native_by_source[contract["sources"]["comfy_kitchen"]]
     assert set(contract["candidates"]) == {"eager"}
     # One real eager op warms the actual mutating CustomOpDef wrapper; no
     # selected CUDA/Sage or substituted SDPA calculation is executed here.
@@ -158,6 +164,13 @@ def test_RoPE_unknown_helper_and_settings_are_content_bound_without_dispatch(act
         with pytest.raises(UnverifiedModelStack):
             inspect_rope_kitchen(module._ck)
         assert cuda._rms_rope_cuda is foreign
+    if original["RoPE_execution_chain"]["sources"]["comfy_kitchen"] == (
+            "a9cbf1d900e68d0a4449ccff968fbe0793f5fbc88f29afcf4e90ac3e7fd0d579"):
+        assert "rms_rope_gqa" in original["RoPE_execution_chain"]["CUDA_binary"]["exports"]
+        with monkeypatch.context() as changed:
+            changed.setattr(cuda._C, "rms_rope_gqa", foreign)
+            with pytest.raises(UnverifiedModelStack, match="native extension export"):
+                inspect_rope_kitchen(module._ck)
     with monkeypatch.context() as changed:
         changed.setattr(module, "_ck", None)
         with pytest.raises(UnverifiedModelStack):

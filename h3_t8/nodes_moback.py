@@ -1,5 +1,8 @@
 """Optional MoBack video postprocessing, independent of H3 sampling and LoRAs."""
+import ast
+import inspect
 import json
+from textwrap import dedent
 
 import folder_paths
 import torch
@@ -15,6 +18,40 @@ AUTO = "(bundle)"
 def choices(name, items, preferred):
     values = list(items) or [preferred]
     return io.Combo.Input(name, options=values, default=preferred if preferred in values else values[0])
+
+
+def _check_export(factory, rate, audio):
+    # SaveVideo's native writer constructs a milliframe-rate fraction for PyAV.
+    if round(rate * 1000) == 0:
+        raise ValueError("输出帧率在 Save Video 中会舍入为 0，请减小 stride 或检查原始 fps。")
+    if audio is None or audio["waveform"].shape[1] in (1, 2, 6):
+        return
+    # Some Core versions force every other layout to stereo without remapping
+    # the samples. Do not reject unrecognized writers or silently downmix.
+    try:
+        writer = ast.parse(dedent(inspect.getsource(factory.save_to)))
+    except (AttributeError, OSError, TypeError, SyntaxError):
+        return
+    fallback = ast.parse(
+        '{1: "mono", 2: "stereo", 6: "5.1"}.get(waveform.shape[0], "stereo")', mode="eval").body
+    if any(ast.dump(x) == ast.dump(fallback) for x in ast.walk(writer) if isinstance(x, ast.Call)):
+        channels = audio["waveform"].shape[1]
+        raise ValueError(
+            f"当前 ComfyUI Save Video 无法封装 {channels} 声道原音，支持单声道、双声道或 5.1。"
+            "请用 Get Video Components 拆出 images 换景，再用支持原声道的编码器单独合成音频。")
+
+
+def _video_output(factory, components):
+    # H.264 yuv420p requires even dimensions. Prefer full chroma on odd
+    # canvases; only pad the VIDEO on older Core without this API.
+    images = components.images
+    h, w = images.shape[1:3]
+    if h % 2 or w % 2:
+        if "chroma_subsampling" in inspect.signature(factory).parameters:
+            return factory(components, chroma_subsampling="444")
+        components.images = torch.nn.functional.pad(
+            images.movedim(-1, 1), (0, w % 2, 0, h % 2), mode="replicate").movedim(1, -1)
+    return factory(components)
 
 
 class MiniMaxH3MoBackLoaderT8(io.ComfyNode):
@@ -55,7 +92,7 @@ class MiniMaxH3MoBackAnchorsT8(io.ComfyNode):
         ids = mb.indices(anchor_frames)
         if not ids or max(ids) >= len(frames):
             raise ValueError(f"请填 1–3 个原片帧号，范围 0–{len(frames)-1}。")
-        return io.NodeOutput(frames[ids], ",".join(map(str, ids)))
+        return io.NodeOutput(mb.checked_media(frames[ids], "提取帧"), ",".join(map(str, ids)))
 
 
 class MiniMaxH3MoBackEditT8(io.ComfyNode):
@@ -101,8 +138,10 @@ class MiniMaxH3MoBackEditT8(io.ComfyNode):
         frames, rate, sound = mb.source(video, images, audio, fps)
         clip, refs, anchors, count = mb.prepare(mode, prompt, frames, start, num_frames,
                                                stride, reference_images, anchor_frames, reference_fit)
-        sound = mb.audio_segment(sound, rate, start, min(len(frames)-start, count*stride))
+        span = min(len(frames) - start, count * stride)
+        sound = mb.audio_segment(sound, rate, start, span)
         output_rate = rate / stride
+        _check_export(InputImpl.VideoFromComponents, output_rate, sound)
         result = mb.infer(moback_model, source_frames=clip, fps=float(output_rate),
                           task=mode[0], prompt=prompt, seed=seed, reference_frames=refs,
                           anchor_local_indices=anchors, resolution_mode=resolution,
@@ -111,12 +150,15 @@ class MiniMaxH3MoBackEditT8(io.ComfyNode):
         if len(result) != len(clip) or not torch.isfinite(result).all():
             raise RuntimeError("MoBack 输出帧数不符或含非有限值，未生成替代片段。")
         result = result[:count]
-        output = InputImpl.VideoFromComponents(
-            Types.VideoComponents(images=result, frame_rate=output_rate, audio=sound))
+        components = Types.VideoComponents(images=result, frame_rate=output_rate, audio=sound)
+        output = _video_output(InputImpl.VideoFromComponents, components)
         report = dict(task=mode[0], expert_steps=["high", "high", "low", "low"],
                       high=moback_model.high_path.name, low=moback_model.low_path.name,
                       seed=seed, fps=str(output_rate), audio=sound is not None, start=start,
                       stride=stride, frames=count, pad=len(clip)-count, local_anchors=anchors,
+                      tail_hold_seconds=float((count * stride - span) / rate),
+                      audio_samples=sound["waveform"].shape[-1] if sound else 0,
+                      video_width=components.images.shape[2], video_height=components.images.shape[1],
                       width=result.shape[2], height=result.shape[1], memory_requested=memory,
                       attention_requested=attention)
         return io.NodeOutput(output, result, float(output_rate), json.dumps(report, ensure_ascii=False))

@@ -1,6 +1,6 @@
 {
   "last_node_id": 8,
-  "last_link_id": 6,
+  "last_link_id": 7,
   "nodes": [
     {
       "id": 1,
@@ -85,7 +85,7 @@
         690
       ],
       "flags": {},
-      "order": 2,
+      "order": 6,
       "mode": 0,
       "title": "03  ·  编辑关键帧  /  Turbo 4 步",
       "properties": {
@@ -93,7 +93,7 @@
       },
       "widgets_values": [
         "C · 编辑关键帧",
-        "Propagate the edited background and lighting from <Picture 1> at frame 0 across this entire shot. Preserve the dancer, face, translucent clothing and original movement.",
+        "Propagate the edited background and lighting from <Picture 1> across this entire shot. Preserve the dancer, face, translucent clothing and original movement.",
         42,
         "fixed",
         49,
@@ -114,6 +114,14 @@
           "name": "moback_model",
           "type": "T8_MOBACK_MODEL",
           "link": 1
+        },
+        {
+          "name": "anchor_frames",
+          "type": "STRING",
+          "widget": {
+            "name": "anchor_frames"
+          },
+          "link": 7
         },
         {
           "name": "video",
@@ -177,7 +185,7 @@
         445
       ],
       "flags": {},
-      "order": 3,
+      "order": 7,
       "mode": 0,
       "title": "04  ·  保存成片",
       "properties": {
@@ -209,14 +217,14 @@
       "type": "LoadImage",
       "pos": [
         0,
-        635
+        840
       ],
       "size": [
         385,
         330
       ],
       "flags": {},
-      "order": 4,
+      "order": 2,
       "mode": 0,
       "title": "参考素材  ·  编辑关键帧",
       "properties": {
@@ -248,17 +256,17 @@
       "id": 6,
       "type": "MiniMaxH3MoBackAnchorsT8",
       "pos": [
-        460,
-        790
+        0,
+        635
       ],
       "size": [
-        380,
-        120
+        385,
+        135
       ],
       "flags": {},
-      "order": 5,
+      "order": 4,
       "mode": 0,
-      "title": "辅助  ·  提取原片关键帧",
+      "title": "提取关键帧  ·  在这里设置原片帧号",
       "properties": {
         "Node name for S&R": "MiniMaxH3MoBackAnchorsT8"
       },
@@ -290,7 +298,9 @@
           "name": "anchor_frames",
           "type": "STRING",
           "slot_index": 1,
-          "links": []
+          "links": [
+            7
+          ]
         }
       ]
     },
@@ -298,15 +308,15 @@
       "id": 7,
       "type": "PreviewImage",
       "pos": [
-        1010,
-        745
+        455,
+        800
       ],
       "size": [
-        475,
-        290
+        480,
+        330
       ],
       "flags": {},
-      "order": 6,
+      "order": 5,
       "mode": 0,
       "title": "预览原帧  ·  供编辑用",
       "properties": {
@@ -331,17 +341,17 @@
       ],
       "size": [
         475,
-        165
+        260
       ],
       "flags": {},
-      "order": 7,
+      "order": 3,
       "mode": 0,
       "title": "使用提示  /  T8 MoBack",
       "properties": {
         "Node name for S&R": "Note"
       },
       "widgets_values": [
-        "用下方提取节点预览原始帧；先编辑整帧（保留主体，改变背景），在 Load Image 载入编辑结果。勿把未编辑原帧当作结果。\n示例取前 49 帧；短片请将 num_frames 设为 0。图片须与原片等尺寸，或选 resize。多图用原片帧号，如 0,24,48。H3 解码直连时，断开 video，接 images、audio 并填实际 fps。"
+        "① 在「提取关键帧」设置原片帧号，先单独运行「预览原帧」分支。\n② 编辑完整画面，保留主体、改变背景，再载入左下方的参考图节点。不要接回未编辑的原帧。\n③ 帧号已联动。改帧号后，要重新编辑并替换对应参考图。多帧按同一顺序组成 IMAGE 批次。\n示例取前 49 帧，短片可将 num_frames 设为 0。帧号必须位于实际取到的原片帧上。\n接 H3 解码结果时，提取和换景两个节点都要断开 video、改接同一 images；仅换景节点接 audio 并填原始 fps。"
       ],
       "inputs": [],
       "outputs": []
@@ -361,7 +371,7 @@
       2,
       0,
       3,
-      1,
+      2,
       "VIDEO"
     ],
     [
@@ -377,7 +387,7 @@
       5,
       0,
       3,
-      3,
+      4,
       "IMAGE"
     ],
     [
@@ -395,6 +405,14 @@
       7,
       0,
       "IMAGE"
+    ],
+    [
+      7,
+      6,
+      1,
+      3,
+      1,
+      "STRING"
     ]
   ],
   "groups": [],

@@ -114,10 +114,42 @@ def test_native_sparse_capability_probe_has_required_semantics():
 
 def test_recipe_parameter_mutation_is_detected_not_silently_accepted():
     sparse = v2._core_sparse()
-    patch = sparse.SparseAttnPatch(1., .2, True, 1., 0., 0, set(), "exact_kv_and_rows", 0, False)
+    patch = v2._sparse_patch(sparse, tau=1., topk_ratio=.2, vsa=True,
+                             sigma_start=1., sigma_end=0., min_tokens=0, dense_blocks=set(),
+                             sink_conditioning="exact_kv_and_rows", extra_tokens=0, verbose=False)
     runtime = v2._V2Runtime("trained_vsa_exp", sparse, patch)
     options = {"optimized_attention_override": None}
     runtime.validate_options(options)
     patch.topk_ratio = .1
     with pytest.raises(RuntimeError, match="frozen"):
         runtime.validate_options(options)
+
+
+@pytest.mark.parametrize("profile,ratio", [("trained_vsa_exp", .2), ("official_comfy_template_exp", .1)])
+def test_real_vsa_runtime_disables_spark_and_binds_selector(profile, ratio):
+    from test_fast_h3_v2_memory_bridge import _gated_model
+
+    model = v2._install_runtime(_gated_model(), profile, 4096)
+    runtime = v2.capture_fast_h3_v2_owner(model).runtime
+    patch = runtime.patch
+    assert patch.vsa is True and patch.topk_ratio == ratio
+    assert getattr(patch, "spark_attn", False) is False
+    patch.spark_attn = True
+    with pytest.raises(RuntimeError, match="frozen"):
+        runtime.validate_options(model.model_options["transformer_options"])
+
+
+def test_sparse_patch_accepts_old_constructor_without_retrying_internal_errors():
+    def old(*, vsa):
+        return vsa
+
+    assert v2._sparse_patch(SimpleNamespace(SparseAttnPatch=old), vsa=True) is True
+    calls = []
+
+    def current(*, vsa, spark_attn):
+        calls.append((vsa, spark_attn))
+        raise TypeError("constructor body")
+
+    with pytest.raises(TypeError, match="constructor body"):
+        v2._sparse_patch(SimpleNamespace(SparseAttnPatch=current), vsa=True)
+    assert calls == [(True, False)]

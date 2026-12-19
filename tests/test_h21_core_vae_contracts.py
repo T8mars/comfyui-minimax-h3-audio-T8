@@ -185,6 +185,17 @@ def real_final_case():
     return layer, args, schedule
 
 
+def _native_final(layer, args, *, sigma, sample_sigmas, shifts):
+    """Independent Core reference for pre-PDD, shift and explicit-grid APIs."""
+    parameters = inspect.signature(layer.forward).parameters
+    if "grids" in parameters:
+        grids = tuple(native.pdd_grid(layer.pdd_steps, shift) for shift in shifts)
+        return layer(*args, sigma=sigma, sample_sigmas=sample_sigmas, grids=grids)
+    if "shifts" in parameters:
+        return layer(*args, sigma=sigma, sample_sigmas=sample_sigmas, shifts=shifts)
+    return layer(*args)
+
+
 def test_unhashable_callable_final_owner_delegates_actual_core_math():
     layer, args, schedule = real_final_case()
 
@@ -196,13 +207,15 @@ def test_unhashable_callable_final_owner_delegates_actual_core_math():
 
         def __call__(self, x, t_emb, video_seg, audio_seg, sigma, sample_sigmas, shifts):
             self.calls += 1
-            return layer(x, t_emb, video_seg, audio_seg, sigma, sample_sigmas, shifts)
+            return _native_final(layer, (x, t_emb, video_seg, audio_seg),
+                                 sigma=sigma, sample_sigmas=sample_sigmas, shifts=shifts)
 
     owner = CallableOwner()
     with torch.no_grad():
-        expected = layer(*args, **schedule)
+        expected = _native_final(layer, args, **schedule)
         actual = call_h3_final_layer(owner, *args, **schedule)
     assert owner.calls == 1
+    assert len(expected) == len(actual) == 2
     for reference, result in zip(expected, actual):
         torch.testing.assert_close(reference, result, rtol=0, atol=0)
 
@@ -213,7 +226,8 @@ def test_final_owner_internal_typeerror_is_not_retried_as_an_old_signature():
 
     def owner(x, t_emb, video_seg, audio_seg, sigma, sample_sigmas, shifts):
         calls.append(True)
-        layer(x, t_emb, video_seg, audio_seg, sigma, sample_sigmas, shifts)
+        _native_final(layer, (x, t_emb, video_seg, audio_seg),
+                      sigma=sigma, sample_sigmas=sample_sigmas, shifts=shifts)
         raise TypeError("explicit-third-party-owner-body-failure")
 
     with torch.no_grad(), pytest.raises(TypeError, match="explicit-third-party-owner-body-failure"):

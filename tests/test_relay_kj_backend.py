@@ -26,12 +26,16 @@ def kj(monkeypatch):
     source = core_root / "custom_nodes/ComfyUI-KJNodes/nodes/model_optimization_nodes.py"
     if not source.is_file():
         pytest.skip("optional actual KJ source not installed")
+    return _load_selector(source, monkeypatch)
+
+
+def _load_selector(source, monkeypatch):
     tree = ast.parse(source.read_bytes(), filename=str(source))
     tree.body = [node for node in tree.body if isinstance(node, (ast.ClassDef, ast.FunctionDef))
-                 and node.name in {"get_sage_func", "PathchSageAttentionKJ"}]
+                 and node.name in {"get_sage_func", "PathchSageAttentionKJ", "_takes_attn_mask"}]
     module = ModuleType("test_relay_actual_kj_definitions")
     module.__file__ = str(source)
-    module.__dict__.update(torch=torch, wrap_attn=attention.wrap_attn,
+    module.__dict__.update(torch=torch, inspect=inspect, wrap_attn=attention.wrap_attn,
                            attention_pytorch=attention.attention_pytorch, logging=logging)
     monkeypatch.setitem(sys.modules, module.__name__, module)
     exec(compile(tree, str(source), "exec", dont_inherit=True), vars(module))
@@ -41,6 +45,9 @@ def kj(monkeypatch):
     full_codes = tuple(adapter._codes(compile(source.read_bytes(), str(source), "exec", dont_inherit=True)))
     factory_code = next(code for code in full_codes if code.co_name == "get_sage_func")
     module.get_sage_func = FunctionType(factory_code, vars(module), argdefs=(False,))
+    if hasattr(module, "_takes_attn_mask"):
+        probe_code = next(code for code in full_codes if code.co_name == "_takes_attn_mask")
+        module._takes_attn_mask = FunctionType(probe_code, vars(module))
 
     def fake_kernel(q, k, v, *, tensor_layout="HND", attn_mask=None, **kwargs):
         if tensor_layout == "NHD":
@@ -97,6 +104,32 @@ def test_unknown_override_is_not_invoked():
     def foreign(*args, **kwargs):
         pytest.fail("inspection must never execute a foreign override")
     assert adapter.capture_kj_relay_backend(foreign) is None
+
+
+def test_mask_probe_cannot_authorize_unaudited_kernel_or_be_substituted(kj, monkeypatch):
+    def ignores_bias(q, k, v, **kwargs):
+        pytest.fail("inspection must not invoke a kernel")
+
+    monkeypatch.setattr(kj[1], "sageattn", ignores_bias)
+    _, override = selector(kj)
+    backend = adapter.capture_kj_relay_backend(override)
+    assert backend.kernel is ignores_bias and not backend.mask_supported
+    raw = adapter._cells(override)["new_attention"].__wrapped__
+    if not hasattr(kj[0], "_takes_attn_mask"):
+        assert set(adapter._cells(raw)) == {"sage_func"}
+        return
+    assert adapter._cells(raw)["mask_ok"] is False
+    with monkeypatch.context() as changed:
+        changed.setattr(kj[0], "_takes_attn_mask", lambda f: pytest.fail("foreign helper invoked"))
+        assert adapter.capture_kj_relay_backend(override) is None
+    with monkeypatch.context() as changed:
+        changed.setattr(kj[0], "inspect", object())
+        assert adapter.capture_kj_relay_backend(override) is None
+    cell = raw.__closure__[raw.__code__.co_freevars.index("mask_ok")]
+    for invalid in (True, 0, None):
+        with monkeypatch.context() as changed:
+            changed.setattr(cell, "cell_contents", invalid)
+            assert adapter.capture_kj_relay_backend(override) is None
 
 
 @pytest.mark.parametrize("query_route", ["video_only_paper", "joint_av_exp"])

@@ -8,6 +8,7 @@ from comfy.model_patcher import ModelPatcher
 
 from h3_audio_t8_pkg import vdn_h3_advanced as vdn
 from h3_audio_t8_pkg.vdn_attention_compat import prepare_vdn_attention_model
+from test_prompt_relay_core_compat import sparse
 
 
 def model_fixture():
@@ -20,14 +21,6 @@ def model_fixture():
     model.diffusion_model = diffusion
     model.model_sampling = SimpleNamespace(percent_to_sigma=lambda p: 1 - p)
     return ModelPatcher(model, torch.device("cpu"), torch.device("cpu"))
-
-
-def sparse(model):
-    core = pytest.importorskip("comfy_extras.nodes_sparse_attention")
-    return core.apply_block_sparse_attention(
-        model, tau=1.3, topk_ratio=0, vsa=False, start_percent=0, end_percent=1,
-        min_tokens=4096, dense_blocks=set(), sink_conditioning="off", extra_tokens=0, verbose=False,
-    )
 
 
 def test_sparse_before_vdn_is_retained_with_backend_and_user_callbacks_preserved():
@@ -84,10 +77,7 @@ def test_actual_extension_loader_alias_is_recognized(monkeypatch):
     monkeypatch.setitem(sys.modules, spec.name, alias)
     spec.loader.exec_module(alias)
     model = model_fixture()
-    patched = alias.apply_block_sparse_attention(
-        model, tau=1.3, topk_ratio=0, vsa=False, start_percent=0, end_percent=1,
-        min_tokens=4096, dense_blocks=set(), sink_conditioning="off", extra_tokens=0, verbose=False,
-    )
+    patched = sparse(model, core=alias)
     adapted, removed = prepare_vdn_attention_model(patched)
     assert removed == 0
     assert adapted is patched

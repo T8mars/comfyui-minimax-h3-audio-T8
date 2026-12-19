@@ -1,4 +1,5 @@
 """Real Core Relay ownership, composition, routed math and cancellation regressions."""
+import inspect
 from types import SimpleNamespace
 
 import pytest
@@ -25,12 +26,16 @@ def model_fixture():
     return ModelPatcher(base, torch.device('cpu'), torch.device('cpu'))
 
 
-def sparse(model):
-    apply_block_sparse_attention = pytest.importorskip("comfy_extras.nodes_sparse_attention").apply_block_sparse_attention
+def sparse(model, *, core=None):
+    if core is None:
+        core = pytest.importorskip("comfy_extras.nodes_sparse_attention")
+    apply_block_sparse_attention = core.apply_block_sparse_attention
+    # Keep the original Sol path on Core builds with a required Spark selector.
+    extra = {"spark_attn": False} if "spark_attn" in inspect.signature(apply_block_sparse_attention).parameters else {}
     return apply_block_sparse_attention(model, tau=1.3, topk_ratio=0, vsa=False,
                                         start_percent=0, end_percent=1, min_tokens=4096,
                                         dense_blocks=set(), sink_conditioning='off',
-                                        extra_tokens=0, verbose=False)
+                                        extra_tokens=0, verbose=False, **extra)
 
 
 def test_native_control_reaches_core_contract_without_hash_monkeypatch():

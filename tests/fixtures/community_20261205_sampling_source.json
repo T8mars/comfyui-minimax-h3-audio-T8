@@ -25,7 +25,7 @@
     "h3_t8/pih3_dwd.py": "62e135c523e901cd9874e218fcad7cb4b04fb4f30558cdf745397e316f4247e4",
     "h3_t8/prompt_edit_scope.py": "ddc3faa5d0b38637053f24bd9c24ca572d2dc8bfb2d9896072a90305e2feb974",
     "tests/test_community_sampling_admission_ci.py": "433da74027157f3e913638589ca6c7cb603ace2a849508ec2993c5810cd03ada",
-    "tools/sampling_admission_successor.py": "3a75041bc94b39a24c49332899d95602f1aaf6fb37fd25e061a15aa774f05666",
+    "tools/sampling_admission_successor.py": "d198a93a7fc2bf83617cbc7ccffa354b8f94b2bf54a756fa01814acbd7777546",
     "tools/verify_sampling_history.py": "bcb6e258968c9ff2a34251c6c52a92cfee43133d648518de2d6df54216b9ef38"
   },
   "baseline_commit": "2820d285ce2b563008715a4a04b8b000727f3de7",

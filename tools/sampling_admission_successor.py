@@ -29,11 +29,12 @@ MOBACK_POSTERIOR = {
     "call_sha256": "30a48c241cadfce551ce8716b338d6a8db19f21b48d7461e5a0f62a34ff5701b",
 }
 MOBACK_SOURCES = {
+    "h3_t8/moback_vendor/moback_core/ops/_triton.py": "c4b181b6d225cd436ef066fdb611c466ea4912074d8a7ff76e2e65c3f7c28e25",
     MOBACK_VAE: "17793dd83dfa5c46299607672a59837d6ae8464640e9e7348982b7d5125ab257",
     "h3_t8/moback_vendor/moback_core/sampler.py": "1bdb3f1ff1ca3b5f09b74d51b47d49d9da537f76fc9ca40ce939a0b4a4347640",
-    "h3_t8/moback_vendor/runtime.py": "4cc5597b1824aad88e6225e05972a557d049c85992950f8b3a258f549d42a61b",
-    "h3_t8/moback.py": "7399b77b599e489c206ff6d454e4cadd854aef3a5c37af465e4979b6d5278aa4",
-    "h3_t8/nodes_moback.py": "1215150839a9c5a64d807f56b00a00dc2801227f8a5bf37d7a488677e6ed1e06",
+    "h3_t8/moback_vendor/runtime.py": "3a35bd0092fe3be2ce2e20111e4046bc4b8820062a471ecc4e56147a1c98a9c6",
+    "h3_t8/moback.py": "adc8a9b21db12c3290876b2337f9bcc052ab6efb3eeb6e6cf543291fc8ada746",
+    "h3_t8/nodes_moback.py": "89d3c1039a9ee03c97762c8692eae3b16cd99005ae4d6361be20e3106891ceec",
 }
 
 

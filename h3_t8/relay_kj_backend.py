@@ -24,6 +24,13 @@ _KJ_AST = {
     "get_sage_func": "b21a024db81666aa48b98d43baa144fdfa2cbc58f2bf22f0d524650f5f34b026",
     "PathchSageAttentionKJ": "adaeb6167e3f57019fdf92c1f99c406a757b4e852dbbeac728b1caba9f17ef74",
 }
+# KJ 8a7f89e added a mask capability probe and a second closure cell.
+# Authorize the entire selector cohort, never a mixture of old/new definitions.
+_KJ_MASK_AST = {
+    **_KJ_AST,
+    "_takes_attn_mask": "69dc08016892fd33844b1538d9a4b1400c62ea4686961df7393d54630bcec922",
+    "get_sage_func": "edaa4516755fa0877d468e4023ec1d26cc784f6e181f7f2e55fad0392c0aa93b",
+}
 _MASKED_TRITON_AST = "d0dec2f5591419bb9dc431153370a071c308ccbc33a7168c81a3344abe41d7d4"
 
 
@@ -54,6 +61,16 @@ def _live_code_matches(function, compiled, module):
             and any(executable_code_equal(function.__code__, code) for code in compiled))
 
 
+def _selector_matches(function, compiled, module, qualname):
+    if not _live_code_matches(function, compiled, module):
+        return False
+    # Python 3.10 exposes the qualified name on functions only. Always
+    # require the compiled code's own name as well as its source identity.
+    code = function.__code__
+    return (code.co_name == qualname.rsplit(".", 1)[-1]
+            and getattr(code, "co_qualname", function.__qualname__) == qualname)
+
+
 def _audited_mask_kernel(kernel):
     """Source and live code evidence, not signature/name/marker guessing."""
     if not isinstance(kernel, FunctionType):
@@ -69,6 +86,25 @@ def _audited_mask_kernel(kernel):
                 and _live_code_matches(kernel, _codes(compile(payload, path, "exec", dont_inherit=True)), module))
     except (OSError, TypeError, SyntaxError):
         return False
+
+
+def _matches_mask_probe(kernel, flag):
+    """Verify the captured decision without calling KJ or a signature hook.
+
+    A matching flag is NOT authorization to apply a Relay bias. That still
+    requires the independently audited scoped kernel or the SDPA route.
+    """
+    seen = set()
+    while type(kernel) is FunctionType and kernel not in seen:
+        seen.add(kernel)
+        if "__signature__" in vars(kernel):
+            return False
+        if "__wrapped__" not in vars(kernel):
+            code = kernel.__code__
+            parameters = code.co_varnames[:code.co_argcount + code.co_kwonlyargcount]
+            return flag is ("attn_mask" in parameters)
+        kernel = vars(kernel)["__wrapped__"]
+    return False
 
 
 @dataclass
@@ -173,29 +209,37 @@ def capture_kj_relay_backend(override):
     try:
         path = inspect.getsourcefile(override)
         payload = Path(path).read_bytes()
-        definitions = {node.name: node for node in ast.parse(payload).body
-                       if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in _KJ_AST}
-        if set(definitions) != set(_KJ_AST) or any(_ast_hash(node) != _KJ_AST[name] for name, node in definitions.items()):
+        definitions = [node for node in ast.parse(payload).body
+                       if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in _KJ_MASK_AST]
+        hashes = {node.name: _ast_hash(node) for node in definitions}
+        if len(definitions) != len(hashes) or hashes not in (_KJ_AST, _KJ_MASK_AST):
             return None
+        probes_mask = hashes == _KJ_MASK_AST
         compiled = tuple(_codes(compile(payload, path, "exec", dont_inherit=True)))
-        if not _live_code_matches(override, compiled, module):
+        if not _selector_matches(override, compiled, module,
+                                 "PathchSageAttentionKJ.patch.<locals>.attention_override_sage"):
             return None
         factory = getattr(module, "get_sage_func", None)
-        if (not _live_code_matches(factory, compiled, module)
+        if (not _selector_matches(factory, compiled, module, "get_sage_func")
                 or factory.__defaults__ != (False,)
                 or getattr(module, "wrap_attn", None) is not core_attention.wrap_attn
                 or getattr(module, "attention_pytorch", None) is not core_attention.attention_pytorch
                 or getattr(module, "torch", None) is not torch):
             return None
+        if probes_mask:
+            probe = vars(module).get("_takes_attn_mask")
+            if (not _selector_matches(probe, compiled, module, "_takes_attn_mask")
+                    or vars(module).get("inspect") is not inspect):
+                return None
         raw_attention = getattr(cells["new_attention"], "__wrapped__", None)
-        if not _live_code_matches(raw_attention, compiled, module):
+        if not _selector_matches(raw_attention, compiled, module, "get_sage_func.<locals>.attention_sage"):
             return None
         raw_cells = _cells(raw_attention)
-        if set(raw_cells) != {"sage_func"}:
+        if set(raw_cells) != ({"sage_func", "mask_ok"} if probes_mask else {"sage_func"}):
             return None
         # Unwrap only to inspect: never invoke a decorator supplied by MODEL.
         selected = inspect.unwrap(raw_cells["sage_func"])
-        if not _live_code_matches(selected, compiled, module):
+        if not _selector_matches(selected, compiled, module, "get_sage_func.<locals>.sage_func"):
             return None
         kernel_cells = _cells(selected)
         names = set(kernel_cells) - {"sage_attention"}
@@ -205,6 +249,8 @@ def capture_kj_relay_backend(override):
         package = sys.modules.get("sageattn3" if name == "sageattn3_blackwell" else "sageattention")
         kernel = kernel_cells[name]
         if package is None or kernel is not getattr(package, name, None) or not callable(kernel):
+            return None
+        if probes_mask and not _matches_mask_probe(kernel, raw_cells["mask_ok"]):
             return None
         if name == "sageattn":
             mode = "auto"
