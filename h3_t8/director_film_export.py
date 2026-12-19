@@ -194,7 +194,9 @@ def run_export(store, project_id, film_id, job_id):
         work_root = contained(store.root, 'film_export_work')
         work_root.mkdir(parents=True, exist_ok=True)
         # Only the newly allocated, export-owned temporary directory is removed.
-        with tempfile.TemporaryDirectory(prefix=job_id+'-', dir=work_root) as temporary:
+        # FFmpeg may need this as its cwd for LUTs. A full UUID prefix can
+        # push even a valid Windows project past the CreateProcess cwd limit.
+        with tempfile.TemporaryDirectory(prefix='film-', dir=work_root) as temporary:
             work = Path(temporary)
             grade = job['options'].get('color_grade')
             if grade is not None and _grade_plan(store, manifest, job['options']['lut'], work/'t8-grade.cube') != grade:
@@ -238,13 +240,15 @@ def run_export(store, project_id, film_id, job_id):
             concat.write_text(''.join(f"file '{name}'\n" for name in names), encoding='utf-8')
             final = work/'film.mp4'
             audio_file = [] if mix is None else ['-i', str(mix[1])]
+            # Concat resolves relative clip names as URLs: '#' in the parent
+            # path would truncate the base. Keep it out of the playlist URL.
             _run([executable, '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-f', 'concat', '-safe', '1',
-                  '-i', str(concat), *audio_file, '-map', '0:v:0', '-map', '0:a:0' if mix is None else '1:a:0', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k',
+                  '-i', concat.relative_to(work_root).as_posix(), *audio_file, '-map', '0:v:0', '-map', '0:a:0' if mix is None else '1:a:0', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k',
                   '-ar', '48000', '-ac', '2', '-threads', '1', '-video_track_timescale', '24000',
                   # The MP4 movie/edit-list clock must represent both 24fps
                   # frames and 48k samples. Its 1000-tick default rounds a
                   # 41-frame soundtrack to 81984 rather than 82000 samples.
-                  '-movie_timescale', '48000', '-movflags', '+faststart', str(final)], log)
+                  '-movie_timescale', '48000', '-movflags', '+faststart', str(final)], log, cwd=work_root)
             evidence = inspect_media(final)
             if evidence['frames'] != frames_total or (evidence['width'], evidence['height']) != (width, height):
                 raise ValueError('最终整片帧数或尺寸不一致')

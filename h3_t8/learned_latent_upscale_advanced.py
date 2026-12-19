@@ -509,6 +509,17 @@ def _nested_mask_parts(value) -> tuple[torch.Tensor, torch.Tensor]:
     return parts
 
 
+def _check_prediction_shape(prediction, expected):
+    # A singleton time or channel axis can broadcast without an assignment
+    # error. Check the model output before denormalization can hide that.
+    if (not isinstance(prediction, torch.Tensor) or not prediction.is_floating_point()
+            or tuple(prediction.shape) != tuple(expected)):
+        raise RuntimeError(
+            f"H3 visual resizer expected floating prediction shape {tuple(expected)}, "
+            f"got {getattr(prediction, 'shape', None)}"
+        )
+
+
 def learned_upscale_h3_av_latent(
     latent: dict,
     model_name: str,
@@ -615,12 +626,14 @@ def learned_upscale_h3_av_latent(
                 float(geometry["effective_scale"]),
                 (int(video.shape[2]), height, width),
             )
+            _check_prediction_shape(output_video, (*video.shape[:3], height, width))
             output_video = output_video * std + mean
-        if not torch.isfinite(output_video).all():
-            raise RuntimeError("Learned H3 latent upscaler produced NaN or Inf")
         output_video = output_video.to(
             device=model_management.intermediate_device(), dtype=video.dtype
         )
+        # Finite fp32/bf16 predictions can still overflow an fp16 LATENT.
+        if not torch.isfinite(output_video).all():
+            raise RuntimeError("Learned H3 latent upscaler produced NaN or Inf in the output dtype")
         del work, normalized, mean, std
         if plan is not None:
             output_video=spatial.pad_content(output_video,plan)
@@ -723,6 +736,17 @@ def _validate_conditioning_spatial_contract(
     return {"keyframes": keyframe_count, "refs": ref_count}
 
 
+def _check_video_mask(mask, video):
+    # Match native latent resume: full, shared channel, or a pixel-space
+    # SetLatentNoiseMask. The sampling core owns interpolation of pixel masks.
+    pixel = mask.ndim == 4 and mask.shape[1] == 1
+    shared = (video.shape[0], 1, *video.shape[2:])
+    if not mask.numel() or (not pixel and mask.shape not in (video.shape, shared)):
+        raise ValueError("Second-pass video noise_mask shape mismatch")
+    if not torch.isfinite(mask).all():
+        raise ValueError("Second-pass video noise_mask contains NaN or Inf")
+
+
 def reconcile_two_pass_h3_latent(
     learned_latent: dict,
     highres_template: dict,
@@ -795,13 +819,12 @@ def reconcile_two_pass_h3_latent(
     template_video_mask = None
     template_audio_mask = None
     if template_mask is not None:
-        template_video_mask, template_audio_mask = _nested_parts(
-            template_mask, "high-resolution template noise_mask"
-        )
-        if tuple(template_video_mask.shape) != tuple(template_video.shape):
-            raise ValueError("High-resolution template video noise_mask shape mismatch")
+        template_video_mask, template_audio_mask = _nested_mask_parts(template_mask)
+        _check_video_mask(template_video_mask, template_video)
         if tuple(template_audio_mask.shape) != tuple(template_audio.shape):
             raise ValueError("High-resolution template audio noise_mask shape mismatch")
+        if not template_audio_mask.numel() or not torch.isfinite(template_audio_mask).all():
+            raise ValueError("Invalid high-resolution template audio noise_mask (empty, NaN or Inf)")
         locked_or_partial_audio = bool(torch.any(template_audio_mask < 1.0).item())
     if second_pass_audio_source == "legacy_policy":
         use_template_audio = audio_policy == "highres_template" or (
@@ -810,6 +833,8 @@ def reconcile_two_pass_h3_latent(
     else:
         use_template_audio = second_pass_audio_source == "highres_template"
     if use_template_audio:
+        if not torch.isfinite(template_audio).all():
+            raise ValueError("Selected high-resolution template audio contains NaN or Inf")
         selected_audio = template_audio
         selected_audio_source = "highres_template"
     else:
@@ -822,7 +847,8 @@ def reconcile_two_pass_h3_latent(
     if explicit is not None:
         output[spatial.APPLIED]=explicit
         if learned_latent.get("noise_mask") is not None:
-            inherited_video_mask,_=_nested_mask_parts(learned_latent["noise_mask"])
+            inherited_video_mask, _ = _nested_mask_parts(learned_latent["noise_mask"])
+            _check_video_mask(inherited_video_mask, learned_video)
     if second_pass_audio_source == "legacy_policy" and template_mask is not None:
         output["noise_mask"] = comfy.nested_tensor.NestedTensor(
             (template_video_mask, template_audio_mask)
@@ -948,24 +974,37 @@ def audit_two_pass_h3_audio(
         raise ValueError(
             "Second-pass input has no noise_mask; audio preservation cannot be audited"
         )
-    _video_mask, audio_mask = _nested_parts(input_mask, "second-pass input noise_mask")
+    video_mask, audio_mask = _nested_mask_parts(input_mask)
+    _check_video_mask(video_mask, input_video)
     if tuple(audio_mask.shape) != tuple(input_audio.shape):
         raise ValueError("Second-pass audio noise_mask shape mismatch")
+    if not audio_mask.numel() or not torch.isfinite(audio_mask).all():
+        raise ValueError("Second-pass audio noise_mask is empty or contains NaN or Inf")
     audio_mask_min = float(torch.amin(audio_mask).item())
     audio_mask_max = float(torch.amax(audio_mask).item())
+    # Reconcile builds full_like(selected_audio, strength). Compare to that
+    # representable value, not to an inexact decimal or a wider tolerance.
+    expected_stored = expected_audio_strength
+    if audio_mask.dtype in (torch.float16, torch.bfloat16):
+        expected_stored = torch.tensor(expected_audio_strength, dtype=audio_mask.dtype, device="cpu").item()
     if (
-        abs(audio_mask_min - expected_audio_strength) > 1e-6
-        or abs(audio_mask_max - expected_audio_strength) > 1e-6
+        abs(audio_mask_min - expected_stored) > 1e-6
+        or abs(audio_mask_max - expected_stored) > 1e-6
     ):
         raise ValueError(
             "Second-pass audio mask does not match expected_audio_strength: "
             f"expected={expected_audio_strength}, min={audio_mask_min}, max={audio_mask_max}"
         )
 
-    delta = output_audio.to(dtype=torch.float32) - input_audio.to(dtype=torch.float32)
-    max_abs = float(torch.amax(torch.abs(delta)).item())
-    rmse = float(torch.sqrt(torch.mean(delta.square())).item())
-    exact_equal = bool(torch.equal(input_audio, output_audio))
+    # Audio is small compared with video. Measure in CPU double precision,
+    # including on devices without float64 support, and never alter the latent.
+    delta = (output_audio.detach().to(device="cpu", dtype=torch.float64)
+             - input_audio.detach().to(device="cpu", dtype=torch.float64))
+    max_abs = float(delta.abs().amax().item())
+    if not math.isfinite(max_abs):
+        raise ValueError("Second-pass audio difference is not finite")
+    rmse = max_abs * float((delta / max_abs).square().mean().sqrt().item()) if max_abs else 0.0
+    exact_equal = max_abs == 0.0
     within_tolerance = max_abs <= locked_atol
     locked_mode = expected_audio_strength == 0.0
     if locked_mode and fail_on_locked_mismatch and not within_tolerance:
@@ -1006,7 +1045,7 @@ def audit_two_pass_h3_audio(
         "audio_relocked_exact": locked_mode,
         "sampled_latent_returned_unchanged": not locked_mode,
     }
-    return verified_output, json.dumps(report, ensure_ascii=False, sort_keys=True)
+    return verified_output, json.dumps(report, ensure_ascii=False, sort_keys=True, allow_nan=False)
 
 
 def build_two_pass_sigma_plan(

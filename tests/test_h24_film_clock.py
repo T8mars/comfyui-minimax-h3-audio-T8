@@ -52,7 +52,7 @@ def test_real_intermediate_and_final_movie_clock_matrix(tmp_path, monkeypatch):
     for intermediate, final in ((1000, 1000), (48000, 1000), (1000, 48000), (48000, 48000)):
         observed = {}
 
-        def encode(arguments, log):
+        def encode(arguments, log, **kwargs):
             args = list(arguments)
             # Explicit test-only controls also remain useful after production
             # adopts the qualified clock. The original 1000-tick negative is
@@ -63,7 +63,7 @@ def test_real_intermediate_and_final_movie_clock_matrix(tmp_path, monkeypatch):
             name = Path(args[-1]).name
             clock = final if name == "film.mp4" else intermediate
             args[-1:-1] = ["-movie_timescale", str(clock)]
-            original_run(args, log)
+            original_run(args, log, **kwargs)
             observed[name] = probe(Path(args[-1]))
 
         with monkeypatch.context() as patch:

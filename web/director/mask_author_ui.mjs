@@ -86,17 +86,24 @@ export function createMaskAuthor({root,api}) {
     async function readLatest(){
         if(previewInFlight||busy||pendingPreview===null||!draft||!dialog.open)return;
         const selectedFrame=pendingPreview,selectedFilm=film,selectedIndex=index,source=draft.source,ticket=serial;
-        pendingPreview=null;previewInFlight=true;
+        pendingPreview=null;previewInFlight=ticket;
         try{const result=await api.frame(selectedFilm,selectedIndex,selectedFrame);if(ticket!==serial||!dialog.open)return;
             if(!result||result.frame!==frame||result.media_sha256!==source.media_sha256)throw Error('源片或项目已切换，未套用旧帧');
             const image=$('[data-mask-image]');image.onload=()=>{if(ticket===serial&&dialog.open){ready=true;image.style.opacity='1';canvas.setAttribute('aria-busy','false');draw();}};image.src=result.data_url;
         }catch(error){if(ticket===serial)status.textContent='源帧未读取：'+error.message;}
-        finally{previewInFlight=false;if(pendingPreview!==null&&dialog.open)queueMicrotask(readLatest);}
+        finally{
+            // Coalesce scrubbing in one session. A late response from a
+            // closed editor must not unlock another shot's pending request.
+            if(previewInFlight===ticket){
+                previewInFlight=false;
+                if(pendingPreview!==null&&dialog.open)queueMicrotask(readLatest);
+            }
+        }
     }
     async function select(next){
         if(!draft||busy)return;
-        if(drag){restoreUndo();drag=null;}
         const source=draft.source;if(!Number.isInteger(next)||next<source.in_frame||next>=source.out_frame)return;
+        if(drag){restoreUndo();drag=null;}
         frame=next;slider.value=String(frame);$('[data-mask-position]').textContent=`源片第 ${frame} 帧 · ${(frame/source.fps).toFixed(3)} 秒`;
         ready=false;canvas.setAttribute('aria-busy','true');$('[data-mask-image]').style.opacity='.35';shownMask=null;draw();serial++;updateSuggestion();
         pendingPreview=frame;clearTimeout(previewTimer);previewTimer=setTimeout(readLatest,80);
@@ -104,25 +111,38 @@ export function createMaskAuthor({root,api}) {
     function point(event){const b=canvas.getBoundingClientRect();return [Math.max(0,Math.min(1,(event.clientX-b.left)/b.width)),Math.max(0,Math.min(1,(event.clientY-b.top)/b.height))];}
     function extendStroke(event){const next=point(event),last=drag.stroke.points.at(-1);if(next[0]!==last[0]||next[1]!==last[1])drag.stroke.points.push(next);}
     canvas.addEventListener('pointerdown',event=>{
-        if(!ready||busy||event.button!==0)return;const width=Number($('[data-mask-width]').value);if(!Number.isFinite(width)||width<=0){status.textContent='画笔像素必须为正数。';return;}
+        if(!ready||busy||drag||event.button!==0)return;const width=Number($('[data-mask-width]').value);if(!Number.isFinite(width)||width<=0){status.textContent='画笔像素必须为正数。';return;}
         snapshot();const stroke={tool,width:width/Math.min(canvas.width,canvas.height),points:[point(event)]};
         (draft.strokes[String(frame)]??=[]).push(stroke);drag={pointer:event.pointerId,stroke};canvas.setPointerCapture(event.pointerId);draw();event.preventDefault();
     });
     canvas.addEventListener('pointermove',event=>{if(drag?.pointer!==event.pointerId)return;extendStroke(event);draw();event.preventDefault();});
     canvas.addEventListener('pointerup',event=>{if(drag?.pointer!==event.pointerId)return;extendStroke(event);drag=null;canvas.releasePointerCapture(event.pointerId);draw();changed();});
-    canvas.addEventListener('pointercancel',()=>{if(!drag)return;restoreUndo();drag=null;draw();});
-    dialog.addEventListener('close',()=>{serial++;ready=false;drag=null;pendingPreview=null;clearTimeout(previewTimer);});
-    canvas.addEventListener('lostpointercapture',()=>{if(drag){restoreUndo();drag=null;draw();}});
+    function cancelStroke(event){
+        if(drag?.pointer!==event.pointerId)return;
+        restoreUndo();drag=null;draw();
+    }
+    canvas.addEventListener('pointercancel',cancelStroke);
+    canvas.addEventListener('lostpointercapture',cancelStroke);
+    dialog.addEventListener('close',()=>{if(dialog.open)return;serial++;ready=false;drag=null;pendingPreview=null;clearTimeout(previewTimer);});
     slider.addEventListener('input',()=>select(Number(slider.value)));
     dialog.addEventListener('cancel',event=>{event.preventDefault();close();});
     async function save(){
-        const ticket=serial;const result=await api.save(film,index,authorId,draft);if(ticket!==serial||!dialog.open)return false;
-        if(!result)throw Error('项目已切换；当前稿件保留');draft=result;saved=JSON.stringify(draft);status.textContent='遮罩稿已保存，可重新打开继续编辑。';return true;
+        // Omitted bases mean "preserve" to older servers. Undoing the first
+        // saved suggestion must explicitly send an empty map to remove it.
+        const ticket=serial,body={...draft,bases:draft.bases??{}};
+        const result=await api.save(film,index,authorId,body);
+        if(ticket!==serial||!dialog.open)return false;
+        if(!result)throw Error('项目已切换；当前稿件保留');
+        if(result.id!==authorId||result.film_id!==film.id||result.project_id!==film.project_id||
+           exactSource(result.source)!==exactSource(draft.source)||!result.sha256||
+           (result.revision!==draft.revision+1&&(dirty()||result.revision!==draft.revision||result.sha256!==draft.sha256)))
+            throw Error('遮罩保存回执不属于当前稿件或版本');
+        draft=result;saved=JSON.stringify(draft);status.textContent='遮罩稿已保存，可重新打开继续编辑。';return true;
     }
     dialog.addEventListener('click',async event=>{
         const button=event.target.closest('button');if(!button)return;
         if(button.hasAttribute('data-mask-close')){close();return;}
-        if(busy)return;
+        if(busy||drag)return;
         if(button.dataset.maskTool){tool=button.dataset.maskTool;dialog.querySelectorAll('[data-mask-tool]').forEach(x=>x.setAttribute('aria-pressed',String(x===button)));return;}
         if(!draft)return;
         if(button.dataset.maskTrackJump!==undefined){select(Number(button.dataset.maskTrackJump));return;}
@@ -153,27 +173,34 @@ export function createMaskAuthor({root,api}) {
         if(button.hasAttribute('data-mask-clear')){snapshot();draft.strokes[String(frame)]=[];if(draft.bases)delete draft.bases[String(frame)];draw();changed();return;}
         if(button.hasAttribute('data-mask-undo')){if(undo.length){restoreUndo();draw();changed();}return;}
         if(button.hasAttribute('data-mask-copy')){
-            const a=Number($('[data-mask-copy-start]').value),b=Number($('[data-mask-copy-end]').value),source=draft.source;
+            const a=$('[data-mask-copy-start]').valueAsNumber,b=$('[data-mask-copy-end]').valueAsNumber,source=draft.source;
             if(!Number.isInteger(a)||!Number.isInteger(b)||a>b||a<source.in_frame||b>=source.out_frame){status.textContent='复制范围须在本镜已采用的整数帧范围内。';return;}
             if(draft.bases?.[String(frame)]){status.textContent='此帧以同帧传播建议为底稿，不能把该建议复制为其它源帧。';return;}
-            snapshot();const current=structuredClone(draft.strokes[String(frame)]||[]);for(let i=a;i<=b;i++){draft.strokes[String(i)]=structuredClone(current);if(draft.bases)delete draft.bases[String(i)];}draw();changed();return;
+            if(!Object.hasOwn(draft.strokes,String(frame))){status.textContent='本帧没有人工遮罩。请先绘制，或明确清空本帧后再复制空遮罩。';return;}
+            snapshot();const current=structuredClone(draft.strokes[String(frame)]);for(let i=a;i<=b;i++){draft.strokes[String(i)]=structuredClone(current);if(draft.bases)delete draft.bases[String(i)];}draw();changed();return;
         }
         if(button.hasAttribute('data-mask-save')||button.hasAttribute('data-mask-export')){
-            busy=true;slider.disabled=true;
+            const at=serial;busy=true;slider.disabled=true;
             try{if(await save()&&button.hasAttribute('data-mask-export')){const ticket=serial,url=await api.export(film,index,authorId);if(ticket===serial&&dialog.open&&url){const a=$('[data-mask-download]');a.href=url;a.hidden=false;status.textContent='逐帧 MASK 已导出。未画帧为空，原片与原声保留。';}}}
-            catch(error){status.textContent='未完成：'+error.message+'；当前绘制保留，没有自动重试。';}
-            finally{busy=false;slider.disabled=false;if(pendingPreview!==null)readLatest();}
+            catch(error){if(at===serial)status.textContent='未完成：'+error.message+'；当前绘制保留，没有自动重试。';}
+            finally{if(at===serial){busy=false;slider.disabled=false;if(pendingPreview!==null)readLatest();}}
         }
     });
     return {mayClose,close,dispose(){serial++;dialog.remove();},async open(selected,selectedIndex){
         if(dialog.open&&!mayClose())return;film=selected;index=selectedIndex;ready=false;busy=true;draft=null;undo=[];drag=null;serial++;modal.show();status.textContent='读取该采用版本的遮罩稿…';
+        // Reset prior media and downloads before requesting another shot.
+        clearTimeout(previewTimer);pendingPreview=null;previewInFlight=false;slider.disabled=true;
+        const download=$('[data-mask-download]');download.hidden=true;download.removeAttribute('href');
+        $('[data-mask-position]').textContent='';$('[data-mask-track-base]').disabled=true;
+        const image=$('[data-mask-image]');image.onload=null;image.removeAttribute('src');
+        canvas.setAttribute('aria-busy','true');context.clearRect(0,0,canvas.width,canvas.height);
         track=null;shownMask=null;$('[data-mask-track]').open=false;$('[data-mask-track-file]').hidden=true;$('[data-mask-track-issues]').replaceChildren();$('[data-mask-track-state]').textContent='';
         const entry=selected.entries[selectedIndex],key='t8director.maskSource:'+selected.project_id+':'+exactSource(entry);
         authorId=null;
         try{const pointer=JSON.parse(localStorage.getItem(key)||'null');if(pointer?.film_id&&pointer?.author_id&&Number.isInteger(pointer.index)){film={id:pointer.film_id,project_id:selected.project_id};index=pointer.index;authorId=pointer.author_id;}else authorId=localStorage.getItem('t8director.maskAuthor:'+film.id+':'+index);}catch{/* local storage is optional */}
         if(!authorId)authorId=directorUUID();
         const ticket=serial;
-        try{const result=await api.load(film,index,authorId);if(ticket!==serial||!dialog.open)return;if(!result||exactSource(result.source)!==exactSource(entry))throw Error('项目或采用范围已切换');
+        try{const result=await api.load(film,index,authorId);if(ticket!==serial||!dialog.open)return;if(!result||result.id!==authorId||result.film_id!==film.id||result.project_id!==film.project_id||exactSource(result.source)!==exactSource(entry))throw Error('项目或采用范围已切换');
             draft=result;saved=JSON.stringify(draft);const s=draft.source;canvas.width=s.width;canvas.height=s.height;
             try{localStorage.setItem(key,JSON.stringify({film_id:film.id,index,author_id:authorId}));}catch{/* save remains available */}
             $('[data-mask-plane]').style.cssText+=`;aspect-ratio:${s.width}/${s.height};width:min(100%,${50*s.width/s.height}dvh)`;

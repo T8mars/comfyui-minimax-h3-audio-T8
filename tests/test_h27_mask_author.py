@@ -204,3 +204,25 @@ def test_explicit_retry_after_lost_save_reply_is_idempotent(tmp_path):
     first = save_author(store, project["id"], film["id"], 0, uid, draft)
     second = save_author(store, project["id"], film["id"], 0, uid, draft)
     assert first == second and second["revision"] == 1
+
+
+@pytest.mark.parametrize("x,y", [(0, 0), (7, 4), (15, 15)])
+def test_single_pixel_stamp_and_erase_are_pixel_exact(x, y):
+    stroke = {"tool": "paint", "width": 1 / 16, "points": [[x / 15, y / 15]]}
+    mask = np.asarray(rasterize([stroke], 16, 16))
+    assert mask[y, x] == 255 and np.count_nonzero(mask) == 1
+    white = Image.new("L", (16, 16), 255)
+    erased = np.asarray(rasterize([{**stroke, "tool": "erase"}], 16, 16, white))
+    assert erased[y, x] == 0 and np.count_nonzero(erased) == 255
+
+
+def test_noop_save_keeps_current_propagation_and_wrong_draft_identity_is_rejected(tmp_path):
+    store, _, project, _, film = frozen(tmp_path, trim=True)
+    ids = store, project["id"], film["id"], 0, str(uuid.uuid4())
+    draft = load_author(*ids)
+    draft["strokes"]["2"] = [brush()]
+    saved = save_author(*ids, draft)
+    assert save_author(*ids, saved) == saved
+    with pytest.raises(ValueError, match="遮罩稿"):
+        save_author(*ids, {**saved, "id": str(uuid.uuid4())})
+    assert load_author(*ids) == saved

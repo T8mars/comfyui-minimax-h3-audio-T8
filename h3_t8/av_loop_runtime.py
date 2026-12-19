@@ -298,7 +298,7 @@ class _Owner:
             raise ValueError("periodic plan binding changed after selection")
         self.plan.__post_init__()
 
-    def sampler(self, executor, guider, sigmas, extra_args, callback, noise, *args, **kwargs):
+    def _noise_state(self, guider, extra_args, noise):
         self.validate()
         shapes = getattr(guider.inner_model, "latent_shapes", None)
         if shapes is None:
@@ -315,13 +315,18 @@ class _Owner:
         disabled = not bool(torch.count_nonzero(video))
         swap = torch.zeros_like(video) if disabled or scale is None else (
             torch.randn(video.shape, generator=generator, device=video.device, dtype=video.dtype) - video) * scale
-        state = {"owner": self, "swap": swap, "sampling": sampling, "sampling_host": guider.inner_model,
-                 "noise_scale": scale, "fresh_padding_noise_bound": scale is not None,
-                 "fresh_padding_noise_applied": False,
-                 "forward_calls": 0, "view_calls": 0,
-                 "noise_disabled": not bool(torch.count_nonzero(video)), "status": "running"}
-        token = _REQUEST.set(state)
+        return {"owner": self, "swap": swap, "sampling": sampling, "sampling_host": guider.inner_model,
+                "noise_scale": scale, "fresh_padding_noise_bound": scale is not None,
+                "fresh_padding_noise_applied": False, "noise_disabled": disabled}
+
+    def sampler(self, executor, guider, sigmas, extra_args, callback, noise, *args, **kwargs):
+        # A failed preflight is also a request. Do not leave the last successful
+        # view count in the audit when packing or noise validation fails.
+        state = {"forward_calls": 0, "view_calls": 0, "status": "running"}
+        token = None
         try:
+            state.update(self._noise_state(guider, extra_args, noise))
+            token = _REQUEST.set(state)
             result = executor(guider, sigmas, extra_args, callback, noise, *args, **kwargs)
             _finite(result, "sampler output")
             if result.shape != noise.shape:
@@ -337,7 +342,8 @@ class _Owner:
         finally:
             self.last = {key: value for key, value in state.items()
                          if key not in ("owner", "swap", "sampling", "sampling_host")}
-            _REQUEST.reset(token)
+            if token is not None:
+                _REQUEST.reset(token)
 
     def diffusion(self, executor, x, timestep, context, transformer_options, **kwargs):
         self.validate()
@@ -501,9 +507,14 @@ def decode_loop(samples, video_vae, audio_vae, plan):
     if pixels.ndim == 5 and pixels.shape[0] == 1:
         pixels = pixels.flatten(0, 1)
     expected_frames = plan.length + 34 * plan.pad_clips
-    if pixels.ndim != 4 or pixels.shape[0] != expected_frames or pixels.shape[-1] not in (3, 4):
-        raise ValueError(f"video decoder must return {expected_frames} actual channel-last frames")
-    images = pixels[plan.pad_clips * 17:plan.pad_clips * 17 + plan.frames]
+    if (pixels.ndim != 4 or pixels.shape[0] != expected_frames or pixels.shape[-1] not in (3, 4)
+            or min(pixels.shape[1:3]) < 1 or not pixels.is_floating_point()):
+        raise ValueError(f"video decoder must return {expected_frames} nonempty floating channel-last frames")
+    # A contiguous slice may still retain the full padded decode in Core's
+    # output cache. Own just the crop and release padding before audio decode.
+    start = plan.pad_clips * 17
+    images = pixels[start:start + plan.frames].clone(memory_format=torch.contiguous_format)
+    del pixels, padded_v
     comfy.model_management.throw_exception_if_processing_interrupted()
     padded_a = periodic(audio[..., :plan.audio_ticks], plan.audio_pad, plan.audio_pad, -1)
     sound = vae_decode_audio(audio_vae, {"samples": padded_a})
@@ -512,7 +523,8 @@ def decode_loop(samples, video_vae, audio_vae, plan):
     if waveform.ndim != 3 or waveform.shape[:2] != (1, 2):
         raise ValueError("audio decoder must return actual [1,2,PCM] stereo")
     crop = pcm_plan(plan, sound["sample_rate"], padded_a.shape[-1], waveform.shape[-1])
-    sound = {**sound, "waveform": waveform[..., crop["start_sample"]:crop["end_sample"]]}
+    clipped = waveform[..., crop["start_sample"]:crop["end_sample"]]
+    sound = {**sound, "waveform": clipped.clone(memory_format=torch.contiguous_format)}
     return images, sound, {"schema": KEY + "_decode", "plan": plan.report(), "pcm": crop,
                            "video_frames": images.shape[0], "source": deepcopy(SOURCE),
                            "trained_GPU_qualified": False, "quality_accepted": False}

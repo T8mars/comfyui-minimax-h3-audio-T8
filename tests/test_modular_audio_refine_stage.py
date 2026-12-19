@@ -148,7 +148,16 @@ def test_audio_refine_node_families_are_append_only_and_typed():
 def test_all_existing_audio_refine_workflows_keep_the_external_sampler_and_gate():
     source_paths = sources()
     assert len(source_paths) == 10
-    for path in source_paths:
+    all_paths = sources(include_plain=True)
+    derived = set(all_paths) - set(source_paths)
+    assert {p.name for p in derived} == {
+        "Audio_Refine_Long_Video_Turbo8_EXP_普通提示词.json",
+        "Audio_Refine_Turbo8_EXP_普通提示词.json",
+    }
+    for path in derived:
+        original = json.loads(path.read_text(encoding="utf-8"))["extra"]["t8_plain_source"]
+        assert Path(__file__).resolve().parents[1] / original in source_paths
+    for path in all_paths:
         old = json.loads(Path(path).read_text(encoding="utf-8"))
         graph = split_frontend(old)
         nodes = {node["id"]: node for node in graph["nodes"]}

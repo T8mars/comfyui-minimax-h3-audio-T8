@@ -238,12 +238,14 @@ def upscale_2d(
                 predicted = network._forward_full(
                     normalized, (height, width), tier=sharpness
                 )
+                shared._check_prediction_shape(predicted, (*work.shape[:3], height, width))
                 if not torch.isfinite(predicted).all():
                     raise RuntimeError("2D visual resizer produced NaN or Inf")
                 restored = predicted[:, :, start - lo : end - lo] * std + mean
-                result[:, :, start:end] = restored.to(
-                    device=result.device, dtype=video.dtype
-                )
+                restored = restored.to(device=result.device, dtype=video.dtype)
+                if not torch.isfinite(restored).all():
+                    raise RuntimeError("2D visual resizer produced NaN or Inf in the output dtype")
+                result[:, :, start:end] = restored
                 calls += 1
                 del work, normalized, predicted, restored
             mm.throw_exception_if_processing_interrupted()

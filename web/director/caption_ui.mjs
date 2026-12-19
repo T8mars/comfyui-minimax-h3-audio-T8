@@ -19,6 +19,17 @@ export function validateCaptionDraft(film,input) {
     }
     return structuredClone(input);
 }
+// The server may serialize the same input with a different object key order.
+const canonicalInput=value=>JSON.stringify(value,(_key,item)=>
+    item&&typeof item==='object'&&!Array.isArray(item)
+        ?Object.fromEntries(Object.keys(item).sort().map(key=>[key,item[key]])):item);
+function verifyCaptionReceipt(result,film,input) {
+    const target=result.target;
+    if(!result.id||target?.caption_id!==result.id||target.project_id!==film.project_id||target.film_id!==film.id||
+       result.project_id!==film.project_id||result.film_id!==film.id||result.film_sha256!==film.sha256||
+       canonicalInput(result.input)!==canonicalInput(input)||!Array.isArray(result.cues)||!Array.isArray(result.notices))
+        throw Error('字幕回执不完整或与当前整片、稿件不一致');
+}
 export function captionResultHTML(result,esc) {
     const provenance=result.text_status?.startsWith('recognized_audio')?'含实际音轨识别草稿，可人工修改；未认证说话人和口型。':'计划文本，未核实实际发音和逐字对齐。';
     const translations=result.translation_srt_url&&result.translation_vtt_url?` · 译文 ${result.translation_cues.length} 条：<a href="${esc(result.translation_srt_url)}" download>下载译文 SRT</a> · <a href="${esc(result.translation_vtt_url)}" download>下载译文 VTT</a>`:'';
@@ -49,7 +60,7 @@ export function createFilmCaptionEditor({host,film,save,restoreDraft,importSpeec
     function changed(){revision++;state.textContent='字幕稿已更改，尚未保存新附件。';render();}
     function render(){
         $('[data-caption-rows]').innerHTML=draft.tracks.flatMap((track,ti)=>track.word_review?.mode==='word_review'?[`<li>${esc(entries.get(track.shot_id).name)} · 原文使用逐词校订稿（${track.word_review.words.length} 词，${track.word_review.translations.length} 条译文）；旧分句稿保留。</li>`]:track.cues.map((cue,ci)=>`<li><div class="o-row o-between"><small>${esc(entries.get(track.shot_id).name)} · ${esc(track.clock.unit==='frames'?'源片帧':'音频采样点')} [${cue.start}, ${cue.end}) · ${esc(track.source.kind==='recognized_audio'?'音轨识别草稿':track.source.kind==='speech_planned_text'?'Speech 计划稿':'手写计划稿')}</small><button type="button" data-caption-edit="${ti}:${ci}">编辑</button><button type="button" data-caption-remove="${ti}:${ci}">删除此条</button></div><p class="w-caption-cue-text">${esc(cue.text)}</p></li>`)).join('');
-        wordUI.render();
+        wordUI.render();wordUI.busy(busy);
         if(objectURL)URL.revokeObjectURL(objectURL);
         objectURL=URL.createObjectURL(new Blob([JSON.stringify(draft,null,2)],{type:'application/json'}));$('[data-caption-draft]').href=objectURL;
     }
@@ -74,7 +85,7 @@ export function createFilmCaptionEditor({host,film,save,restoreDraft,importSpeec
     }
     host.addEventListener('change',async event=>{
         if(event.target.matches('[data-caption-shot]')){
-            if(wordUI.pending()){event.target.value=previousShot;state.textContent='请先应用或取消当前词或译文的修改，再切换镜头。';return;}
+            if(pendingText()){event.target.value=previousShot;state.textContent='请先添加或清空字幕、应用或取消正在编辑的内容，再切换镜头。';return;}
             setRange();return;
         }
         const file=event.target.files?.[0];if(!file)return;
@@ -82,6 +93,7 @@ export function createFilmCaptionEditor({host,film,save,restoreDraft,importSpeec
         if(!speech&&!event.target.matches('[data-caption-import]'))return;
         const entry=current(),ticket=revision,confirmed=$('[data-caption-confirm]').checked;
         event.target.value='';
+        if(pendingText()){state.textContent='请先添加或清空字幕、应用或取消正在编辑的内容，再导入。';return;}
         if(speech&&!confirmed){state.textContent='请先确认时间表对应所选镜头的采用音轨。';return;}
         if((speech?draft.tracks.some(track=>track.shot_id===entry.shot_id):isDirty())&&!confirm(speech?'替换所选镜头已有的字幕稿？其它镜头不变。':'用文件替换当前字幕稿？未保存内容会被替换。'))return;
         editable(true);
@@ -91,6 +103,7 @@ export function createFilmCaptionEditor({host,film,save,restoreDraft,importSpeec
                 const track=await importSpeech(film,entry.shot_id,value,confirmed);
                 if(!alive(ticket))return;
                 if(!track){state.textContent='项目已切换，未把 Speech 时间表写入当前窗口；原稿保留。';return;}
+                if(track.shot_id!==entry.shot_id||track.source?.kind!=='speech_planned_text')throw Error('Speech 回执与所选镜头或字幕来源不一致');
                 validateCaptionDraft(film,{...draft,tracks:[...draft.tracks.filter(row=>row.shot_id!==entry.shot_id),track]});replaceTrack(track);
             }else{draft=validateCaptionDraft(film,value);wordUI.reset();changed();}
             state.textContent='已导入计划稿；尚未保存，且未核实实际发音。';
@@ -108,6 +121,7 @@ export function createFilmCaptionEditor({host,film,save,restoreDraft,importSpeec
         if(wordUI.pending()){state.textContent='请先应用或取消当前词或译文的修改。';return;}
         const entry=current();
         if(button.hasAttribute('data-caption-reopen')&&restoreDraft){
+            if(pendingText()){state.textContent='请先添加或清空字幕，再恢复上次保存的稿件。';return;}
             if(isDirty()&&!confirm('用上次保存的附件恢复字幕稿？当前未保存修改会被替换。'))return;
             const ticket=revision;editable(true);state.textContent='正在对照已保存附件与当前固定成片…';
             try{const result=await restoreDraft(film);if(!alive(ticket))return;
@@ -127,10 +141,10 @@ export function createFilmCaptionEditor({host,film,save,restoreDraft,importSpeec
         }
         if(button.dataset.captionEdit){
             const [ti,ci]=button.dataset.captionEdit.split(':').map(Number),track=draft.tracks[ti],cue=track.cues[ci],rate=track.clock.unit==='frames'?entries.get(track.shot_id).media.fps:track.clock.rate;
-            host.querySelectorAll('[data-caption-edit-panel]').forEach(panel=>panel.remove());
+            wordUI.busy(true);
             button.closest('li').insertAdjacentHTML('beforeend',`<div data-caption-edit-panel><label>开始 / 秒<input data-caption-edit-start type="number" min="0" step="any" value="${cue.start/rate}"></label><label>结束 / 秒<input data-caption-edit-end type="number" min="0" step="any" value="${cue.end/rate}"></label><textarea data-caption-edit-text rows="2">${esc(cue.text)}</textarea><button type="button" data-caption-edit-apply="${ti}:${ci}">应用修改</button><button type="button" data-caption-edit-cancel>取消修改</button></div>`);return;
         }
-        if(button.hasAttribute('data-caption-edit-cancel')){button.closest('[data-caption-edit-panel]').remove();return;}
+        if(button.hasAttribute('data-caption-edit-cancel')){button.closest('[data-caption-edit-panel]').remove();wordUI.busy(busy);return;}
         if(button.dataset.captionEditApply){
             const [ti,ci]=button.dataset.captionEditApply.split(':').map(Number),track=draft.tracks[ti],rate=track.clock.unit==='frames'?entries.get(track.shot_id).media.fps:track.clock.rate;
             const next=structuredClone(draft);next.tracks[ti].cues[ci]={start:Math.round($('[data-caption-edit-start]').valueAsNumber*rate),end:Math.round($('[data-caption-edit-end]').valueAsNumber*rate),text:$('[data-caption-edit-text]').value};
@@ -153,7 +167,10 @@ export function createFilmCaptionEditor({host,film,save,restoreDraft,importSpeec
             if(draft.tracks.some(row=>row.shot_id===entry.shot_id)&&confirm('清除所选镜头的字幕稿？不会删除已保存的字幕附件或原片。')){draft.tracks=draft.tracks.filter(row=>row.shot_id!==entry.shot_id);changed();}
         }
         if(button.dataset.captionRemove){
-            const [ti,ci]=button.dataset.captionRemove.split(':').map(Number);draft.tracks[ti].cues.splice(ci,1);draft.tracks=draft.tracks.filter(track=>track.cues.length);changed();
+            const [ti,ci]=button.dataset.captionRemove.split(':').map(Number);const track=draft.tracks[ti];
+            track.cues.splice(ci,1);
+            if(!track.cues.length&&!track.word_review)draft.tracks.splice(ti,1);
+            changed();
         }
         if(button.hasAttribute('data-caption-save')){
             if(pendingText()){state.textContent='文字框内还有未添加的字幕，请先点“添加字幕”。';return;}
@@ -161,9 +178,11 @@ export function createFilmCaptionEditor({host,film,save,restoreDraft,importSpeec
             try{
                 const result=await save(film,input);if(!alive(ticket))return;
                 if(!result){state.textContent='项目已切换，未把旧项目的字幕结果写入当前窗口；请回原项目点“上次字幕”核对。';return;}
-                saved=JSON.stringify(input);state.innerHTML=captionResultHTML(result,esc);
+                verifyCaptionReceipt(result,film,input);
+                state.innerHTML=captionResultHTML(result,esc);
                 const reasons={empty_text_omitted:'空文字已忽略',outside_adopted_trim_omitted:'字幕不在采用范围内，已忽略',below_millisecond_resolution_omitted:'字幕短于毫秒精度，已忽略',partially_trimmed_text_needs_review:'字幕被剪辑范围截断，保留全文，请复核',overlapping_cues_retained:'保留了重叠字幕，请复核'};
                 $('[data-caption-notices]').innerHTML=[...result.notices,...(result.translation_notices||[]).map(n=>({...n,translated:true}))].map(notice=>`<li>${notice.translated?'译文 · ':''}${esc(entries.get(notice.shot_id)?.name||notice.shot_id)} · ${notice.cue_index+1}：${esc(reasons[notice.reason]||notice.reason)}</li>`).join('');
+                saved=JSON.stringify(input);
             }catch(error){if(alive(ticket))state.textContent='字幕未确认保存：'+error.message+'。原视频和 MP4 导出状态不变；可用相同稿件重试，或查“上次字幕”。';}
             finally{if(!disposed)editable(false);}
         }

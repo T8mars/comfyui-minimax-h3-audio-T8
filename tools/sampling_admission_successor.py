@@ -17,7 +17,7 @@ PARENT = "2820d285ce2b563008715a4a04b8b000727f3de7"
 # The historical anchors, old/new call identities, eligible file names and
 # recipe-anchor names form the review scope; editing file hashes cannot add
 # a sampler, grant a site replacement, or change a historical ledger.
-REVIEW_SCOPE_SHA = "9ad9093143129a38fd4d3515df7cf5ba19577cb7089f9eac75ca0ae6f82396af"
+REVIEW_SCOPE_SHA = "cef68a3dac82daf20b240401b137931ff9a47d78f597121d397b062ae5ffc9e4"
 KEYS = ("path", "symbol", "callee", "call_sha256")
 
 # v1.111.0 / 4b3ea34: this is the VAE posterior of the input video,

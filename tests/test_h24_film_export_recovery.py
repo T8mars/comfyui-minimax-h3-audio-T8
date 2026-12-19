@@ -86,12 +86,12 @@ def test_faults_preserve_originals_old_success_and_allow_explicit_new_export(tmp
     original_run, original_replace, original_write = exporter._run, Path.replace, exporter.atomic_json
     calls = []
 
-    def encode(arguments, log):
+    def encode(arguments, log, **kwargs):
         name = Path(arguments[-1]).name
         calls.append(name)
         if (failure == "second_clip" and name == "clip-0001.mov") or (failure == "concat" and name == "film.mp4"):
             raise RuntimeError("owned injected encoder failure")
-        return original_run(arguments, log)
+        return original_run(arguments, log, **kwargs)
 
     def replace(source, destination):
         if failure == "publish" and source.name == "film.mp4":

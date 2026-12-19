@@ -8,6 +8,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+from pathlib import Path
+import sys
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tools.build_modular_audio_refine_resume_all import pairs_from_current_sources
 from tools.build_modular_audio_refine_workflows import ROOT, sources

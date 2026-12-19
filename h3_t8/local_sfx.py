@@ -1,6 +1,7 @@
 """Local PCM candidates, without inventing H3 latents or source separation."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 import hashlib
 import json
 import math
@@ -12,9 +13,10 @@ from .core import validate_audio
 
 
 def _pcm(audio, name):
-    waveform, rate = validate_audio(audio, name)
-    if type(audio["sample_rate"]) is not int or rate <= 0:
+    # Check before the generic AUDIO validator converts the rate with int().
+    if isinstance(audio, Mapping) and (type(audio.get("sample_rate")) is not int or audio["sample_rate"] <= 0):
         raise ValueError(f"{name} requires a positive integer sample rate")
+    waveform, rate = validate_audio(audio, name)
     if not waveform.is_floating_point() or not bool(torch.isfinite(waveform).all()):
         raise ValueError(f"{name} requires finite floating-point PCM")
     return waveform.detach().cpu(), rate
@@ -99,12 +101,16 @@ def prepare_local_sfx_candidates(
     tolerance = 8 * torch.finfo(source.dtype).eps * max(1., float(source.abs().amax()), float(voice.abs().amax()))
     if reconstruction_error > tolerance:
         raise ValueError("Source and protected voice cannot numerically reconstruct the original PCM")
-    window = residual[..., start:end]
-    reference_rms = _rms(window)
+    # Half precision corrupts resampling filter phases and can round quiet
+    # candidates to silence before RMS matching. Cast back only after mixing.
+    working_dtype = torch.promote_types(source.dtype, torch.float32)
+    source_window = source[..., start:end].to(working_dtype)
+    voice_window = voice[..., start:end].to(working_dtype)
+    reference_rms = _rms(source_window - voice_window)
     target_rms = reference_rms if level_policy == "match_source_rms" else 10 ** (target_rms_dbfs / 20)
-    weight = torch.ones(end-start, dtype=source.dtype)
+    weight = torch.ones(end-start, dtype=working_dtype)
     if fade:
-        ramp = torch.linspace(0, math.pi/2, fade, dtype=source.dtype).sin().square()
+        ramp = torch.linspace(0, math.pi/2, fade, dtype=working_dtype).sin().square()
         weight[:fade], weight[-fade:] = ramp, ramp.flip(0)
     offset = _absolute_sample_tick(candidate_start_seconds, rate)
     rows = {}
@@ -116,7 +122,7 @@ def prepare_local_sfx_candidates(
         candidate, input_rate = _pcm(audio, name)
         identity = _identity(candidate)
         original_channels = candidate.shape[1]
-        candidate = _resample(candidate.to(dtype=source.dtype), input_rate, rate)
+        candidate = _resample(candidate.to(dtype=working_dtype), input_rate, rate)
         candidate = _match_channels(candidate, source.shape[1])
         if offset + end-start > candidate.shape[-1]:
             raise ValueError(f"{name} PCM is too short for the local window and offset; no padding or looping")
@@ -133,10 +139,10 @@ def prepare_local_sfx_candidates(
         matched = candidate * gain
         # The fixed component contains the original at transition edges and
         # the untouched voice at full replacement. Only candidate is attenuated.
-        fixed = source[..., start:end] * (1-weight) + voice[..., start:end] * weight
+        fixed = source_window * (1-weight) + voice_window * weight
         contribution = matched * weight
         headroom_gain = _candidate_headroom(fixed, contribution) if headroom_policy == "attenuate_candidate" else 1.
-        changed = fixed + contribution * headroom_gain
+        changed = (fixed + contribution * headroom_gain).to(source.dtype)
         if not bool(torch.isfinite(changed).all()):
             raise ValueError(f"{name} gain or mixing produced nonfinite PCM")
         output = source.clone()

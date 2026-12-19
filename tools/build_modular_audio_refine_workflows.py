@@ -35,10 +35,13 @@ KNOWN_NEW_TRAILING_DEFAULTS = {
 }
 
 
-def sources():
+def sources(*, include_plain=False):
+    """S26 pins originals only; catalogue-derived plain copies are not new sources."""
     found = []
     for path in sorted(SOURCE_DIR.glob("*.json")):
         graph = json.loads(path.read_text(encoding="utf-8"))
+        if not include_plain and graph.get("extra", {}).get("t8_plain_source"):
+            continue
         if any(node["type"] in FAMILIES for node in graph["nodes"]):
             found.append(path)
     return found

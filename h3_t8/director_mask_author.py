@@ -67,7 +67,10 @@ def load_author(store, project_id, film_id, index, author_id):
         }
     saved = json.loads(path.read_text(encoding="utf-8"))
     if (
-        saved.get("project_id") != project_id
+        not isinstance(saved, dict)
+        or saved.get("schema") != SCHEMA
+        or saved.get("id") != author_id
+        or saved.get("project_id") != project_id
         or saved.get("film_id") != film_id
         or saved.get("source") != binding
         or sha({k: v for k, v in saved.items() if k != "sha256"}) != saved.get("sha256")
@@ -129,6 +132,11 @@ def _strokes(value, source):
 def save_author(store, project_id, film_id, index, author_id, body):
     with _LOCK:
         previous = load_author(store, project_id, film_id, index, author_id)
+        if not isinstance(body, dict) or any(
+            key in body and body[key] != previous[key]
+            for key in ("schema", "id", "project_id", "film_id")
+        ):
+            raise ValueError("遮罩稿编号、项目或版本不一致；没有覆盖原稿")
         if body.get("source") != previous["source"]:
             raise ValueError("采用版本、范围或源媒体已变；没有把旧遮罩套到新片")
         strokes = _strokes(body.get("strokes"), previous["source"])
@@ -145,12 +153,15 @@ def save_author(store, project_id, film_id, index, author_id, body):
                 if previous.get('bases',{}).get(frame)!=ref:
                     suggest_png(store,previous,ref['run_id'],int(frame),ref['png_sha256'])
         if (
-            type(body.get("revision")) is int
-            and body["revision"] == previous["revision"] - 1
+            previous["revision"] > 0
+            and type(body.get("revision")) is int
+            and body["revision"] in (previous["revision"], previous["revision"] - 1)
             and strokes == previous["strokes"]
             and bases == previous.get('bases',{})
         ):
-            return previous  # Explicit retry after an unconfirmed save reply.
+            # Retrying a lost reply or exporting unchanged strokes must not
+            # invalidate optical-flow suggestions bound to the saved digest.
+            return previous
         if (
             type(body.get("revision")) is not int
             or body["revision"] != previous["revision"]
@@ -201,6 +212,11 @@ def rasterize(strokes, width, height, base=None):
         color = 255 if stroke["tool"] == "paint" else 0
         if len(points) > 1:
             draw.line(points, fill=color, width=size, joint="curve")
+        if size == 1:
+            # Pillow truncates half-pixel ellipse bounds: a dot at (0, 0)
+            # disappears, while a dot inside the frame covers four pixels.
+            draw.point(points, fill=color)
+            continue
         radius = size / 2
         for x, y in points:
             draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=color)
