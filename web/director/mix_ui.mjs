@@ -91,9 +91,12 @@ export function createMixEditor(host,{film,assets,api,selectMix}){
         if(t.points.length>=512)throw Error('本轨已达到 512 个增益点。');
         if(frame===undefined){
             const a=t.place_frame,b=a+t.out_frame-t.in_frame;
-            const ordered=[a,...t.points.map(p=>p.frame),b];
+            // Both ends are valid gain frames; use *outside* sentinels.
+            const ordered=[a-1,...t.points.map(p=>p.frame),b+1];
             const windows=ordered.slice(1).map((z,i)=>[ordered[i],z]).sort((x,y)=>(y[1]-y[0])-(x[1]-x[0]));
-            const gap=windows[0];frame=Math.floor((gap[0]+gap[1])/2);
+            const gap=windows[0];
+            if(gap[1]-gap[0]<2)throw Error('该区间的增益帧位已占用，请调整或删除已有点。');
+            frame=Math.floor((gap[0]+gap[1])/2);
         }
         const old=t.points.findIndex(p=>p.frame===frame);
         if(old>=0){point=old;draw();return;}
@@ -177,13 +180,13 @@ export function createMixEditor(host,{film,assets,api,selectMix}){
     }
     async function audition(solo){
         if(!source)return;
-        busy=true;sync();report('正在合成试听 WAV…');
+        busy=true;clearPreview();sync();report('正在合成试听 WAV…');
         try{
             const requestConfig=structuredClone(config),result=await api.render(film,source,requestConfig,solo);
             if(disposed||!result)return;
             render={...result,requestConfig};$('audio').src=result.url;$('download').href=result.url;$('download').hidden=false;
             report((solo?'独奏只供试听，不会写进导出。':'全轨试听就绪，可指定此 WAV 用于导出。')+' · '+result.samples+' 样本');
-        }catch(error){if(!disposed)report(error.message);}
+        }catch(error){if(!disposed)report(error.message+(chosen?' 已选定的导出音轨未更改。':''));}
         finally{busy=false;if(!disposed)sync();}
     }
     host.addEventListener('toggle',()=>{if(host.open)refresh();});

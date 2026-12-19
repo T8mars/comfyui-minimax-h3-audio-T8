@@ -148,3 +148,21 @@ def test_bundle_copy_remaps_reference_original_but_keeps_cell_identifier_and_byt
     saved['doc']['shots'][0][LINKS]={'pose':fresh['cells'][1]['id']}
     with pytest.raises(ValueError, match='用途'):
         validate_project(saved)
+
+
+@pytest.mark.parametrize("drift", ["dimensions", "size", "legacy"])
+def test_inspection_checks_registered_original_like_compilation(tmp_path, drift):
+    store = ProjectStore(tmp_path/'user', tmp_path/'input')
+    project, vertical, wide, *_ = sample(store)
+    board = add_board(project, [vertical, wide])
+    if drift == "dimensions":
+        wide["width"] = board["cells"][1]["width"] = 123
+    elif drift == "size":
+        wide["size"] += 1
+    else:
+        del wide["server_path"]
+    before = deepcopy(project)
+    assert compile_project(project, store)["ready"] is (drift == "legacy")
+    view = inspect(store, project, board["id"])
+    assert [row["available"] for row in view["cells"]] == [True, drift == "legacy"]
+    assert project == before

@@ -3,7 +3,7 @@ from copy import deepcopy
 from collections import Counter
 import json
 
-from .director_project import contained, identity, sha
+from .director_project import contained, exact_generation_seed, identity, sha
 
 
 TERMINAL_STATES = frozenset({"success", "error", "cancelled"})
@@ -72,6 +72,8 @@ def receipt_owner(receipt):
     result = {} if result is None else result
     if not isinstance(result, dict):
         raise ValueError("生成回执结果形状损坏")
+    if result.get("prompt_id") is not None and result["prompt_id"] != receipt.get("prompt_id"):
+        raise ValueError("生成回执任务身份不一致")
     report = result.get("report")
     report = {} if report is None else report
     if not isinstance(report, dict):
@@ -92,4 +94,7 @@ def receipt_owner(receipt):
         project = snapshot.get("project")
         if (not isinstance(project, dict) or project.get("id") != owner or snapshot.get("shot_id") != shot):
             raise ValueError("生成回执配置快照归属不一致")
+        if snapshot.get("seed") is not None and result.get("seed") is not None:
+            if exact_generation_seed(snapshot["seed"]) != exact_generation_seed(result["seed"]):
+                raise ValueError("生成回执种子与配置快照不一致")
     return owner, shot

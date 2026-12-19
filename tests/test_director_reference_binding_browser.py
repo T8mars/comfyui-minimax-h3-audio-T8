@@ -1,11 +1,14 @@
 """Isolated Chromium preview/reconnect interaction; no user browser or GPU."""
 from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler
 from pathlib import Path
 from threading import Thread
 import uuid
 
+import pytest
 from playwright.sync_api import expect, sync_playwright
+
+from director_static_server import DirectorStaticServer
 
 from h3_audio_t8_pkg.director_project import new_project
 
@@ -29,7 +32,7 @@ def test_reference_reconnect_explicitly_distinguishes_exact_and_same_name_differ
     shot = p["doc"]["shots"][0]
     shot.update(mode="first", first=original["id"], tray=[original["id"]], simplePrompt="@image1 Keep framing")
     p['doc']['referenceScope']=[{'asset_id':original['id'],'shot_ids':[shot['id']]}]
-    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=str(root)))
+    server = DirectorStaticServer(("127.0.0.1", 0), partial(Handler, directory=str(root)))
     Thread(target=server.serve_forever, daemon=True).start()
     try:
         with sync_playwright() as pw:
@@ -101,3 +104,37 @@ def test_reference_reconnect_explicitly_distinguishes_exact_and_same_name_differ
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.parametrize("change", ["selection", "inside_alias"])
+def test_candidate_never_replaces_an_obsolete_or_partial_alias(tmp_path, monkeypatch, change):
+    from h3_audio_t8_pkg.director_project import ProjectStore
+    from h3_audio_t8_pkg.director_routes import PREFIX
+    from test_director_caption_routes import routes_for
+    from test_director_prompt_batch_browser import serve
+    from test_director_reference_board import sample
+
+    store = ProjectStore(tmp_path/'user', tmp_path/'input')
+    project, *_ = sample(store)
+    saved = store.save(project, 0)
+    with serve(routes_for(monkeypatch, store)) as origin, sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.goto(f'{origin}{PREFIX}/ui?project_id={saved["id"]}', wait_until='networkidle')
+        text = page.locator('[data-field="simplePrompt"]')
+        popup = page.locator('.w-reference-popup')
+        text.fill('保留这段 @')
+        expect(popup).to_be_visible()
+        if change == "selection":
+            text.press("Control+a")
+        else:
+            text.fill('保留这段 @image1')
+            text.press("Home")
+            for _ in range(len('保留这段 @')):
+                text.press("ArrowRight")
+        expect(popup).to_be_hidden(timeout=1000)
+        if change == "inside_alias":
+            expect(text).to_have_value('保留这段 @image1')
+        else:
+            expect(text).to_have_value('保留这段 @')
+        browser.close()

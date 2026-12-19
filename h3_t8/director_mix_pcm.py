@@ -80,12 +80,17 @@ def _track_block(source, track, first, end, solo=False):
     ticks = np.arange(lo,hi,dtype=np.int64)
     gain_db = np.interp(ticks,[p['frame']*HOP for p in track['points']], [p['gain_db10'] for p in track['points']])
     envelope = np.power(10.0,gain_db/200.0)
-    if track['fade_in']:
-        envelope *= np.minimum(1,(ticks-start)/(track['fade_in']*HOP))
-    if track['fade_out']:
-        # A partial final audio frame uses its actual last sample, not padding.
-        audible_end = start+min(intended,len(source)-source_start)
-        envelope *= np.clip((audible_end-1-ticks)/(track['fade_out']*HOP),0,1)
+    audible = min(intended,len(source)-source_start)
+    attack, release = track['fade_in']*HOP, track['fade_out']*HOP
+    if attack and release and audible < attack+release:
+        # A fractional last frame can make adjacent fades overlap in PCM.
+        # Keep their ratio, sharing one full-gain sample instead of dipping.
+        attack = round((audible-1)*attack/(attack+release))
+        release = audible-1-attack
+    if attack:
+        envelope *= np.minimum(1,(ticks-start)/attack)
+    if release:
+        envelope *= np.clip((start+audible-1-ticks)/release,0,1)
     sl = slice(source_start+lo-start,source_start+hi-start)
     result[lo-first:hi-first] = (source[sl].astype(np.float64)*envelope[:,None])/32768
     return result

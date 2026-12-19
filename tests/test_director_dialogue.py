@@ -2,7 +2,6 @@
 import asyncio
 from fractions import Fraction
 import hashlib
-from pathlib import Path
 import sys
 import types
 from uuid import uuid4
@@ -40,16 +39,22 @@ def fixture(tmp_path):
         a.layout = 'stereo'
         for index in range(96):
             image = np.full((512,896,3), (31,41,53),dtype=np.uint8)
-            if 12<=index<32:image[130:345,140:340] = (63+index,151,192)
-            if 54<=index<74:image[130:345,550:750] = (168,86+index,121)
+            if 12<=index<32:
+                image[130:345,140:340] = (63+index,151,192)
+            if 54<=index<74:
+                image[130:345,550:750] = (168,86+index,121)
             packet = av.VideoFrame.from_ndarray(image,format='rgb24')
-            for item in v.encode(packet):dst.mux(item)
-        for item in v.encode():dst.mux(item)
+            for item in v.encode(packet):
+                dst.mux(item)
+        for item in v.encode():
+            dst.mux(item)
         for first in range(0,samples,1024):
             frame = av.AudioFrame.from_ndarray(master[:,first:first+1024].copy(),format='fltp',layout='stereo')
             frame.sample_rate, frame.pts, frame.time_base = rate,first,Fraction(1,rate)
-            for item in a.encode(frame):dst.mux(item)
-        for item in a.encode():dst.mux(item)
+            for item in a.encode(frame):
+                dst.mux(item)
+        for item in a.encode():
+            dst.mux(item)
     asset_id = str(uuid4())
     target = store.input_root/'t8_director'/asset_id/'replacement.wav'
     target.parent.mkdir(parents=True)
@@ -133,7 +138,16 @@ def test_dialogue_real_http_picture_pcm_pts_and_wrong_speaker(tmp_path,monkeypat
             assert candidate['picture']==plan['source_picture'] and not candidate['adopted']
             response = await client.get(redo_url+'/media')
             assert response.status==200 and response.content_type=='video/mp4'
-            return film, candidate, await response.read()
+            data = await response.read()
+            from h3_audio_t8_pkg.director_dialogue import media_file
+            target = media_file(store, project['id'], film['id'], plan_id, candidate['id'])
+            target.write_bytes(b'changed')
+            assert (await client.get(redo_url)).status == 400
+            target.unlink()
+            assert (await client.post(redo_url, json=redo)).status == 400
+            assert not target.exists()
+            assert original['audio_first_time'] == plan['source_audio']['first_time']
+            return film, candidate, data
 
     film,candidate,bytes_out = asyncio.run(scenario())
     frozen = film_media(store,project['id'],film['id'],0)
@@ -155,3 +169,25 @@ def test_dialogue_real_http_picture_pcm_pts_and_wrong_speaker(tmp_path,monkeypat
 def shot_active_window(project):
     shot = project['doc']['shots'][0]
     return shot['filmTrim']['in_frame'],shot['filmTrim']['out_frame'],shot['adoptedResultId']
+
+
+def test_original_changed_during_decode_is_not_registered(tmp_path, monkeypatch):
+    from h3_audio_t8_pkg import director_dialogue as dialogue
+
+    store, output, project, records, _, _ = fixture(tmp_path)
+    film = prepare_film(store, project, records, output)
+    key = (store, project['id'], film['id'], str(uuid4()))
+    plan = dialogue.prepare(*key, inputs(film))
+    pcm = dialogue._pcm
+
+    def modified_source(source, scratch):
+        decoded = pcm(source, scratch)
+        source.write_bytes(b"changed during decode")
+        return decoded
+
+    monkeypatch.setattr(dialogue, '_pcm', modified_source)
+    take_id = str(uuid4())
+    selection = dict(cue_id='second', role_id='B', start_frame=52, end_frame=76)
+    with pytest.raises(ValueError, match="变化"):
+        dialogue.perform(*key, take_id, dict(plan_sha256=plan['sha256'], mode='original', selection=selection))
+    assert not list(store.root.rglob(take_id+'.json'))

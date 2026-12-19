@@ -57,7 +57,7 @@ export function createReferenceBoards(root, ctx){
             const name=title.value.trim();
             if(!name){status.textContent='先填写参考板名称。';title.focus();return;}
             const id=ctx.uuid();
-            active=id;selectedCell='';
+            active=id;selectedCell='';sourceId='';
             edit(doc=>(doc.referenceBoards??=[]).push({id,title:name,purpose:purpose.value,cells:[]}));
         });
         bar.append(title,purpose,create);
@@ -66,7 +66,7 @@ export function createReferenceBoards(root, ctx){
         active=board.id;
         const boardSelect=select('切换参考板',boards.map(row=>[row.id,labels[row.purpose]+' · '+row.title]));
         boardSelect.value=active;
-        boardSelect.onchange=()=>{active=boardSelect.value;selectedCell='';render();};
+        boardSelect.onchange=()=>{active=boardSelect.value;selectedCell='';sourceId='';render();};
         body.append(boardSelect,element('p','当前镜头：'+shot.name+' ｜ 勾选的格子只在此镜头编译中添加用途说明，不修改手写提示词。每种用途可用一格。'));
         const pictures=project.assets.filter(asset=>asset.kind==='image'&&asset.server_path&&asset.sha256&&asset.width&&asset.height);
         const picker=select('选择原图素材',[['','从素材库选照片或提取帧…'],...pictures.map(asset=>[asset.id,asset.name+' · '+asset.width+'×'+asset.height])]);
@@ -93,7 +93,12 @@ export function createReferenceBoards(root, ctx){
                 if(boards.flatMap(row=>row.cells).some(cell=>other.includes(cell.id)&&cell.asset_id===freshCell.asset_id))
                     throw Error('有使用此格的镜头已把新原图分配给另一用途。');
             }
-            current[i]=freshCell;
+            if(Object.keys(freshCell).some(key=>freshCell[key]!==current[i][key])){
+                current[i]=freshCell;
+                for(const row of doc.shots){
+                    if(row.referenceBoardCells?.[board.purpose]===chosen.id)row.rev=(row.rev||0)+1;
+                }
+            }
         }));
         replace.disabled=!chosen;
         const remove=button('移除选中格',()=>edit(doc=>{
@@ -111,7 +116,7 @@ export function createReferenceBoards(root, ctx){
         }
         change.append(picker,label,add,replace,remove);
         if(!board.cells.length)change.append(button('删除空板',()=>edit(doc=>{
-            doc.referenceBoards=doc.referenceBoards.filter(row=>row.id!==active);active='';
+            doc.referenceBoards=doc.referenceBoards.filter(row=>row.id!==active);active='';sourceId='';
         })));
         body.append(change);
         const grid=element('div');grid.className='w-board-grid';body.append(grid);
@@ -122,18 +127,25 @@ export function createReferenceBoards(root, ctx){
             if(!still())return;
             for(const [i,cell] of view.cells.entries()){
                 const card=element('section');card.className='w-board-cell';
-                const selectCell=button((i+1)+' · '+(cell.label||'未命名'),()=>{selectedCell=cell.id;render();});
+                const selectCell=button((i+1)+' · '+(cell.label||'未命名'),()=>{
+                    selectedCell=cell.id;
+                    sourceId=cell.available?cell.asset_id:'';
+                    render();
+                });
                 selectCell.setAttribute('aria-pressed',String(chosen?.id===cell.id));
                 card.append(selectCell);
                 const originalURL=ctx.original(cell.asset_id,cell.sha256);
                 const use=button(currentLink===cell.id?'取消本镜引用':'用在当前镜头',()=>edit(doc=>{
                     const row=doc.shots.find(item=>item.id===shot.id);
                     const map=row.referenceBoardCells??={};
-                    if(map[board.purpose]===cell.id){delete map[board.purpose];return;}
-                    const other=Object.entries(map).filter(([kind])=>kind!==board.purpose).map(([,id])=>id);
-                    if(boards.flatMap(b=>b.cells).some(c=>other.includes(c.id)&&c.asset_id===cell.asset_id))
-                        throw Error('这张原图在本镜另有用途。请换一张图或先取消原用途。');
-                    map[board.purpose]=cell.id;
+                    if(map[board.purpose]===cell.id)delete map[board.purpose];
+                    else{
+                        const other=Object.entries(map).filter(([kind])=>kind!==board.purpose).map(([,id])=>id);
+                        if(boards.flatMap(b=>b.cells).some(c=>other.includes(c.id)&&c.asset_id===cell.asset_id))
+                            throw Error('这张原图在本镜另有用途。请换一张图或先取消原用途。');
+                        map[board.purpose]=cell.id;
+                    }
+                    row.rev=(row.rev||0)+1;
                 }));
                 use.setAttribute('aria-pressed',String(currentLink===cell.id));
                 use.disabled=!cell.available&&currentLink!==cell.id;

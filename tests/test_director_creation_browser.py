@@ -1,10 +1,12 @@
 """Real isolated Chromium; mocked Core API, no model inference or user profile."""
 from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler
 from pathlib import Path
 from threading import Thread
 
 from playwright.sync_api import sync_playwright, expect
+
+from director_static_server import DirectorStaticServer
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,7 +20,7 @@ def test_versions_seed_scope_and_background_completion():
         def guess_type(self, path):
             return 'text/javascript' if path.endswith('.mjs') else super().guess_type(path)
 
-    server = ThreadingHTTPServer(('127.0.0.1', 0), partial(Quiet, directory=str(ROOT / 'web/director')))
+    server = DirectorStaticServer(('127.0.0.1', 0), partial(Quiet, directory=str(ROOT / 'web/director')))
     Thread(target=server.serve_forever, daemon=True).start()
     try:
         with sync_playwright() as playwright:

@@ -9,7 +9,6 @@ exact allow-listed native workflow; it never disguises a handoff as a queue.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 from functools import wraps
 from pathlib import Path
@@ -264,6 +263,11 @@ async def _submit_director_request_locked(store, project, shot_id, seed, request
         if not _same_request_receipt(receipt, request_inputs, fingerprint, semantic):
             raise ValueError("同一个请求 ID 对应不同配置；请新建生成请求")
         if receipt.get("state") == "queued":
+            # An idempotent retry must not return a different prompt merely
+            # because the original request fingerprint still matches.
+            if receipt.get("snapshot") is not None or receipt.get("snapshot_sha256") is not None:
+                if receipt_owner(receipt) != (project["id"], shot_id):
+                    raise ValueError("请求与生成回执归属不一致")
             return receipt["result"], 200
         return {"error": "提交状态尚未确认；请先按任务 ID 查询，不会自动重发", "prompt_id": receipt.get("prompt_id")}, 409
     if built is None:
@@ -339,16 +343,12 @@ def director_result_snapshot(store, project_id, request_id):
     project_id, request_id = identity(project_id), identity(request_id)
     path = contained(store.root, f"requests/{request_id}.json")
     receipt = json.loads(path.read_text(encoding="utf-8"))
-    if receipt.get("project_id") != project_id:
+    if not isinstance(receipt, dict) or receipt.get("project_id") != project_id:
         raise ValueError("此版本不属于当前项目")
     snapshot = receipt.get("snapshot")
     if not isinstance(snapshot, dict):
         return {"complete": False, "reason": "旧版本未保存完整配置快照，不能精确还原"}
-    if sha(snapshot) != receipt.get("snapshot_sha256"):
-        raise ValueError("版本配置快照校验失败，不能用于还原")
-    if (snapshot.get("project", {}).get("id") != project_id
-            or snapshot.get("shot_id") != receipt.get("shot_id")):
-        raise ValueError("版本配置快照身份不匹配")
+    receipt_owner(receipt)  # Checks the snapshot digest as well as its ownership.
     return {"complete": True, "sha256": receipt["snapshot_sha256"], "snapshot": snapshot,
             "project_id": project_id, "request_id": request_id, "prompt_id": receipt.get("prompt_id")}
 
@@ -432,6 +432,7 @@ def director_project_results(store, project_id, status_lookup=director_job_statu
                 receipt_owner(receipt)
             except ValueError as error:
                 owner_error = str(error)
+            snapshot_available = not owner_error and isinstance(receipt.get("snapshot"), dict)
             terminal = receipt.get("terminal")
             observed = None if owner_error else (terminal if terminal is not None else status_lookup(prompt_id))
             state, outputs = "needs_review" if owner_error else "unknown", {}
@@ -462,17 +463,22 @@ def director_project_results(store, project_id, status_lookup=director_job_statu
                 terminal = terminal_payload(observed)
                 receipt["terminal"] = terminal
                 pending_write = receipt
+            # Only comparable, finite timestamps are safe to sort and send
+            # to the browser. Preserve the legacy file-time fallback.
+            timestamp = receipt.get("submitted_at")
+            if type(timestamp) not in (int, float) or not 0 < timestamp < 2**53:
+                timestamp = None
             records.append({
                 "shot_id": shot_id,
                 "prompt_id": prompt_id,
                 "state": state,
                 "outputs": outputs,
                 "recipe": result.get("recipe", "director"),
-                "submitted_at": receipt.get("submitted_at") or path.stat().st_mtime,
+                "submitted_at": timestamp or path.stat().st_mtime,
                 "shot_rev": receipt.get("shot_rev"),
                 "request_id": path.stem,
                 "seed": result.get("seed"),
-                "snapshot_available": isinstance(receipt.get("snapshot"), dict),
+                "snapshot_available": snapshot_available,
             })
             from .director_stage_reuse import is_low_preview, preview_stage
             if is_low_preview(records[-1]["recipe"]):
@@ -499,7 +505,7 @@ def director_project_results(store, project_id, status_lookup=director_job_statu
             # Reading an unrelated bad receipt may be skipped; failure to save
             # an actually observed terminal must not masquerade as success.
             atomic_json(path, pending_write)
-            if not receipt.get("submitted_at"):
+            if timestamp is None:
                 # Preserve the legacy mtime sorting behavior after the atomic
                 # write, as before; do not invent a request timestamp.
                 records[-1]["submitted_at"] = path.stat().st_mtime
@@ -512,7 +518,7 @@ def director_project_results(store, project_id, status_lookup=director_job_statu
         if not folder.resolve().is_relative_to(root):
             raise ValueError("成片目录越界")
         known_media = {
-            (item.get("subfolder"), item.get("filename"))
+            ((item.get("subfolder") or "").replace("\\", "/").strip("/"), item["filename"])
             for record in records
             for output in record["outputs"].values()
             if isinstance(output, dict)
@@ -520,11 +526,25 @@ def director_project_results(store, project_id, status_lookup=director_job_statu
             if isinstance(item, dict) and isinstance(item.get("filename"), str)
             and (item.get("subfolder") is None or isinstance(item.get("subfolder"), str))
         }
+        # Pre-receipt files only encode eight characters. A collision does
+        # not prove ownership by either shot; never duplicate or guess a take.
+        owners = {}
         for raw_shot_id in shot_ids:
             shot_id = identity(raw_shot_id)
-            for media in folder.glob(f"{shot_id[:8]}_*.mp4"):
-                subfolder = f"T8_Director\\{project_id[:8]}"
-                if (subfolder, media.name) in known_media:
+            owners.setdefault(shot_id[:8], set()).add(shot_id)
+        subfolder = f"T8_Director/{project_id[:8]}"
+        for prefix, matches in owners.items():
+            if len(matches) != 1:
+                continue
+            shot_id, = matches
+            for media in folder.glob(f"{prefix}_*.mp4"):
+                if (subfolder, media.name) in known_media or not media.is_file() or media.is_symlink():
+                    continue
+                try:
+                    info = media.stat()
+                except FileNotFoundError:
+                    continue
+                if not info.st_size:
                     continue
                 records.append({
                     "shot_id": shot_id, "prompt_id": None, "state": "success",
@@ -533,7 +553,7 @@ def director_project_results(store, project_id, status_lookup=director_job_statu
                         "subfolder": subfolder,
                         "type": "output",
                     }]}},
-                    "recipe": "既有成片", "submitted_at": media.stat().st_mtime,
+                    "recipe": "既有成片", "submitted_at": info.st_mtime,
                     "shot_rev": None, "recovered_by": "project_and_shot_output_prefix",
                 })
     records.sort(key=lambda item: (item["submitted_at"], item["prompt_id"] or ""), reverse=True)
@@ -940,6 +960,14 @@ def register_director_routes():
                                   "previous_request_ids": batch["items"][index]["previous_request_ids"],
                                   "cursor": batch_cursor(batch, index)})
 
+    def d3_seed(body):
+        if "seed" in body:
+            return exact_generation_seed(body["seed"])
+        shots = body["project"]["doc"]["shots"]
+        shot = next((row for row in shots if row["id"] == body["shot_id"]), {})
+        seed = shot.get("seed")
+        return exact_generation_seed(26091901 if seed is None else seed)
+
     @routes.post(PREFIX + "/d3/compile")
     @guarded
     async def d3_compile(request):
@@ -950,7 +978,7 @@ def register_director_routes():
             body["project"],
             body["shot_id"],
             get_store(),
-            seed=int(body.get("seed", 26091901)),
+            seed=d3_seed(body),
         )
         return web.json_response(
             {
@@ -978,7 +1006,7 @@ def register_director_routes():
         result = await asyncio.to_thread(
             export_director_split_workflow,
             body["project"], body["shot_id"], get_store(),
-            seed=int(body.get("seed", 26091901)),
+            seed=d3_seed(body),
         )
         return web.json_response(result)
 

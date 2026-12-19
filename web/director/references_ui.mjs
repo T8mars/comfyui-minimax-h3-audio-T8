@@ -2,7 +2,9 @@
 export function referenceQuery(value, start, end=start) {
     if(typeof value!=='string'||!Number.isInteger(start)||start<0||start>value.length||start!==end)return null;
     const match=value.slice(0,start).match(/@([\p{L}\p{N}_./-]{0,80})$/u);
-    if(!match||(match[1]&&/^[\p{L}\p{N}_]/u.test(value.slice(start))))return null;
+    if(!match)return null;
+    const tail=value.slice(start);
+    if(match[1]?/^[\p{L}\p{N}_]/u.test(tail):/^(?:missing_)?(?:image|video|audio)\d+\b/i.test(tail))return null;
     return {start:start-match[0].length,end:start,query:match[1],value};
 }
 export function filterReferenceChoices(choices, query) {
@@ -57,10 +59,13 @@ export function createReferenceCandidates(root, ctx) {
         position();
         popup.hidden=false;field.setAttribute('aria-autocomplete','list');field.setAttribute('aria-expanded','true');field.setAttribute('aria-controls',list.id);highlight();
     }
+    function sameCaret(ticket){
+        return ticket.field.selectionStart===ticket.end&&ticket.field.selectionEnd===ticket.end;
+    }
     function choose(index){
         const ticket=active,item=choices[index];
         if(!ticket||!item)return;
-        if(!ticket.field.isConnected||ticket.field.value!==ticket.value||ctx.context(ticket.field)!==ticket.context){close();return;}
+        if(!ticket.field.isConnected||!sameCaret(ticket)||ticket.field.value!==ticket.value||ctx.context(ticket.field)!==ticket.context){close();return;}
         close();ctx.insert(item.id,ticket);
     }
     popup.addEventListener('pointerdown',event=>event.preventDefault());
@@ -71,10 +76,15 @@ export function createReferenceCandidates(root, ctx) {
     root.addEventListener('input',event=>{if(event.target.matches(selector)&&!event.isComposing)update(event.target);});
     root.addEventListener('click',event=>{if(event.target.matches(selector))update(event.target);else if(!popup.contains(event.target))close();});
     root.addEventListener('focusin',event=>{if(active&&event.target!==active.field&&!popup.contains(event.target))close();});
+    const closeMoved=event=>{
+        if(active&&event.target===active.field&&!sameCaret(active))close();
+    };
+    root.addEventListener('select',closeMoved,true);
+    root.addEventListener('selectionchange',closeMoved,true);
     root.addEventListener('keyup',event=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(event.key)&&event.target.matches(selector))update(event.target);});
     root.addEventListener('keydown',event=>{
         if(composing||event.isComposing||event.keyCode===229||!active||event.target!==active.field)return;
-        if(event.key==='Tab'){close();return;}
+        if(!sameCaret(active)||event.key==='Tab'){close();return;}
         if(event.key==='Escape'){event.preventDefault();event.stopImmediatePropagation();close();return;}
         if(!choices.length)return;
         if(event.key==='Enter'){event.preventDefault();event.stopImmediatePropagation();choose(selected);}

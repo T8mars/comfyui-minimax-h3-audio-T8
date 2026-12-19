@@ -25,7 +25,7 @@
     "h3_t8/pih3_dwd.py": "62e135c523e901cd9874e218fcad7cb4b04fb4f30558cdf745397e316f4247e4",
     "h3_t8/prompt_edit_scope.py": "ddc3faa5d0b38637053f24bd9c24ca572d2dc8bfb2d9896072a90305e2feb974",
     "tests/test_community_sampling_admission_ci.py": "433da74027157f3e913638589ca6c7cb603ace2a849508ec2993c5810cd03ada",
-    "tools/sampling_admission_successor.py": "0db975021de6050513b4fab620f227d92f2b65c2c5b00b23884b9a33296e3e0a",
+    "tools/sampling_admission_successor.py": "c62cb486197bb4440bfb0b0394572cfd270cae9fcb2af5057c2a8cff988def67",
     "tools/verify_sampling_history.py": "bcb6e258968c9ff2a34251c6c52a92cfee43133d648518de2d6df54216b9ef38"
   },
   "baseline_commit": "2820d285ce2b563008715a4a04b8b000727f3de7",
@@ -213,6 +213,10 @@
       "current": "4380853a6eed69a24e7b8f3b14f38fbdc485efe2c21601e5e5a6e1fcfb786ed5",
       "previous": "4db88db42daf1cd0729b79a4029535c7c066aabb8d4a1695ed230c6e3147e7f9"
     },
+    "h3_t8/director_outcomes.py": {
+      "current": "2580a9749462dae13d941adf9ecf896f3bb3f1c904e077a324390e22a169c726",
+      "previous": "bcd25fa3bd8938bbbdded47d5b73df4c54c7870e1249125cc47f5813d1414939"
+    },
     "h3_t8/director_project.py": {
       "current": "331eee36d95abe57a21fd2de609f5e42a6dd97eb09ba5b7f226b91a7ea7025c9",
       "previous": "bc75b351cd6803d565de6576cf39dfdeb363fbcb5b627956cad156c73b5944e4"
@@ -222,7 +226,7 @@
       "previous": "08a8cf5e9dd07d8d7c8f5c7f0c23519a0de4b6eb665159078d4149dda209b451"
     },
     "h3_t8/director_routes.py": {
-      "current": "a33f78068062150f4ebccafa96ef97d40b974babf13f4b44efe1072fc22681ed",
+      "current": "5d36de3d98d8fc3dceb64e662c65d800e1852b86f7e5b74a046c7b260bb76529",
       "previous": "54e4efa553f90855ba671c5ee19fc380cb61289ba221c1dccbebcfbb779f44eb"
     },
     "h3_t8/director_stage_reuse.py": {
@@ -354,7 +358,7 @@
       "previous": "ee436293f8a6b61ca9b79f8def13c701e090ca3aee21203fd51c5baecb24c3a5"
     },
     "web/director/session.mjs": {
-      "current": "db45a61a30d4a80928c513a0891e6c89c03a6585b9f076e25420f87371e3b4d0",
+      "current": "2f1909f451cef1cde997e7cb78ff05ac24f542d74f4b5074e2309720d5f48d69",
       "previous": "f813ee5043a7d6164fba6a8e7ff56e4dabdfec66ff66e3a0ba1007498745c37e"
     },
     "web/director/workbench.mjs": {

@@ -162,6 +162,7 @@ def perform(store,owner,film_id,plan_id,take_id,value):
         source = film_media(store,owner,film_id,plan["index"])
         row = {"schema":TAKE_SCHEMA, "id":take_id, "project_id":owner, "film_id":film_id, "plan_id":plan_id,
                "plan_sha256":plan["sha256"], "source":plan["source"], "index":plan["index"],
+               "audio_first_time":plan["source_audio"]["first_time"],
                "request_sha256":request_sha, "mode":value["mode"], "adopted":False}
         with tempfile.TemporaryDirectory(dir=location,prefix="pending-") as scratch:
             tmp = Path(scratch)
@@ -175,6 +176,8 @@ def perform(store,owner,film_id,plan_id,take_id,value):
             opts = {k:selected[k] for k in ("cue_id","role_id","start_sample","end_sample")}
             if value["mode"] == "original":
                 _, receipt = repair_dialogue(audio_plan,original,**opts)
+                if file_sha(source) != plan["source"]["media_sha256"]:
+                    raise ValueError("媒体在处理期间变化，未登记原声对照")
                 return _seal(path,{**row,"audio_repair":receipt,"media_sha256":plan["source"]["media_sha256"]})
 
             replacement = value.get("replacement")
@@ -226,19 +229,28 @@ def perform(store,owner,film_id,plan_id,take_id,value):
                 raise
 
 
-def take(store,owner,film_id,plan_id,take_id):
+def _verified_take(store,owner,film_id,plan_id,take_id):
     plan = load_plan(store,owner,film_id,plan_id)
     job = _json_file(_location(store,owner,film_id,plan_id)/f"{identity(take_id)}.json",TAKE_SCHEMA)
     if ((job["id"],job["project_id"],job["film_id"],job["plan_id"],job["plan_sha256"])
             != (take_id,owner,film_id,plan_id,plan["sha256"]) or job["source"]!=plan["source"]):
         raise ValueError("对白版本不属于当前冻结原片")
-    return job
+    # GET and idempotent POST must not report a candidate whose bytes
+    # disappeared or changed after registration.
+    if job["mode"] == "original":
+        file = film_media(store,owner,film_id,job["index"])
+        if job["media_sha256"] != plan["source"]["media_sha256"]:
+            raise ValueError("对白版本与原声摘要不一致")
+    else:
+        file = _location(store,owner,film_id,plan_id)/f"{take_id}.mp4"
+        if not file.is_file() or file_sha(file)!=job["media_sha256"]:
+            raise ValueError("对白版本媒体缺失或已变化，不替换为别的版本")
+    return job, file
+
+
+def take(store,owner,film_id,plan_id,take_id):
+    return _verified_take(store,owner,film_id,plan_id,take_id)[0]
 
 
 def media_file(store,owner,film_id,plan_id,take_id):
-    job = take(store,owner,film_id,plan_id,take_id)
-    file = (film_media(store,owner,film_id,job["index"]) if job["mode"]=="original"
-            else _location(store,owner,film_id,plan_id)/f"{take_id}.mp4")
-    if not file.is_file() or file_sha(file)!=job["media_sha256"]:
-        raise ValueError("对白版本媒体缺失或已变化，不替换为别的版本")
-    return file
+    return _verified_take(store,owner,film_id,plan_id,take_id)[1]

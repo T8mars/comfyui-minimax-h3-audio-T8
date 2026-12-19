@@ -102,8 +102,10 @@ def test_native_audio_gap_is_not_flattened_onto_the_mix_timeline(tmp_path):
         for pts in (0,2880):
             frame=av.AudioFrame.from_ndarray(np.zeros((1,1920),dtype='<i2'),format='s16',layout='stereo')
             frame.sample_rate,frame.pts,frame.time_base=48000,pts,Fraction(1,48000)
-            for packet in track.encode(frame):mov.mux(packet)
-        for packet in track.encode():mov.mux(packet)
+            for packet in track.encode(frame):
+                mov.mux(packet)
+        for packet in track.encode():
+            mov.mux(packet)
     with pytest.raises(ValueError,match='PTS 间隙或重叠'):
         run_media('mix_pcm_clock',source)
 
@@ -198,3 +200,63 @@ def test_native_cut_pcm_http_preview_exact_edl_and_aac_uses_same_wave(tmp_path,m
                 valid=min(audio.shape[1],len(ducked))
                 assert np.mean(np.abs(audio[:,:valid].T-ducked[:valid]/32768)) < .008
     assert {path:file_sha(path) for path in output.iterdir()}==source_hashes and store.load(project['id'])==project
+
+
+def test_partial_last_frame_fades_meet_at_full_gain_without_overlapping(tmp_path):
+    tone = np.full((2201,2),10000,dtype='<i2')
+    recipe = defaults({'original':len(tone)},3)
+    recipe['tracks']['original'].update(place_frame=1,fade_in=1,fade_out=1,
+                                        points=[{'frame':1,'gain_db10':0}])
+    for block in (777,48000):
+        target = tmp_path/f'partial-{block}.wav'
+        render_wav({'original':tone},recipe,3,target,block=block)
+        pcm = read_pcm(target.read_bytes())[:,0]
+        assert np.all(pcm[:2000]==0) and np.all(pcm[4201:]==0)
+        assert list(pcm[[2000,2550,3100,3650,4200]]) == [0,5000,10000,5000,0]
+
+
+@pytest.mark.parametrize('fail_at', ['mix_sources','mix_renders'])
+def test_mix_receipt_write_failure_does_not_poison_retry(tmp_path,monkeypatch,fail_at):
+    from types import SimpleNamespace
+    store = SimpleNamespace(root=tmp_path)
+    owner,film,aid,rid = (str(uuid4()) for _ in range(4))
+    real = mix_film.atomic_json
+
+    def write_receipt(path,row):
+        if fail_at in path.parts:
+            raise PermissionError('receipt unwritable')
+        real(path,row)
+
+    def build(candidate,log):
+        candidate.write_bytes(np.full((2000,2),4000,dtype='<i2').tobytes())
+        return {}
+
+    def attempt():
+        track = mix_film._pcm_cache(store,'0'*64,{},build)
+        source = {'sha256':'1'*64,'film_sha256':'2'*64,'tracks':{'original':track},'frames':1}
+        monkeypatch.setattr(mix_film,'analysis',lambda *args:source)
+        value = {'analysis_sha256':source['sha256'],'recipe':defaults({'original':2000},1),'solo':None}
+        return mix_film.render(store,owner,film,aid,rid,value)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mix_film,'atomic_json',write_receipt)
+        with pytest.raises(PermissionError,match='receipt unwritable'):
+            attempt()
+    assert not list((tmp_path/fail_at).rglob('*.*'))
+    row = attempt()
+    assert row['samples']==2000 and attempt()==row
+    assert len(list(tmp_path.rglob('*.s16')))==len(list(tmp_path.rglob('*.wav')))==1
+
+
+def test_repeated_mix_analysis_checks_same_size_pcm_change(tmp_path):
+    store,output,project,records,*_ = fixture(tmp_path)
+    film = prepare_film(store,project,records,output)
+    args = (store,project['id'],film['id'],str(uuid4()),{
+        'project':project,'film_sha256':film['sha256'],'dialogue_asset':None,'music_asset':None})
+    row = mix_film.prepare(*args)
+    original = mix_film._verified_pcm(store,row['tracks']['original'])
+    changed = b'\x7f'*original.stat().st_size
+    original.write_bytes(changed)
+    with pytest.raises(ValueError,match='固定混音音源'):
+        mix_film.prepare(*args)
+    assert original.read_bytes()==changed

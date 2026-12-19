@@ -121,7 +121,7 @@ def original_path(store, asset_id, digest):
 
 
 def inspect(store, project, board_id):
-    from .director_project import identity, validate_project
+    from .director_project import identity, require_asset_binding, validate_project
     board_id = identity(board_id)
     project = validate_project(project)
     board = next((row for row in project["doc"].get(FIELD, []) if row["id"] == board_id), None)
@@ -135,8 +135,14 @@ def inspect(store, project, board_id):
         row = {**deepcopy(cell), "orientation": "landscape" if w > h else "portrait" if h > w else "square",
                "ratio": [w // common, h // common]}
         try:
-            asset, _ = _original(store, cell["asset_id"], cell["sha256"])
-            verified_cell(cell, index)
+            # Match compile_project: archived drafts may omit the local path,
+            # but their asset identity and the cell's pinned dimensions must agree.
+            aid = cell["asset_id"]
+            if aid not in index:
+                raise ValueError("参考板原图不在当前工程中")
+            asset, _ = _original(store, aid, cell["sha256"])
+            require_asset_binding(index[aid], asset)
+            verified_cell(cell, {aid: asset})
             row["source_frame"] = asset.get("source_frame")
             row["available"] = True
         except (ValueError, OSError):

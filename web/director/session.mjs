@@ -1495,16 +1495,27 @@ export function makeDirectorServices(ctx) {
         }).join("");
         showDialog("当前镜头 · D3 逐项预检", `<p>镜头 ${esc(p.current)} 已按服务端 project/media_map 编译。这里的“可交接”只表示入口、依赖和项目合同通过，不会偷偷排队，也不代表 GPU 或人审通过。</p><div class="o-grid">${rows}</div><pre>${esc(JSON.stringify({ schema: data.schema, compile: data.compile, warning: data.warning }, null, 2))}</pre>`);
     }
+    async function requestD3Graph(path) {
+        const field = $("[data-shot-seed]");
+        if (field?.checkValidity && !field.checkValidity()) { field.reportValidity(); return; }
+        const project = envelope(), origin = contextToken(), shot_id = project.current;
+        const seed = directorSeed(project.doc.shots.find(shot => shot.id === shot_id));
+        const data = await request(path, { project, shot_id, seed });
+        if (origin !== contextToken() || JSON.stringify(project) !== JSON.stringify(envelope())) {
+            notify("当前镜头或草稿已变化，未使用过时的编译结果，请重试。");
+            return;
+        }
+        return data;
+    }
     async function compileD3() {
-        const data = await request("d3/compile", { project: envelope(), shot_id: ctx.current(), seed: Number(storageRead('sessionStorage', 't8director.seed') || 26091901) });
+        const data = await requestD3Graph("d3/compile");
+        if (!data) return;
         const types = Object.entries(data.nodes || {}).map(([id, node]) => id + ": " + node.class_type).join("\n");
         showDialog("D3 原生图已编译 · 未排队", "<p>路线：" + esc((data.d3_routes || []).join("、") || "默认原生") + "</p><p class=\"o-tip\">这里只证明节点图和依赖可以编译，不会加载模型、不提交队列，也不代表 GPU 或感知质量通过。</p><pre>" + esc(types + "\n\n" + JSON.stringify({ recipe: data.recipe, warning: data.warning }, null, 2)) + "</pre>");
     }
     async function exportEditableSplit() {
-        const project = envelope(), origin = contextToken(), shot_id = ctx.current();
-        const seed = Number(storageRead('sessionStorage', 't8director.seed') || 26091901);
-        const data = await request("d3/editable-split-workflow", { project, shot_id, seed });
-        if (origin !== contextToken()) { notify('项目已切换，未下载过时的分离图。'); return; }
+        const data = await requestD3Graph("d3/editable-split-workflow");
+        if (!data) return;
         const suffix = data.recipe.includes('tail_resume') ? 'resume-tail' : 'full';
         download('director-hyperflow-separate-' + suffix + '.workflow.json', data.workflow);
         notify('已导出当前镜头的可编辑分离式图；未排队。仅 TAIL 恢复图仍需真实 HEAD 回执，画质与音画待验收。');

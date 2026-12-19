@@ -1,13 +1,15 @@
 """Actual Chromium interaction for the Director's transactional sampling dialog."""
 
 from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler
 from pathlib import Path
 from threading import Thread
 import os
 
 from playwright.sync_api import sync_playwright, expect
 import pytest
+
+from director_static_server import DirectorStaticServer
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,7 +30,7 @@ def test_split_workflow_export_downloads_without_queueing():
         def guess_type(self, path):
             return "text/javascript" if path.endswith(".mjs") else super().guess_type(path)
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Quiet, directory=str(ROOT / "web" / "director")))
+    server = DirectorStaticServer(("127.0.0.1", 0), partial(Quiet, directory=str(ROOT / "web" / "director")))
     worker = Thread(target=server.serve_forever, daemon=True)
     worker.start()
     try:
@@ -42,18 +44,35 @@ def test_split_workflow_export_downloads_without_queueing():
                 "unet": [], "clip": [], "video_vae": [], "audio_vae": [],
                 "lora": [], "hyperflow": [], "upscaler": [],
             }))
+            pending = []
+            page.route("**/d3/compile", lambda route: pending.append(route))
             page.route("**/d3/editable-split-workflow", lambda route: route.fulfill(json={
                 "recipe": "hyperflow8_continuous_separate_stages_exp_v1",
                 "workflow": {"version": 0.4, "nodes": [], "links": []},
             }))
             page.goto(f"http://127.0.0.1:{server.server_port}/index.html", wait_until="networkidle")
+            seed = page.locator("[data-shot-seed]")
+            seed.fill("0")
+            seed.press("Tab")
             page.locator('.w-header-actions > .w-menu > summary').click()
             page.locator('.w-tools-menu > summary').click()
-            with page.expect_download() as event:
+            with page.expect_download() as event, page.expect_request("**/d3/editable-split-workflow") as sent_export:
                 page.locator('[data-service="split-workflow"]').click()
+            assert sent_export.value.post_data_json["seed"] == 0
             download = event.value
             assert download.suggested_filename == "director-hyperflow-separate-full.workflow.json"
             assert '"version": 0.4' in Path(download.path()).read_text(encoding="utf-8")
+            # Project id stays the same, but its edits can change while D3 is busy.
+            seed.fill("42")
+            seed.press("Tab")
+            with page.expect_request("**/d3/compile") as compiled:
+                page.locator('[data-service="d3-compile"]').dispatch_event("click")
+            assert compiled.value.post_data_json["seed"] == 42
+            seed.fill("43")
+            seed.press("Tab")
+            pending[0].fulfill(json={"recipe": "stale", "nodes": {}})
+            expect(page.locator("[data-notice]")).to_contain_text("已变化")
+            expect(page.locator("[data-dialog]")).not_to_be_visible()
             assert not any(url.endswith("/generate") for url in sent)
             assert not errors
             browser.close()
@@ -71,7 +90,7 @@ def test_hyperflow_separate_variant_is_explicit_and_survives_reload():
         def guess_type(self, path):
             return "text/javascript" if path.endswith(".mjs") else super().guess_type(path)
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Quiet, directory=str(ROOT / "web" / "director")))
+    server = DirectorStaticServer(("127.0.0.1", 0), partial(Quiet, directory=str(ROOT / "web" / "director")))
     worker = Thread(target=server.serve_forever, daemon=True)
     worker.start()
     try:
@@ -151,7 +170,7 @@ def test_sampling_dialog_cancel_and_apply_do_not_change_legacy_until_committed()
         def guess_type(self, path):
             return "text/javascript" if path.endswith(".mjs") else super().guess_type(path)
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Quiet, directory=str(ROOT / "web" / "director")))
+    server = DirectorStaticServer(("127.0.0.1", 0), partial(Quiet, directory=str(ROOT / "web" / "director")))
     worker = Thread(target=server.serve_forever, daemon=True)
     worker.start()
     try:

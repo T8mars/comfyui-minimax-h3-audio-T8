@@ -2,7 +2,7 @@
 from contextlib import contextmanager
 from copy import deepcopy
 from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler
 import json
 from pathlib import Path
 from threading import Thread
@@ -10,6 +10,8 @@ from urllib.parse import urlparse, parse_qs
 import uuid
 
 from playwright.sync_api import sync_playwright, expect
+
+from director_static_server import DirectorStaticServer
 
 from h3_audio_t8_pkg import director_routes
 from h3_audio_t8_pkg.director_project import contained
@@ -87,7 +89,7 @@ def actual_browser(external_route):
             errors.append('Unexpected mutation: ' + path)
             self.reply({'error': 'Unexpected mutation'}, 400)
 
-    server = ThreadingHTTPServer(('127.0.0.1', 0), partial(Handler, directory=str(ROOT / 'web/director')))
+    server = DirectorStaticServer(('127.0.0.1', 0), partial(Handler, directory=str(ROOT / 'web/director')))
     Thread(target=server.serve_forever, daemon=True).start()
     try:
         with sync_playwright() as playwright:

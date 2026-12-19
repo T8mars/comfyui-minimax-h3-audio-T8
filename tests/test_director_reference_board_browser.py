@@ -8,7 +8,7 @@ from h3_audio_t8_pkg.director_project import ProjectStore, compile_project
 from h3_audio_t8_pkg.director_routes import PREFIX
 from test_director_caption_routes import routes_for
 from test_director_prompt_batch_browser import serve
-from test_director_reference_board import sample
+from test_director_reference_board import add_board, sample
 
 
 def test_reference_board_new_mixed_reuse_replace_reopen(tmp_path, monkeypatch):
@@ -87,5 +87,39 @@ def test_reference_board_new_mixed_reuse_replace_reopen(tmp_path, monkeypatch):
         compiled = compile_project(reopened,store)
         assert compiled['ready'],compiled['errors']
         assert [x.get('reference_board_prompt','').count('新站台') for x in compiled['shots']]==[1,1,0]
+        # Both linked shots changed once at link and once at replacement.
+        assert [s['rev'] for s in reopened['doc']['shots']] == [3, 3, 1]
         assert exceptions==[]
+        browser.close()
+
+
+def test_board_selection_never_reuses_another_cells_source(tmp_path, monkeypatch):
+    store = ProjectStore(tmp_path/'user', tmp_path/'input')
+    project, vertical, wide, missing, _ = sample(store)
+    add_board(project, [vertical, wide, missing])
+    saved = store.save(project, 0)
+    (store.input_root/missing['server_path']).unlink()
+    with serve(routes_for(monkeypatch, store)) as origin, sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.goto(f'{origin}{PREFIX}/ui?project_id={saved["id"]}', wait_until='networkidle')
+        page.locator('[data-reference-boards-open]').evaluate('el=>el.click()')
+        dlg = page.get_by_role('dialog', name='镜头参考板')
+        picker = dlg.get_by_label('选择原图素材')
+        cards = dlg.locator('.w-board-cell')
+        picker.select_option(vertical['id'])
+        cards.nth(1).locator('button').first.click()
+        expect(picker).to_have_value(wide['id'], timeout=1000)
+        dlg.get_by_label('格子标签').fill('只改标签')
+        dlg.get_by_role('button', name='更换选中格原图').click()
+        expect(cards.nth(1)).to_contain_text('只改标签')
+        cards.nth(1).get_by_role('button', name='取消本镜引用').click()
+        cards.nth(2).locator('button').first.click()
+        expect(picker).to_have_value('')
+        dlg.get_by_role('button', name='关闭').click()
+        page.locator('[data-service="save"]').click()
+        expect(page.locator('[data-save]')).to_contain_text('已真实保存到服务端')
+        doc = store.load(saved['id'])['doc']
+        assert doc['referenceBoards'][0]['cells'][1]['asset_id'] == wide['id']
+        assert [s['rev'] for s in doc['shots']] == [3, 2, 1]
         browser.close()

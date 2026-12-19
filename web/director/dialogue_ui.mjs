@@ -37,30 +37,58 @@ export function createDialogueEditor({host,film,player,api,upload,toTime}) {
         for(const cue of s.cues){const option=document.createElement('option');option.value=cue.id;option.textContent=`${cue.role_id} · ${cue.start_frame}–${cue.end_frame-1} · ${cue.text}`;get('line').append(option);}
         get('line').value=s.selected;
     }
+    function resetCue(){
+        // A recording is bound to a line, not just a speaker. Invalidate
+        // outstanding plan/upload responses before they can submit a take.
+        epoch++;busy=false;pauseAlternates();
+        for(const name of ['file','redo-role','redo-text','offset'])get(name).value='';
+        get('fade').value='0';get('clock').textContent='';tell('');
+    }
+    function edit(event){
+        if(event.target===get('line')){sync();resetCue();}
+        else if(busy&&event.target.matches('[data-dd-confirm],[data-dd-file],[data-dd-redo-role],[data-dd-redo-text],[data-dd-offset],[data-dd-fade]')){
+            epoch++;busy=false;tell('返修设置已更改，不再显示旧请求结果。');
+        }
+    }
     function showShot(next){
         if(next===index)return;
         if(index>=0)sync();
-        pauseAlternates();
-        index=next;epoch++;busy=false;
-        get('file').value='';get('redo-role').value='';get('redo-text').value='';get('clock').textContent='';get('offset').value='';
-        get('results').replaceChildren();tell('');draw();
+        index=next;resetCue();get('results').replaceChildren();draw();
     }
     function media(job){
         const title=document.createElement('p'),label=job.mode==='original'?'原声（原文件）':'重做候选（未采用）';
         title.textContent=`${label} · ${job.audio_repair.start_sample}–${job.audio_repair.end_sample} 样本 · ${job.audio_repair.role_id}`;
         const video=document.createElement('video');video.className='w-film-player';video.controls=true;video.preload='metadata';video.playsInline=true;
         video.ariaLabel=label;video.src=job.media_url;
-        const seconds=job.audio_repair.start_sample/job.audio_repair.sample_rate;
+        // Samples are relative to the first decoded audio PTS, not video time zero.
+        const first=job.output_audio?.first_time??job.audio_first_time??film.entries[index].decoded_clock?.audio?.first_time;
+        const seconds=(first?first.num/first.den:0)+job.audio_repair.start_sample/job.audio_repair.sample_rate;
         video.addEventListener('loadedmetadata',()=>{video.currentTime=Math.max(0,seconds-0.35);});
         video.addEventListener('play',()=>{player.pause();for(const other of get('results').querySelectorAll('video'))if(other!==video)other.pause();});
-        video.addEventListener('error',()=>tell('此对白版本无法播放，不会替换成其它视频。'));
+        video.addEventListener('error',()=>{if(!disposed&&video.isConnected)tell('此对白版本无法播放，不会替换成其它视频。');});
         const link=document.createElement('a');link.href=job.media_url;link.download='';link.textContent='保存此版本';
         get('results').prepend(title,video,link);
     }
-    function remember(value){try{localStorage.setItem(key(),JSON.stringify(value));}catch{}}
+    function remember(value){
+        // Store before dispatch so an interrupted connection remains recoverable.
+        // A rejected request must not displace an earlier registered take.
+        const slot=key(),pending=JSON.stringify(value);
+        try{
+            const previous=localStorage.getItem(slot);
+            localStorage.setItem(slot,pending);
+            return ()=>{
+                try{
+                    if(localStorage.getItem(slot)!==pending)return;
+                    if(previous===null)localStorage.removeItem(slot);
+                    else localStorage.setItem(slot,previous);
+                }catch{}
+            };
+        }catch{}
+    }
     async function operate(mode){
         if(busy)return;
         const token=epoch,here=index,live=()=>!disposed&&epoch===token;
+        let restore;
         busy=true;sync();
         try{
             if(mode==='recover'){
@@ -102,12 +130,15 @@ export function createDialogueEditor({host,film,player,api,upload,toTime}) {
                 if(asset.kind!=='audio')throw Error('请使用可解码的音频文件。');
                 body.replacement={...body.replacement,asset_id:asset.id,sha256:asset.sha256};
             }
-            const takeId=directorUUID();remember({film:film.id,plan:planId,take:takeId});
+            const takeId=directorUUID();restore=remember({film:film.id,plan:planId,take:takeId});
             tell(mode==='redo'?'正在更换选区音频并核对每帧画面；未提交模型生成…':'正在核对原声；不重新编码…');
             const result=await api(film,planId,takeId,{...body,mode,plan_sha256:plan.sha256,
                 selection:{cue_id:selected.id,role_id:selected.role_id,start_frame:selected.start_frame,end_frame:selected.end_frame}});
             if(live()&&result){media(result);tell(mode==='redo'?'已生成独立候选；原片及采用版未改动。':'原声已就绪；未重新编码。');}
-        }catch(error){if(live())tell(error.message+' 未自动换用其它媒体。');}
+        }catch(error){
+            if(error.status)restore?.();
+            if(live())tell(error.message+' 未自动换用其它媒体。');
+        }
         finally{if(live())busy=false;}
     }
     function click(event){
@@ -126,13 +157,16 @@ export function createDialogueEditor({host,film,player,api,upload,toTime}) {
                 tell('请标记采用范围内的起止帧，并填写原台词。');return;
             }
             s.selected=`line_${directorUUID().replaceAll('-','')}`;s.cues.push({id:s.selected,role_id:s.role,start_frame,end_frame,text:s.text.trim()});
-            s.confirmed=false;draw();tell('已标句。可以继续添加其他说话人的台词。');return;
+            s.confirmed=false;resetCue();draw();tell('已标句。可以继续添加其他说话人的台词。');return;
         }
         if(button.hasAttribute('data-dd-remove')){
-            sync();const s=state();s.cues=s.cues.filter(cue=>cue.id!==s.selected);s.selected='';s.confirmed=false;draw();
+            sync();const s=state();
+            if(!s.selected){tell('请先选择要移除的已标台词。');return;}
+            s.cues=s.cues.filter(cue=>cue.id!==s.selected);s.selected='';s.confirmed=false;resetCue();draw();
         }
     }
     host.addEventListener('click',click);
+    host.addEventListener('input',edit);
     player.addEventListener('play',pauseAlternates);
-    return {showShot,dispose(){disposed=true;epoch++;host.removeEventListener('click',click);player.removeEventListener('play',pauseAlternates);pauseAlternates();}};
+    return {showShot,dispose(){disposed=true;epoch++;host.removeEventListener('click',click);host.removeEventListener('input',edit);player.removeEventListener('play',pauseAlternates);pauseAlternates();}};
 }
