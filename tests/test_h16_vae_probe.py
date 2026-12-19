@@ -13,6 +13,8 @@ from comfy.ldm.minimax.vae import MiniMaxH3VideoVAE
 def test_probe_shape_contract_matches_native_core_without_weights(t, hw):
     vae = MiniMaxH3VideoVAE.__new__(MiniMaxH3VideoVAE)
     torch.nn.Module.__init__(vae)
+    # H16 uses Core's default causal decoder; __new__ skips noncausal_decoder=False.
+    vae.noncausal = False
     vae.vae_ratio, vae.vae_ratio_t = 16, 4
     vae.clip_length = 17
     vae.token_drop, vae.tokens_chunk_size, vae.token_overlap, vae.frame_pre_padding = 3, 5, 2, 3

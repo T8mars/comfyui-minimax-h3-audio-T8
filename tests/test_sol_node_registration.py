@@ -12,20 +12,20 @@ from h3_audio_t8_pkg.sol_attn_minimax_v2 import SolAttnMiniMax
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SOL_SHA256 = "931c3602d7433a1dad313aebbbbe13067fdf6c1c607cdcb1b52ac173ae21e5e6"
+SOL_SHA256 = "88f6b8ee665de306bb9c5d9f248de91fad7ca64a55bc785c42304081fdf4a0dd"
 
 
-def test_original_sol_source_is_registered_once_without_adapter_or_edits():
+def test_pinned_sol_source_is_registered_once_at_stable_index():
     classes = asyncio.run(h3_audio_t8_pkg.comfy_entrypoint().get_node_list())
     ids = [cls.define_schema().node_id for cls in classes]
-    assert len(ids) == len(set(ids)) == 340
+    assert len(ids) == len(set(ids))  # Exact snapshot in features.json below; future nodes append.
     assert ids[336:339] == [
         "MiniMaxH3FastH3V2SetupEXPT8",
         "MiniMaxH3FastH3V2RuntimeAuditEXPT8",
         "MiniMaxH3FastH3V2DualModelLongVideoEXPT8",
     ]
-    assert classes[-1] is SolAttnMiniMax
-    assert ids[-1] == "SolAttnMiniMax"
+    assert classes[339] is SolAttnMiniMax
+    assert ids[339] == "SolAttnMiniMax"
     source = Path(inspect.getfile(SolAttnMiniMax))
     assert source.resolve() == (ROOT / "sol_attn_minimax_v2.py").resolve()
     assert hashlib.sha256(source.read_bytes()).hexdigest() == SOL_SHA256

@@ -81,10 +81,18 @@ def _project(model, contract, delegates):
         # authenticated by mixed_memory_model_identity. Never alter that receipt.
         block_list._modules[str(index)] = block_view
     diffusion._modules["blocks"] = block_list
-    for name in ("_forward", "rope_freqs"):
-        cells = _factory_closure(vars(network)[name], sol.install_h3_morton, name)
-        original = cells["original_forward" if name == "_forward" else "original_rope_freqs"]
-        setattr(diffusion, name, MethodType(original.__func__, diffusion))
+    if "_run_blocks" in vars(network):
+        # The stack delegate was verified as the native class method. Rebind
+        # to the projection; never call through the original model's closure.
+        del vars(diffusion)["_run_blocks"]
+        for name in ("_forward", "rope_freqs"):
+            if name in vars(network):
+                setattr(diffusion, name, MethodType(getattr(network, name).__func__, diffusion))
+    else:
+        for name in ("_forward", "rope_freqs"):
+            cells = _factory_closure(vars(network)[name], sol.install_h3_morton, name)
+            original = cells["original_forward" if name == "_forward" else "original_rope_freqs"]
+            setattr(diffusion, name, MethodType(original.__func__, diffusion))
     view.model._modules["diffusion_model"] = diffusion
     options = view.model_options["transformer_options"]
     cells = _factory_closure(options["optimized_attention_override"], sol.make_override, "override")

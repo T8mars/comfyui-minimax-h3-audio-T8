@@ -15,7 +15,7 @@ import re
 PATTERN = re.compile(r'lora|sage|sol.att|owner|object.patch|callback|wrapper|injection|hook|'
                      r'unverified|unqualified|unaudited|authentic|compatib|conflict|refus|reject', re.I)
 EXCLUDED = {'vendor', 'flashvsr_vendor', 'raven_vendor', '__pycache__'}
-SOL_SHA256 = '931c3602d7433a1dad313aebbbbe13067fdf6c1c607cdcb1b52ac173ae21e5e6'
+SOL_SHA256 = '88f6b8ee665de306bb9c5d9f248de91fad7ca64a55bc785c42304081fdf4a0dd'
 
 
 def inventory(project):
@@ -50,12 +50,12 @@ def inventory(project):
                         literals=literals, source=ast.unparse(node))
             (advisories if kind == 'compatibility_advisory' else guards).append(item)
     if sources.get('sol_attn_minimax_v2.py') != SOL_SHA256:
-        raise RuntimeError('Original registration-only Sol source changed')
+        raise RuntimeError('Pinned Sol source changed; review the H3 integration')
     return dict(schema='t8.h3.patch_stack_guard_inventory/v1', sources=sources,
                 runtime_source_count=len(sources), syntax_valid=True,
                 guard_candidates=guards, advisories=advisories,
                 excluded_vendor_directories=sorted(EXCLUDED),
-                immutable_registration_only_sources=['sol_attn_minimax_v2.py'],
+                immutable_registration_only_sources=[], source_pinned_integrations=['sol_attn_minimax_v2.py'],
                 boundaries=['AST inventory is not behavioral compatibility proof.',
                             'UnverifiedModelStack is a portable-cache classifier; callers must fall back.',
                             'Optional inspection is advisory; own receipt/hash validators and real errors remain.',

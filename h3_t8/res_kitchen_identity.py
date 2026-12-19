@@ -32,6 +32,19 @@ _SOURCE_PINS = {
     "comfy_kitchen.backends.cuda": "27ef9c1063a3dcdee6e05928e07588ed82f076b64c07c131d987d065ab4c50ac",
 }
 
+# Sol only: the 0.2.43 Windows build adds a key-order route through
+# sol_key_order -> _group_rows -> _C.sol_group_leaves. Match this as one
+# indivisible source + extension cohort, not a per-file union of hashes.
+_SOL_0243_PINS = {
+    "comfy_kitchen": "a9cbf1d900e68d0a4449ccff968fbe0793f5fbc88f29afcf4e90ac3e7fd0d579",
+    "comfy_kitchen.registry": "a6aada2b8431374d17f974efc9449d5d9ef1fdcf6cde3b11f522a5467a89f875",
+    "comfy_kitchen.constraints": "0e78eaf5efecd9d77f07b31b65c94d51e5780740f1d8a7b60b61ad6517717054",
+    "comfy_kitchen.backends.eager": "26081e78f0b776bff0887ca82eb68ed0c003542e52b078989a11e0fc1c386614",
+    "comfy_kitchen.backends.eager.sol_attn": "174702fd1dade37e05a089ecfc69fcf42e1832532dc5b6519dab55bb54354e38",
+    "comfy_kitchen.backends.cuda": "d499c82f296814945d0d6aeb16af84d6ef71201b95cb48659272f09bca0d03f4",
+}
+_SOL_0243_CUDA = "5229f25c9886b2207b60162407d6da6d31b92a76a2763ac676124598b7f0e3d1"
+
 
 def _require(condition, message):
     if not condition:
@@ -50,8 +63,8 @@ def _data(value):
 
 
 class _SourceAudit:
-    def __init__(self, extra_source_pins=None):
-        self.source_pins = dict(_SOURCE_PINS)
+    def __init__(self, extra_source_pins=None, *, sol_0243=False):
+        self.source_pins = dict(_SOL_0243_PINS if sol_0243 else _SOURCE_PINS)
         for name, digest in (extra_source_pins or {}).items():
             _require(name not in self.source_pins, "new inspector must not replace an existing source pin")
             self.source_pins[name] = digest
@@ -244,8 +257,9 @@ def _inspect_sol_kitchen(ck):
     registry = ck.registry
     _require(registry is registry_module.registry and type(registry) is registry_module.BackendRegistry,
              "selected registry has a foreign owner")
-    audit = _SourceAudit()
-    for module in (ck, registry_module, constraints, eager, cuda):
+    sol_0243 = hashlib.sha256(Path(ck.__file__).read_bytes()).hexdigest() == _SOL_0243_PINS["comfy_kitchen"]
+    audit = _SourceAudit(sol_0243=sol_0243)
+    for module in (ck, registry_module, constraints, importlib.import_module("comfy_kitchen.backends.eager"), eager, cuda):
         audit.module(module)
     for name in ("get_implementation", "get_capable_backend", "validate_backend_for_call", "is_available"):
         _require(name not in vars(registry), "registry instance overrides native selection: " + name)
@@ -268,12 +282,35 @@ def _inspect_sol_kitchen(ck):
     audit.function(cuda.sol_attn)
     audit.function(eager.sol_attn)
     op = _custom_op(audit, ck, eager, registry)
+    if sol_0243:
+        for name in ("sol_key_order", "_feature_basis", "_group_rows"):
+            helper = getattr(cuda, name)
+            audit.function(helper, cuda)
+            _require(helper.__code__.co_qualname == name, "unexpected Sol key-order helper")
+        binary = _binary(cuda, ("sol_attn", "sol_attn_plan", "sol_group_leaves"))
+        _require(binary["sha256"] == _SOL_0243_CUDA, "native binary does not match the Sol source cohort")
+        # Eager and CUDA share function code, but the closure determines
+        # which head widths actually reach each backend. Never execute it.
+        widths = {"eager": (128,), "cuda": (64, 96, 128, 256)}
+        _require(cuda.SOL_ATTN_HEAD_DIMS == widths["cuda"], "unexpected CUDA Sol head widths")
+        for name, rule in (("eager", constraints.sol_attn_head_dim_128_call_rule),
+                           ("cuda", cuda._sol_attn_head_dims_rule)):
+            audit.function(rule, constraints)
+            _require(rule.__code__.co_qualname == "sol_attn_head_dims_call_rule.<locals>.rule"
+                     and inspect.getclosurevars(rule).nonlocals == {"head_dims": widths[name]},
+                     "unexpected Sol head-width closure: " + name)
+            if name in candidates:
+                rules = registry._constraints[(name, "sol_attn")].call_rules
+                _require(len(rules) > 1 and rules[1] is rule, "foreign Sol head-width constraint")
+                candidates[name]["head_dims"] = list(widths[name])
+    else:
+        binary = _binary(cuda)
     value = {"schema": "t8.minimax_h3.RES_Sol_kitchen_chain.v1", "custom_op": op,
              "priority": list(registry._priority), "disabled": sorted(registry._disabled),
              "thread_override": _data(getattr(registry._thread_local, "backend_override", None)),
              "candidates": candidates, "sources": audit.sources,
              "executables": audit.functions, "constants": audit.constants,
-             "CUDA_binary": _binary(cuda), "dispatch_content_verified": True,
+             "CUDA_binary": binary, "dispatch_content_verified": True,
              "CUDA_execution_qualified": False,
              "provider_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
     value["sha256"] = _digest(value)

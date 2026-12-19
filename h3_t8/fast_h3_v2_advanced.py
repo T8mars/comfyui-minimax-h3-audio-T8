@@ -48,6 +48,14 @@ def _core_sparse():
     return sparse
 
 
+def _sparse_patch(sparse, **settings):
+    """Keep the pre-Spark recipe across both native constructor ABIs."""
+    constructor = sparse.SparseAttnPatch
+    if "spark_attn" in inspect.signature(constructor).parameters:
+        settings["spark_attn"] = False
+    return constructor(**settings)
+
+
 def _gates(model):
     from comfy.ldm.minimax.model import MiniMaxH3Model
     diffusion = model.get_model_object("diffusion_model")
@@ -156,7 +164,8 @@ class _V2Runtime:
         p = self.patch
         return (self.profile, self.head_chunks, None if p is None else (
             p.tau, p.topk_ratio, p.vsa, p.sigma_start, p.sigma_end, p.min_tokens,
-            frozenset(p.dense_blocks), p.sink_conditioning, p.extra_tokens))
+            frozenset(p.dense_blocks), p.sink_conditioning, p.extra_tokens,
+            getattr(p, "spark_attn", None)))
 
     def validate_options(self, options):
         if self._config() != self.frozen_config:
@@ -312,7 +321,7 @@ def _install_runtime(model, profile, min_tokens):
         allowed_wrappers = (PROMPT_RELAY_WRAPPER_KEY,)
     memory = inspect_t8_memory_composition(model, allowed_wrapper_keys=allowed_wrappers) or {}
     sparse = _core_sparse() if profile != "dense_compat_exp" else None
-    patch = None if sparse is None else sparse.SparseAttnPatch(
+    patch = None if sparse is None else _sparse_patch(sparse,
         tau=1.0, topk_ratio=0.2 if profile == "trained_vsa_exp" else 0.1, vsa=True,
         sigma_start=1.0 if profile == "trained_vsa_exp" else float(
             model.get_model_object("model_sampling").percent_to_sigma(0.2)),

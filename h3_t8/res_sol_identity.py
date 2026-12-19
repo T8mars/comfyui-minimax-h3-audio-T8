@@ -1,4 +1,4 @@
-"""Inspect the original, unchanged Sol node's actual RES execution owners.
+"""Inspect the source-pinned Sol node's actual RES execution owners.
 
 This is deliberately not a portable kernel certificate. It separates verified
 Python composition from the still-required comfy-kitchen dispatch/binary audit.
@@ -22,7 +22,7 @@ from .relay_kj_backend import _codes, _live_code_matches
 from .vdn_attention_compat import _factory_closure
 
 
-_SOL_SOURCE_SHA256 = "931c3602d7433a1dad313aebbbbe13067fdf6c1c607cdcb1b52ac173ae21e5e6"
+_SOL_SOURCE_SHA256 = "88f6b8ee665de306bb9c5d9f248de91fad7ca64a55bc785c42304081fdf4a0dd"
 
 
 def _require(condition, message):
@@ -133,20 +133,34 @@ def inspect_original_sol(model, *, observed_artifacts=None):
     core_source = core_path.read_bytes()
     core_compiled = tuple(_codes(compile(core_source, str(core_path), "exec", dont_inherit=True)))
     native = {}
-    for name in ("_forward", "rope_freqs"):
-        closure_keys = ("model", "original_forward") if name == "_forward" else ("model", "original_rope_freqs")
-        closure = _closure(vars(network).get(name), sol.install_h3_morton, name, closure_keys)
-        _require(closure["model"] is network, "RES Sol H3 closure is bound to another model")
-        native[name] = _native_method(closure[closure_keys[1]], network, name, core_compiled)
-        _execution(vars(network)[name], sol, compiled)
+    stack = callable(getattr(core_h3.MiniMaxH3Model, "_run_blocks", None))
+    if stack:
+        closure = _closure(vars(network).get("_run_blocks"), sol.install_h3_morton,
+                           "_run_blocks", ("original_run_blocks",))
+        native["_run_blocks"] = _native_method(closure["original_run_blocks"], network,
+                                                "_run_blocks", core_compiled)
+        _execution(vars(network)["_run_blocks"], sol, compiled)
+        for name in ("_forward", "rope_freqs"):
+            native[name] = _native_method(getattr(network, name), network, name, core_compiled)
+    else:
+        for name in ("_forward", "rope_freqs"):
+            closure_keys = ("model", "original_forward") if name == "_forward" else ("model", "original_rope_freqs")
+            closure = _closure(vars(network).get(name), sol.install_h3_morton, name, closure_keys)
+            _require(closure["model"] is network, "RES Sol H3 closure is bound to another model")
+            native[name] = _native_method(closure[closure_keys[1]], network, name, core_compiled)
+            _execution(vars(network)[name], sol, compiled)
     layout_init = core_h3.PackedLayout.__init__
-    layout = _closure(layout_init, sol._patch_packed_layout, "__init__", ("original_init",))
-    _require(layout["original_init"].__qualname__ == "PackedLayout.__init__",
+    if stack and getattr(layout_init, "__globals__", None) is vars(core_h3):
+        original_init = layout_init
+    else:
+        layout = _closure(layout_init, sol._patch_packed_layout, "__init__", ("original_init",))
+        _require(id(core_h3.PackedLayout) in sol._PATCHED_LAYOUTS, "RES Sol layout registration missing")
+        original_init = layout["original_init"]
+        _execution(layout_init, sol, compiled)
+    _require(original_init.__qualname__ == "PackedLayout.__init__",
              "RES Sol PackedLayout delegates to a different constructor")
-    native["PackedLayout.__init__"] = _execution(layout["original_init"], core_h3, core_compiled)
-    _execution(layout_init, sol, compiled)
-    _require(id(network) in sol._INSTALLED and id(network) in sol._COMPOSE_HOOKED
-             and id(core_h3.PackedLayout) in sol._PATCHED_LAYOUTS,
+    native["PackedLayout.__init__"] = _execution(original_init, core_h3, core_compiled)
+    _require(sol._INSTALLED.get(id(network)) is network and sol._COMPOSE_HOOKED.get(id(network)) is network,
              "RES Sol installation registries do not cover its actual owners")
     for key, expected in (("_sol_morton_active", False), ("_sol_morton_span", None),
                           ("_sol_morton_state", None), ("_sol_transformer_options", None)):
@@ -159,7 +173,7 @@ def inspect_original_sol(model, *, observed_artifacts=None):
     for index, block in enumerate(network.blocks):
         roles = []
         pre_hooks = tuple(block._forward_pre_hooks.items())
-        expected_roles = ["morton"] + (["index"] if indexed else []) + ["compose"]
+        expected_roles = ([] if stack else ["morton"]) + (["index"] if indexed else []) + ["compose"]
         _require(len(pre_hooks) == len(expected_roles), "RES Sol block has extra or missing pre-hooks")
         for (hook_id, hook), role in zip(pre_hooks, expected_roles, strict=True):
             if role == "morton":
@@ -178,7 +192,7 @@ def inspect_original_sol(model, *, observed_artifacts=None):
                      "RES Sol pre-hook invocation signature changed")
             roles.append({"role": role, "execution": _execution(hook, sol, compiled)})
         posts = tuple(block._forward_hooks.items())
-        _require(len(posts) == (1 if index == len(network.blocks) - 1 else 0),
+        _require(len(posts) == (1 if not stack and index == len(network.blocks) - 1 else 0),
                  "RES Sol block has extra or missing post-hooks")
         for hook_id, hook in posts:
             closure = _closure(hook, sol.install_h3_morton, "post_hook", ("model",))

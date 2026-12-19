@@ -27,7 +27,9 @@ def _invoke(attn, groups, *, gates=True):
     x = torch.randn(layout.seq_len, 384, device='cuda', dtype=torch.bfloat16)
     # H3 carries2x2 rotation matrices, not bare(cos,sin) pairs.
     rope = torch.eye(2, device='cuda').expand(1, layout.seq_len, 32, 2, 2).contiguous()
-    patch = sparse.SparseAttnPatch(1., .2, True, 1., 0., 0, set(), 'exact_kv_and_rows', 0, False)
+    patch = v2._sparse_patch(sparse, tau=1., topk_ratio=.2, vsa=True,
+                             sigma_start=1., sigma_end=0., min_tokens=0, dense_blocks=set(),
+                             sink_conditioning='exact_kv_and_rows', extra_tokens=0, verbose=False)
     runtime = v2._V2Runtime('trained_vsa_exp', sparse, patch, groups)
     if not gates:
         with torch.no_grad():

@@ -88,7 +88,9 @@ def test_actual_depth_gate_hook_order_and_coordinates_are_bound(request, tmp_pat
     before = snapshot(selected)
     contract, _ = inspect_original_sol(selected)
     assert contract["settings"]["dense_blocks"] == [0]
-    assert [item["role"] for item in contract["ordered_block_hooks"][0]] == ["morton", "index", "compose", "restore"]
+    expected = ["index", "compose"] if hasattr(selected.model.diffusion_model, "_run_blocks") else [
+        "morton", "index", "compose", "restore"]
+    assert [item["role"] for item in contract["ordered_block_hooks"][0]] == expected
     assert_untouched(selected, before)
 
 
@@ -111,3 +113,14 @@ def test_unknown_hook_and_changed_layout_constructor_are_not_authenticated_or_re
     assert not loaded["portable_cache_reuse"] and not loaded["original_sol_structure"]["python_composition_verified"]
     assert_untouched(selected, changed)
     monkeypatch.setattr(PackedLayout, "__init__", constructor)
+
+def test_foreign_stack_is_not_unwrapped_or_executed(request, tmp_path, monkeypatch):
+    selected = original_sol(request, tmp_path)
+    network = selected.model.diffusion_model
+
+    def foreign(*args, **kwargs):
+        raise AssertionError("inspection must not invoke foreign stack")
+
+    monkeypatch.setattr(network, "_run_blocks" if hasattr(network, "_run_blocks") else "_forward", foreign)
+    loaded = loaded_model_identity(selected)
+    assert not loaded["portable_cache_reuse"] and not loaded["original_sol_structure"]["python_composition_verified"]

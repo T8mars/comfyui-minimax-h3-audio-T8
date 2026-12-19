@@ -2,6 +2,7 @@
 from fractions import Fraction
 import json
 import math
+from numbers import Real
 from pathlib import Path
 import re
 import threading
@@ -106,6 +107,15 @@ def rgb(images, name):
     return images[..., :3]
 
 
+def checked_media(tensor, name, dim=0):
+    """Bound the temporary isfinite mask; check only samples selected for this operation."""
+    width = max(1, tensor.numel() // tensor.size(dim))
+    for part in tensor.split(max(1, 4194304 // width), dim=dim):
+        if not torch.isfinite(part).all():
+            raise ValueError(f"{name} 选段含非有限值 (NaN/Inf)，请检查输入。")
+    return tensor
+
+
 def source(video, images, audio, fps):
     if (video is None) == (images is None):
         raise ValueError("video 和 images 必须且只能接一个。")
@@ -114,20 +124,33 @@ def source(video, images, audio, fps):
             raise ValueError("video 自带音轨；外接 audio 时请改用 images 输入。")
         components = video.get_components()
         images, fps, audio = components.images, components.frame_rate, components.audio
-    if not math.isfinite(float(fps)) or fps <= 0:
-        raise ValueError("帧率必须大于 0。")
-    return rgb(images, "原片"), Fraction(fps).limit_denominator(1000000), audio
+    if not isinstance(fps, Real) or isinstance(fps, bool) or not math.isfinite(fps) or fps <= 0:
+        raise ValueError("帧率必须是大于 0 的有限数值。")
+    rate = fps if isinstance(fps, Fraction) else Fraction(float(fps)).limit_denominator(1000000)
+    if rate <= 0:
+        raise ValueError("原片帧率过低，请检查 fps。")
+    return rgb(images, "原片"), rate, audio
 
 
 def audio_segment(audio, fps, start, span):
     if audio is None:
         return None
-    sr, wave = audio["sample_rate"], audio["waveform"]
-    if sr <= 0 or wave.ndim != 3 or wave.shape[0] != 1:
-        raise ValueError("需要一条 [1, 声道, 采样点] 的有效音轨。")
+    if not isinstance(audio, dict):
+        raise ValueError("需要含 sample_rate 和 waveform 的 AUDIO。")
+    sr, wave = audio.get("sample_rate"), audio.get("waveform")
+    if (not isinstance(sr, Real) or isinstance(sr, bool) or not math.isfinite(sr)
+            or sr < 1 or int(sr) != sr):
+        raise ValueError("音频采样率 sample_rate 必须为正整数。")
+    sr = int(sr)
+    if (not torch.is_tensor(wave) or not wave.is_floating_point()
+            or wave.ndim != 3 or wave.shape[0] != 1 or not wave.shape[1]):
+        raise ValueError("需要一条 [1, 声道, 采样点] 的浮点音轨。")
     a, b = (round(i * sr / fps) for i in (start, start + span))
     wave = wave[..., a:b]
-    return dict(audio, waveform=wave.contiguous()) if wave.shape[-1] else None
+    if not wave.shape[-1]:
+        return None
+    checked_media(wave, "音轨", dim=-1)
+    return dict(audio, sample_rate=sr, waveform=wave.contiguous())
 
 
 def prepare(mode, prompt, frames, start, count, stride, refs, anchors, fit):
@@ -139,7 +162,7 @@ def prepare(mode, prompt, frames, start, count, stride, refs, anchors, fit):
     last = start + (count - 1) * stride
     if last >= len(frames):
         raise ValueError(f"请求到第 {last} 帧，原片末帧是 {len(frames)-1}。取帧数设为 0 可处理余下全部。")
-    clip = frames[start:last+1:stride].detach().cpu()
+    clip = checked_media(frames[start:last+1:stride].detach().cpu(), "原片")
     task = mode[0]
     ids = indices(anchors)
     if task == "A":
@@ -147,6 +170,7 @@ def prepare(mode, prompt, frames, start, count, stride, refs, anchors, fit):
             raise ValueError("文字模式无需参考图和帧号，请断开参考图并清空帧号。")
     else:
         refs = rgb(refs, "背景参考图" if task == "B" else "编辑关键帧").detach().cpu()
+        checked_media(refs, "参考图")
         if not ids and len(refs) == 1:
             ids = [start]
         if len(ids) != len(refs):
@@ -171,9 +195,11 @@ def infer(spec, **kwargs):
     from comfy import model_management as mm
     from .moback_vendor import runtime
     device = mm.get_torch_device()
-    if device.type != "cuda" or not torch.cuda.is_bf16_supported():
+    if device.type != "cuda":
         raise RuntimeError("MoBack-Turbo 需要支持 BF16 的 CUDA GPU。")
     with LOCK, torch.cuda.device(device):
+        if not torch.cuda.is_bf16_supported():
+            raise RuntimeError(f"MoBack-Turbo 需要支持 BF16 的 CUDA GPU，当前设备：{device}。")
         try:
             return runtime.run_moback_edit(spec, device=device, **kwargs)
         finally:

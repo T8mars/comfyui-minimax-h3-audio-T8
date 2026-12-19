@@ -98,7 +98,7 @@
         49,
         0,
         1,
-        "0",
+        "",
         "strict",
         "original",
         896,
@@ -262,7 +262,7 @@
         "Node name for S&R": "Note"
       },
       "widgets_values": [
-        "加载不带人物的目标背景图，默认对应第 0 帧。多图请先按顺序合成 IMAGE 批次。\n示例取前 49 帧；短片请将 num_frames 设为 0。图片须与原片等尺寸，或选 resize。多图用原片帧号，如 0,24,48。H3 解码直连时，断开 video，接 images、audio 并填实际 fps。"
+        "载入目标背景图，不需要含主体的整帧。单图时帧号留空，跟随 start；多图先合成 IMAGE 批次，再按顺序填原片帧号，如 0,24,48。\n示例取前 49 帧；短片可将 num_frames 设为 0。背景图大小不同时，请先裁切或选 resize 拉伸。\n接 H3 解码结果时断开 video，改接 images、audio，并填写原始 fps。"
       ],
       "inputs": [],
       "outputs": []

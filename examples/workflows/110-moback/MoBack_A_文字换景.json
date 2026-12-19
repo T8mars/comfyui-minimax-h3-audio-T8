@@ -222,7 +222,7 @@
         "Node name for S&R": "Note"
       },
       "widgets_values": [
-        "只接原片并填写新场景与光线。不要接参考图，帧号留空。\n示例取前 49 帧；短片请将 num_frames 设为 0。图片须与原片等尺寸，或选 resize。多图用原片帧号，如 0,24,48。H3 解码直连时，断开 video，接 images、audio 并填实际 fps。"
+        "只接原片，描述新环境和光线。参考图不接，帧号留空。\n示例取前 49 帧；短片可将 num_frames 设为 0。长视频请先分镜。\n接 H3 解码结果时断开 video，改接 images、audio，并填写原始 fps。"
       ],
       "inputs": [],
       "outputs": []

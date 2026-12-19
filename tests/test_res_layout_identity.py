@@ -43,7 +43,8 @@ def test_actual_Core_all_position_fields_match_native_condition_without_Sol_cach
     assert inspect_processed_layouts(independent) == contract
     # Only exercise new runtime-contract wiring here. Loaded-weight and model
     # runtime qualification have their separate real-Core tests; no fake proof.
-    monkeypatch.setattr(setup, "loaded_model_identity", lambda model: {"automatic_loaded_weights_verified": False})
+    monkeypatch.setattr(setup, "loaded_model_identity",
+                        lambda model, *, observed_artifacts: {"automatic_loaded_weights_verified": False})
     monkeypatch.setattr(setup, "_runtime_signature", lambda *args: {"fixture_only": True})
     actual = setup._runtime_contract(SimpleNamespace(inner_model=guider), {"seed": 11}, {}, 8 * 1024**2)
     assert actual["actual_processed_position_condition"]["sha256"] == contract["sha256"]

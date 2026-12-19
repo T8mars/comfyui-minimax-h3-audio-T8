@@ -7,11 +7,9 @@ on Linux and Windows without subprocess cold starts.
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 from dataclasses import dataclass
 import gc
 import logging
-import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -29,8 +27,10 @@ from .moback_core.models.loading import (
     load_vae,
     read_expert_config,
 )
-from .moback_core.models.transformer import pixel_frame_to_vae_anchor
+from .moback_core.models.transformer import _cached_rope_real, _cached_t2v_rope_real, pixel_frame_to_vae_anchor
 from .moback_core.models.vae import encode_vae_reference_images, encode_vae_video
+from .moback_core.ops._triton import scoped_attention_backend as _scoped_attention_backend
+from .moback_core.ops.segmented_vsa import build_vsa_layout
 from .moback_core.sampler import LightX2VFourStep
 
 logger = logging.getLogger("ComfyUI-MoBack")
@@ -62,6 +62,10 @@ class _ModelCache:
         self.vae = None
         self.expert_keys.clear()
         self.experts.clear()
+        # T8: device tensors in these LRUs also survive deletion of the experts.
+        _cached_rope_real.cache_clear()
+        _cached_t2v_rope_real.cache_clear()
+        build_vsa_layout.cache_clear()
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
@@ -164,22 +168,6 @@ def resolve_memory_plan(memory_mode: str, offload_vae_cache: bool, device: torch
     raise ValueError(f"Unknown memory_mode: {memory_mode!r}")
 
 
-@contextmanager
-def _scoped_attention_backend(attention_backend: str):
-    prev = os.environ.get("MOBACK_DISABLE_TRITON")
-    try:
-        if attention_backend == "pytorch":
-            os.environ["MOBACK_DISABLE_TRITON"] = "1"
-        elif attention_backend == "triton":
-            os.environ.pop("MOBACK_DISABLE_TRITON", None)
-        yield
-    finally:
-        if prev is None:
-            os.environ.pop("MOBACK_DISABLE_TRITON", None)
-        else:
-            os.environ["MOBACK_DISABLE_TRITON"] = prev
-
-
 def _comfy_helpers():
     try:
         from comfy import model_management as mm
@@ -245,7 +233,14 @@ def run_moback_edit(
     offload_dit, low_vram, eff_vae_offload = resolve_memory_plan(memory_mode, offload_vae_cache, device)
     config = read_expert_config(spec.low_path)
 
-    with _scoped_attention_backend(attention_backend), torch.autocast("cuda", dtype=torch.bfloat16):
+    # T8: restoring CPU and selected-device RNG also covers random module
+    # initialization during model loading, including interrupted requests.
+    with (
+        _scoped_attention_backend(attention_backend),
+        torch.cuda.device(device),
+        torch.random.fork_rng(devices=[device]),
+        torch.autocast("cuda", dtype=torch.bfloat16),
+    ):
         # Phase 1: VAE encode source clip + optional references
         mm.throw_exception_if_processing_interrupted()
         vae = MODEL_CACHE.get_vae(spec.vae_path, device, eff_vae_offload, use_cache=spec.cache_models)
@@ -275,12 +270,12 @@ def run_moback_edit(
         else:
             ref_norm = src_norm.new_empty((1, 0, 3, *out_size))
 
-        with torch.random.fork_rng(devices=[device]):
-            torch.manual_seed(seed)
-            clean = encode_vae_video(vae, pixels.to(device), 1).bfloat16()
-            reference = encode_vae_reference_images(
-                vae, ref_norm.to(device), 1, empty_latent_template=clean
-            ).bfloat16()
+        # torch.manual_seed would also reseed every other GPU.
+        torch.cuda.manual_seed(seed)
+        clean = encode_vae_video(vae, pixels.to(device), 1).bfloat16()
+        reference = encode_vae_reference_images(
+            vae, ref_norm.to(device), 1, empty_latent_template=clean
+        ).bfloat16()
 
         mapped = [pixel_frame_to_vae_anchor(i) for i in anchor_local_indices]
         anchor_tensor = torch.tensor([anchor_local_indices], dtype=torch.long)
