@@ -102,3 +102,43 @@ test('recording first-frame recipe can keep middle images without inventing a la
     shot.sound='record';shot.first=null;
     assert.ok(directorDraftIssues(doc(shot),shot,media).some(issue=>issue.field==='middleKeyframes'));
 });
+
+test('AudioWindow padding affects generated percentages, trim visibility and pending request identity',()=>{
+    const shot=make(),row=shot.middleKeyframes.items[0];
+    Object.assign(shot,{sound:'record',audio:'recording',start:2,end:3,autoDuration:true});
+    const media=[...assets,{id:shot.audio,kind:'audio',duration:8,sha256:'recording'}];
+    shot.middleKeyframes.time_basis='generated_canvas';
+    row.position=50;
+    const project=doc(shot),key=directorShotInputKey(project,shot,media);
+    assert.equal(middleFrameClock(shot).generated,124);
+    assert.equal(resolveMiddlePosition(shot,row).frame,62);
+    row.position=51;
+    assert.equal(resolveMiddlePosition(shot,row).frame,63);
+    assert.notEqual(directorShotInputKey(project,shot,media),key);
+    row.position_mode='frame';
+    for(const [frame,visible] of [[1,false],[49,false],[51,true],[72,true],[74,false],[122,false]]){
+        row.position=frame;
+        assert.equal(resolveMiddlePosition(shot,row).visible_in_delivery,visible);
+        assert.deepEqual(directorDraftIssues(project,shot,media),[]);
+    }
+    shot.middleKeyframes.time_basis='visible_delivery';
+    row.position=12;
+    const position=resolveMiddlePosition(shot,row);
+    assert.equal(position.frame,12);
+    assert.equal(position.generatedFrame,62);
+    assert.equal(position.visible_in_delivery,true);
+});
+
+test('generated positions reject collisions with bound endpoints but not inactive slots',()=>{
+    const shot=make(),row=shot.middleKeyframes.items[0];
+    shot.middleKeyframes.time_basis='generated_canvas';
+    row.position_mode='frame';row.position=95;
+    assert.throws(()=>resolveMiddlePosition(shot,row),/尾帧/);
+    Object.assign(shot,{sound:'record',audio:'recording',start:2,end:6,autoDuration:true});
+    row.position=14;
+    assert.throws(()=>resolveMiddlePosition(shot,row),/首帧/);
+    row.position=109;
+    assert.throws(()=>resolveMiddlePosition(shot,row),/尾帧/);
+    shot.mode='first';
+    assert.equal(resolveMiddlePosition(shot,row).frame,109);
+});

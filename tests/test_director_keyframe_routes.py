@@ -27,3 +27,26 @@ def test_current_keyframe_modules_serve_at_both_native_import_bases(tmp_path, mo
             assert not store.list()
 
     asyncio.run(scenario())
+
+
+def test_keyframe_oversized_json_integer_is_bad_input_not_server_error(tmp_path, monkeypatch):
+    from h3_audio_t8_pkg.director_project import new_project
+    store = ProjectStore(tmp_path/'user', tmp_path/'input')
+    app = routes_for(monkeypatch, store)
+    project = new_project()
+    row = {'id': project['id'], 'position_mode': 'frame', 'position': 1}
+    project['doc']['shots'][0]['middleKeyframes'] = {'version': 1, 'items': [row]}
+
+    async def scenario():
+        async with TestClient(TestServer(app)) as client:
+            for key in ('position', 'visual_noise_aug'):
+                response = await client.post(director_routes.PREFIX+'/validate', json={'project': project})
+                assert response.status == 200
+                row[key] = 10**400
+                response = await client.post(director_routes.PREFIX+'/validate', json={'project': project})
+                assert response.status == 400, await response.text()
+                assert '关键帧' in (await response.json())['error']
+                row[key] = 1
+            assert not store.list()
+
+    asyncio.run(scenario())

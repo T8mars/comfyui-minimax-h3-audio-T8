@@ -898,9 +898,11 @@ def test_director_hyperflow_separate_real_core_tail_eav_edit_keeps_head_cached(t
 
     monkeypatch.setattr(stages, "_run", counted)
 
-    def run(label):
-        executor.execute(deepcopy(graph), label, execute_outputs=["999"])
-        assert executor.success, executor.status_messages
+    def run(label, target=executor, prompt=graph):
+        result = target.execute(deepcopy(prompt), label, execute_outputs=["999"])
+        # Recent Core returns a per-prompt PromptRun; earlier Core mutates the executor.
+        completed = target if result is None else result
+        assert completed.success, completed.status_messages
 
     run("first")
     assert calls == ["head", "tail"]
@@ -954,8 +956,7 @@ def test_director_hyperflow_separate_real_core_tail_eav_edit_keeps_head_cached(t
     calls.clear()
     cold_executor = execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                              asset_manager=SimpleNamespace(enabled=False))
-    cold_executor.execute(deepcopy(resumed), "director-cold-tail", execute_outputs=["999"])
-    assert cold_executor.success, cold_executor.status_messages
+    run("director-cold-tail", cold_executor, resumed)
     assert calls == ["tail"]
     assert receipts[-1]["composition_verified"]
     assert not torch.cuda.is_initialized()

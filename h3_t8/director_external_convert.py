@@ -150,16 +150,46 @@ def _source(path):
               "width": vw, "height": vh, "sar": rational(sar), "rotation_degrees": rotation,
               "display_matrix": matrix, "pixel_format": video.get("pix_fmt"),
               "bit_depth": _depth(video), "colour": colour, "audio_tracks": tracks}
-    return detail, pts
+    return detail, pts, streams
+
+
+def _preview_data(meta, source_sha):
+    return {**meta, "source_sha256": source_sha, "cfr_targets": list(_FRAME_RATES)}
+
+
+def _audio_matches(source, streams, track, frames, fps):
+    # A zero start alone can hide an early cut or an audio tail past the
+    # picture. Use the stream's presentation duration, not decoded AAC padding.
+    if track is None:
+        return True
+    row = next(s for s in streams if s["index"] == track["index"])
+    duration = row.get("duration_ts")
+    if track["reported_first_pts"] != 0 or duration in (None, "N/A") or not track["time_base"]:
+        return False
+    samples = int(duration) * Fraction(track["time_base"]) * track["sample_rate"]
+    excess = samples - round(Fraction(frames * track["sample_rate"], fps))
+    if not excess:
+        return True
+    # Legacy PyAV MP4s can include a single untrimmed AAC priming packet
+    # starting at PTS 0. Do not apply this exception to a mux that has
+    # already removed priming via negative PTS or an explicit skip.
+    if track["codec"] != "aac" or excess != 1024:
+        return False
+    _, ffprobe = _tools()
+    packets = _probe(ffprobe, ["-select_streams", str(track["index"]), "-show_packets",
+                               "-read_intervals", "%+#1"], source).get("packets", [])
+    return (len(packets) == 1 and packets[0].get("pts") == 0
+            and packets[0].get("duration") == 1024 and track["time_base"] == f"1/{track['sample_rate']}"
+            and not any(s.get("skip_samples") for s in packets[0].get("side_data_list", [])))
 
 
 def preview(path, expected_sha):
     if file_sha(path) != expected_sha:
         raise ValueError("原片身份已改变，请重新预览。")
-    data, _ = _source(path)
+    meta, _, _ = _source(path)
     if file_sha(path) != expected_sha:
         raise ValueError("原片在预览期间改变，没有保存转换件。")
-    data.update({"source_sha256": expected_sha, "cfr_targets": list(_FRAME_RATES)})
+    data = _preview_data(meta, expected_sha)
     data["preview_sha256"] = sha(data)
     return data
 
@@ -213,8 +243,8 @@ def convert(source, target, mapping, selected):
     expected = selected["source_sha256"]
     if file_sha(source) != expected:
         raise ValueError("源素材已改变，请重新预览。")
-    meta, pts = _source(source)
-    prior = {**meta, "source_sha256": expected, "cfr_targets": list(_FRAME_RATES)}
+    meta, pts, streams = _source(source)
+    prior = _preview_data(meta, expected)
     if sha(prior) != selected["preview_sha256"]:
         raise ValueError("当前轨道/时钟与预览身份不一致。")
     track = next((r for r in meta["audio_tracks"] if r["index"] == selected["audio_index"]), None)
@@ -229,7 +259,8 @@ def convert(source, target, mapping, selected):
              and begin == 0 and sar == 1 and not meta["rotation_degrees"] and
              meta["display_matrix"] is None and (width, height) == (meta["width"], meta["height"])
              and len(meta["audio_tracks"]) == (1 if track else 0)
-             and (track is None or track["reported_first_pts"] == 0)
+             and sum(s["codec_type"] == "video" for s in streams) == 1  # no attached cover
+             and _audio_matches(source, streams, track, len(pts), fps)
              and Path(source).suffix.lower() == ".mp4")
     ffmpeg, ffprobe = _tools()
     colour = meta["colour"]

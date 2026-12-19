@@ -29,7 +29,8 @@ export function createKeyframeEditor({root,shot,assets,mutate,uuid,escape:esc,up
                 if(other.id===row.id)return false;
                 try{return resolveMiddlePosition(s,other).frame===clock.frame;}catch{return false;}
             });
-            return `帧 ${clock.frame} · ${(clock.seconds).toFixed(3)} 秒${collision?' · 与另一项同帧，请调整位置':''}${clock.visible_in_delivery?'':' · 在交付范围外，不会出现在最终裁片中'}`;
+            const offset=clock.generatedFrame===clock.frame?'':` · 生成帧 ${clock.generatedFrame}`;
+            return `帧 ${clock.frame} · ${(clock.seconds).toFixed(3)} 秒${offset}${collision?' · 与另一项同帧，请调整位置':''}${clock.visible_in_delivery?'':' · 在交付范围外，不会出现在最终裁片中'}`;
         }catch(error){return error.message+'；原请求保留，不自动截断或移动。';}
     }
     function render(host){
@@ -56,6 +57,18 @@ export function createKeyframeEditor({root,shot,assets,mutate,uuid,escape:esc,up
             <p class="o-tip">多图增加编码时间与显存。LOW/HIGH 分别按各自画布编码；完整模型效果请审片确认。</p>`;
         host.append(node);
     }
+    // Duration, event and recording edits update the shot in place. Refresh
+    // just the hints; rebuilding the inspector would steal focus from the edit.
+    function refreshTiming(event){
+        if(!event.target.matches('[data-field="duration"],[data-field="start"],[data-field="end"],[data-event-frame][data-key="end"]'))return;
+        const s=shot();
+        for(const node of root.querySelectorAll('[data-middle-row]')){
+            const row=rowFor(s,node.dataset.middleRow);
+            if(row)node.querySelector('[data-middle-hint]').textContent=hint(s,row);
+        }
+    }
+    root.addEventListener('input',refreshTiming);
+    root.addEventListener('change',refreshTiming);
     root.addEventListener('toggle',event=>{
         const node=event.target,owner=node.closest('[data-middle-owner]')?.dataset.middleOwner;
         if(!owner)return;

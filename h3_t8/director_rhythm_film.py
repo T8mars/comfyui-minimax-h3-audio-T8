@@ -156,6 +156,8 @@ def validate_draft(draft):
         if ref is not None:
             _clock(ref)
     _beat_list(draft['beats'],tracks['music'])
+    if tracks['music'] is None and any(row['sample'] > edges[-1] for row in draft['beats']):
+        raise ValueError('手标拍点须位于原整片剪辑帧范围内')
     _pause_list(draft['pauses'],tracks['dialogue'])
     cut=draft['cut']
     _keys(cut,_CUT_KEYS)
@@ -172,6 +174,14 @@ def validate_draft(draft):
 
 
 def _check_assets(store,project,draft):
+    music, dialogue = draft['tracks']['music'], draft['tracks']['dialogue']
+    if music is not None and dialogue is not None:
+        # Container tags, start PTS and chosen offsets can differ for the
+        # same recording. Check on analysis, restore and subsequent edits.
+        fields = ('sample_rate', 'channels', 'samples', 'pcm_sha256')
+        if (music['asset_sha256'] == dialogue['asset_sha256']
+                or all(music['decoded'][k] == dialogue['decoded'][k] for k in fields)):
+            raise ValueError('音乐与对白为同一音轨；不能把音乐停顿当作独立对白停顿')
     assets={row['id']:row for row in project['assets']}
     for binding in draft['tracks'].values():
         if binding is not None:
@@ -213,8 +223,6 @@ def _analyze(store,project,basis,value):
         root=Path(raw)
         music,beats=_track(store,project,value['music'],root/'music.npy','music')
         dialogue,pauses=_track(store,project,value['dialogue'],root/'dialogue.npy','dialogue')
-    if music is not None and dialogue is not None and music['asset_sha256']==dialogue['asset_sha256']:
-        raise ValueError('音乐与对白为同一音轨；不能把音乐停顿当作独立对白停顿')
     if manual:
         beats=[{'sample':i,'kind':'beat','source':'manual_frame'} for i in manual]
     draft={'schema':SCHEMA,'basis':basis,'exact_boundaries':exact,'tracks':{'music':music,'dialogue':dialogue},

@@ -240,3 +240,27 @@ def test_project_keyframe_import_remains_free_of_torch_and_model_runtime():
     result = subprocess.run([sys.executable, "-B", "-c", script, str(runtime)],
                             capture_output=True, text=True, encoding="utf8", env={**os.environ, "PYTHONUTF8": "1"}, timeout=30)
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize('sound,frame,endpoint', [('native', 95, '尾帧'), ('record', 14, '首帧'), ('record', 109, '尾帧')])
+def test_generated_middle_cannot_double_book_visible_endpoint(scene, sound, frame, endpoint):
+    store, project, shot, images = scene
+    if sound == 'record':
+        from test_h27_visible_keyframe_clock import recording
+        audio = recording(store)
+        project['assets'].append(audio)
+        shot.update(sound=sound, audio=audio['id'], start=1, end=5)
+    shot[FIELD] = draft([entry(images[2]['id'], 'frame', frame)], 'generated_canvas')
+    before = deepcopy(project)
+    report = compile_project(project, store)
+    assert not report['ready'] and any(
+        error.get('field') == FIELD and endpoint in error['message'] and str(frame) in error['message']
+        for error in report['errors']
+    )
+    assert project == before
+    shot[FIELD]['items'][0]['position'] += 1
+    assert compile_project(project, store)['ready']
+    if sound == 'record' and endpoint == '尾帧':
+        shot.update(mode='first', last=None, simplePrompt='原声独立首帧')
+        shot[FIELD]['items'][0]['position'] = frame
+        assert compile_project(project, store)['ready']

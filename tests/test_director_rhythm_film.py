@@ -11,7 +11,7 @@ from h3_audio_t8_pkg import director_routes
 from h3_audio_t8_pkg.director_bundle import build_bundle, import_bundle, inspect_bundle, prepare_bundle
 from h3_audio_t8_pkg.director_film import prepare_film
 from h3_audio_t8_pkg.director_project import ProjectStore, file_sha, new_project
-from h3_audio_t8_pkg.director_rhythm_film import FIELD, operate
+from h3_audio_t8_pkg.director_rhythm_film import FIELD, _stamp, operate
 from test_director_bundle import upload
 from test_director_caption_routes import routes_for
 from test_director_film import video
@@ -134,3 +134,34 @@ def test_native_film_rhythm_api_bindings_bundle_and_stale_picture(tmp_path,monke
     assert copy['draft']['tracks']['music']['asset_id']!=draft['tracks']['music']['asset_id']
     assert copy['draft']['tracks']['music']['decoded']==draft['tracks']['music']['decoded']
     assert [row['media_sha256'] for row in copy['draft']['basis']]==[row['media_sha256'] for row in draft['basis']]
+
+
+def test_rewrapped_music_cannot_double_as_independent_dialogue(tmp_path):
+    store, output, project, records = fixture(tmp_path)
+    music, = (store.input_root/'t8_director'/project['assets'][0]['id']).glob('*.wav')
+    # A different valid WAV container, but exactly the same source samples.
+    uid = str(uuid4())
+    duplicate = music.parents[1]/uid/'source.wav'
+    duplicate.parent.mkdir()
+    raw = music.read_bytes()
+    raw = raw[:12] + b'JUNK\x04\x00\x00\x00test' + raw[12:]
+    duplicate.write_bytes(raw[:4] + (len(raw)-8).to_bytes(4, 'little') + raw[8:])
+    assert file_sha(duplicate) != file_sha(music)
+    project['assets'].append(store.register_asset(duplicate, uid, 'dialogue.wav'))
+    film = prepare_film(store, project, records, output)
+    request = analysis_input(project)
+    request['dialogue']['asset_id'] = uid
+    with pytest.raises(ValueError, match='同一音轨'):
+        operate(store, project['id'], film['id'], api_input(project, film, 'analyze', request))
+
+
+def test_saved_manual_beats_must_still_fit_the_original_cut(tmp_path):
+    store, output, project, records = fixture(tmp_path)
+    film = prepare_film(store, project, records, output)
+    request = {'music': None, 'dialogue': None, 'manual': [0, 120, 240]}
+    draft = operate(store, project['id'], film['id'], api_input(project, film, 'analyze', request))['draft']
+    draft['beats'].append({'sample': 241, 'kind': 'beat', 'source': 'manual_frame'})
+    project['doc'][FIELD] = _stamp(draft)
+    with pytest.raises(ValueError, match='手标拍点'):
+        store.save(project, project['revision'])
+    assert FIELD not in store.load(project['id'])['doc']

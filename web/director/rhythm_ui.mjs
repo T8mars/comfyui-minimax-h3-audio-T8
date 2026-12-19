@@ -13,6 +13,7 @@ export function createRhythmEditor(host,{film,api,assets,apply}){
     <button type="button" data-rhythm-apply class="o-primary">将切点草稿写入工程</button></div>';
     const $=name=>host.querySelector('[data-rhythm-'+name+']');
     let draft=null,dirty=false,busy=false,disposed=false,restored=false;
+    const sources=['music','dialogue','manual','music-offset','dialogue-offset'];
     const status=text=>{$('status').textContent=text;};
     const format=n=>n+' 帧 · '+(n/24).toFixed(3)+' 秒';
     function options(select,rows,wanted){
@@ -26,13 +27,16 @@ export function createRhythmEditor(host,{film,api,assets,apply}){
         options($('music'),rows);options($('dialogue'),rows);
     }
     function hideDraft(){
-        draft=null;dirty=false;$('editor').hidden=true;
+        draft=null;dirty=false;$('editor').hidden=true;loadInputs();
     }
     function refreshControls(){
-        $('apply').disabled=!draft||!dirty||busy;
+        const stale=draft&&inputsChanged();
+        $('apply').disabled=!draft||!dirty||busy||stale;
         $('analyze').disabled=$('restore').disabled=busy;
-        for(const name of ['music','dialogue','manual','music-offset','dialogue-offset'])$(name).disabled=busy;
+        for(const name of sources)$(name).disabled=busy;
         if(!draft)return;
+        $('editor').hidden=Boolean(stale);
+        if(stale)return;
         const cut=draft.cut,index=Number($('cut').value),frame=$('frame');
         $('cut').disabled=busy||cut.positions.length<=2;
         $('lock-shot').disabled=$('locked').disabled=$('snap').disabled=busy;
@@ -76,12 +80,12 @@ export function createRhythmEditor(host,{film,api,assets,apply}){
         $('editor').hidden=false;refreshControls();
     }
     function loadInputs(){
-        if(!draft)return;
         for(const name of ['music','dialogue']){
-            $(name).value=draft.tracks[name]?.asset_id??'';
-            $(name+'-offset').value=draft.tracks[name]?.offset_frames??0;
+            $(name).value=draft?.tracks[name]?.asset_id??'';
+            $(name+'-offset').value=draft?.tracks[name]?.offset_frames??0;
         }
-        $('manual').value=draft.tracks.music?'':draft.beats.map(row=>row.sample).join(', ');
+        $('manual').value=!draft||draft.tracks.music?'':draft.beats.map(row=>row.sample).join(', ');
+        analyzedInputs=JSON.stringify(analysisInput());
     }
     async function run(action,value){
         if(disposed||busy)return;
@@ -105,6 +109,25 @@ export function createRhythmEditor(host,{film,api,assets,apply}){
         if(!Number.isSafeInteger(raw))throw Error('起点偏移必须为整数剪辑帧。');
         return {asset_id:id,offset_frames:raw};
     }
+    function analysisInput(){
+        const text=$('manual').value.trim();
+        const parts=text?text.split(/[,，、\s]+/):[];
+        if(parts.some(value=>!/^\d+$/.test(value)))throw Error('手标拍点只填写整数剪辑帧。');
+        return {music:track('music'),dialogue:track('dialogue'),manual:parts.map(Number)};
+    }
+    let analyzedInputs=JSON.stringify(analysisInput());
+    function inputsChanged(){
+        try{return JSON.stringify(analysisInput())!==analyzedInputs;}
+        catch{return true;}
+    }
+    const isDirty=()=>dirty||inputsChanged();
+    function sourceChanged(event){
+        if(busy||!sources.some(name=>event.target===$(name)))return;
+        refreshControls();
+        if(draft)status(inputsChanged()?'节奏输入已变化，请重新分析，或恢复原输入继续编辑原草稿。':'节奏输入与原草稿一致，可继续编辑。');
+    }
+    host.addEventListener('input',sourceChanged);
+    host.addEventListener('change',sourceChanged);
     host.addEventListener('toggle',()=>{if(host.open&&!restored){restored=true;assetOptions();run('restore',null);}});
     $('frame').addEventListener('input',()=>{$('value').textContent=format(Number($('frame').value))+' · 预览拖动';});
     host.addEventListener('change',event=>{
@@ -120,26 +143,24 @@ export function createRhythmEditor(host,{film,api,assets,apply}){
         const button=event.target.closest('button');if(!button)return;
         try{
             if(button===$('analyze')){
-                const text=$('manual').value.trim();
-                const parts=text?text.split(/[,，、\s]+/):[];
-                if(parts.some(value=>!/^\d+$/.test(value)))throw Error('手标拍点只填写整数剪辑帧。');
+                const input=analysisInput();
                 if(dirty&&!confirm('重新分析会替换还未写入工程的切点草稿。继续吗？'))return;
                 status('正在解码音轨并测量节奏，不会提交生成。');
-                run('analyze',{music:track('music'),dialogue:track('dialogue'),manual:parts.map(Number)});
+                run('analyze',input);
             }else if(button===$('restore')){
-                if(!dirty||confirm('放弃本面板未写入工程的节奏编辑？'))run('restore',null);
+                if(!isDirty()||confirm('放弃本面板未写入工程的节奏编辑？'))run('restore',null);
             }else if(button===$('bar-add')){
                 const sample=Number($('bar-beat').value),beats_per_bar=$('bar-size').valueAsNumber;
                 if(!$('bar-beat').value||!Number.isSafeInteger(beats_per_bar))throw Error('请选择实际拍点与每小节拍数。');
                 const anchors=[...draft.bars.filter(row=>row.sample!==sample),{sample,beats_per_bar}].sort((a,b)=>a.sample-b.sample);
                 edit({op:'bars',anchors});
             }else if(button===$('bar-clear'))edit({op:'bars',anchors:[]});
-            else if(button===$('apply')&&draft&&dirty){
+            else if(button===$('apply')&&draft&&dirty&&!inputsChanged()){
                 apply(film,structuredClone(draft));dirty=false;refreshControls();
                 status('已写入工程草稿，可撤销；请保存项目。成片、采用范围和采样不变。');
             }
         }catch(error){status(error.message);}
     });
     refreshControls();
-    return {isDirty:()=>dirty,dispose(){disposed=true;}};
+    return {isDirty,dispose(){disposed=true;}};
 }

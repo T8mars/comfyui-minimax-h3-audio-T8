@@ -53,8 +53,16 @@ def test_visible_endpoints_share_actual_audio_window_clock(scene, seconds, sound
         requested = max(5, math.ceil(seconds * 24))
         generated = requested + ((5 - requested) % 17)
     visible = math.ceil(seconds * 24)
-    # A generated-canvas middle guide deliberately lies AFTER the visible tail.
+    # Aim beyond the visible tail. At 5.1s the only padded frame is
+    # the canvas endpoint; generated - 2 is the *bound* delivery tail.
     hidden = generated - 2
+    if hidden == start + visible - 1:
+        shot[FIELD] = plan([row(images[2]["id"], hidden)], "generated_canvas")
+        conflict = compile_project(project, store)
+        assert not conflict["ready"] and any(
+            error.get("field") == FIELD and "尾帧" in error["message"] for error in conflict["errors"]
+        )
+        hidden -= 1  # Also verify binding on the adjacent legal frame.
     shot[FIELD] = plan([row(images[2]["id"], hidden)], "generated_canvas")
     compiled = compile_project(project, store)
     assert compiled["ready"], compiled["errors"]

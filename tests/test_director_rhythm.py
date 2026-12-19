@@ -35,7 +35,8 @@ def audio_fixture(tmp_path):
         x=np.arange(hi-lo)/rate
         speech[0,lo:hi]=.27*np.sin(x*np.pi*380)*(0.8+.2*np.cos(x*np.pi*4))
     music,dialogue=tmp_path/'pickup-tempo.wav',tmp_path/'dialogue-pause.wav'
-    record(music,pcm,rate);record(dialogue,speech,rate)
+    record(music,pcm,rate)
+    record(dialogue,speech,rate)
     return music,dialogue,expected,rate
 
 
@@ -83,3 +84,24 @@ def test_locked_lengths_and_optional_snapping_do_not_change_original_cut_positio
         change_cut({**exported,'locked':[False,False,True]},2,143)
     with pytest.raises(ValueError,match='正长度'):
         change_cut(exported,2,60)
+
+
+def test_transient_inside_final_partial_hop_survives():
+    audio = np.zeros((2, 48000 + 73), dtype=np.float32)
+    audio[:, 48020:] = [[.6], [-.6]]
+    assert [mark['sample'] for mark in music_beats(audio, 48000)] == [48020]
+    assert music_beats(audio[:, :48000], 48000) == []
+
+
+def test_dialogue_minimum_uses_samples_not_rounded_analysis_windows():
+    rate = 44100
+    start = 4410
+    stop = start + 19845  # exactly 450 ms; neither edge is on a 220-sample hop
+    audio = np.full((1, rate), .4, dtype=np.float32)
+    audio[:, start:stop] = 0
+    pauses = speech_pauses(audio, rate)
+    assert [(p['start_sample'], p['end_sample']) for p in pauses] == [(start, stop)]
+    audio[:, stop-1] = .4
+    assert speech_pauses(audio, rate) == []
+    audio[:, start:] = 0
+    assert speech_pauses(audio, rate) == []

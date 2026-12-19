@@ -21,6 +21,7 @@ from .director_outcomes import receipt_owner, require_unique_prompt, scan_reques
 
 SCHEMA = "t8.minimax_h3.director_batch.v1"
 SELECTION_SCHEMA = "t8.minimax_h3.director_batch.v2"
+_MEDIA_CLOCK = "director_24fps_av_v1"
 
 
 def _request_id(batch_id, index, shot_id, attempt):
@@ -156,8 +157,8 @@ def create_batch(store, batch_id, project, seed, built, resources, *, shot_ids=N
     if explicit_selection and any(plan.get("seed") != seeds[shot["id"]] for shot, plan in zip(shots, built)):
         raise ValueError("编译图种子与镜头种子映射不一致")
     seed = exact_generation_seed(seed)
-    if seed < 0 or seed >= 2**64 - len(shots):
-        raise ValueError("批次种子超出范围")
+    # batch_selection checks each effective uint64, including the final
+    # sequential seed. An explicit map need not consume any base-seed offset.
     selection = {"shot_ids": [shot["id"] for shot in shots], "seed_map": seeds} if explicit_selection else None
     # Never accept a mutable client-supplied item list, receipt or job state.
     batch = {
@@ -193,13 +194,19 @@ def create_batch(store, batch_id, project, seed, built, resources, *, shot_ids=N
 
 def load_batch(store, batch_id):
     batch = json.loads(_path(store, batch_id).read_text(encoding="utf-8"))
-    if batch.get("schema") not in {SCHEMA, SELECTION_SCHEMA} or batch.get("id") != identity(batch_id):
+    if (not isinstance(batch, dict) or batch.get("schema") not in (SCHEMA, SELECTION_SCHEMA)
+            or batch.get("id") != identity(batch_id)):
         raise ValueError("批次身份或格式已损坏")
     project = batch.get("project")
     if not isinstance(project, dict) or project.get("id") != batch.get("project_id"):
         raise ValueError("批次项目身份已损坏")
     items = batch.get("items")
-    shots = project.get("doc", {}).get("shots", [])
+    doc = project.get("doc")
+    shots = doc.get("shots") if isinstance(doc, dict) else None
+    if not isinstance(shots, list) or not all(isinstance(s, dict) and "id" in s for s in shots):
+        raise ValueError("批次镜头列表已损坏")
+    if batch["schema"] == SCHEMA and ("base_seed" in batch or "selection" in batch):
+        raise ValueError("旧批次不能带独立种子或选择快照")
     selection = None
     if batch["schema"] == SELECTION_SCHEMA:
         selection = batch.get("selection")
@@ -211,7 +218,7 @@ def load_batch(store, batch_id):
     if not isinstance(items, list) or not items or len(items) != len(shots):
         raise ValueError("批次镜头列表已损坏")
     for index, (shot, item) in enumerate(zip(shots, items)):
-        if shot.get("id") != identity(item.get("shot_id")):
+        if not isinstance(item, dict) or shot.get("id") != identity(item.get("shot_id")):
             raise ValueError("批次镜头顺序已损坏")
         attempt = item.get("attempt")
         if type(attempt) is not int or not 0 <= attempt <= 50:
@@ -315,10 +322,29 @@ def _media_evidence(paths, output_root, expected):
         except Exception as error:
             raise ValueError(f"输出视频无法完整解码：{path.name}: {error}") from error
         item = {"file": str(path.relative_to(Path(output_root).resolve())),
-                "sha256": file_sha(path), "audio_stream": True, **decoded}
+                "sha256": file_sha(path), "audio_stream": True, "clock": _MEDIA_CLOCK, **decoded}
         _check_delivery(item, expected)
         evidence.append(item)
     return evidence
+
+
+_LEGACY_FIELDS = {"file", "sha256", "frames", "width", "height", "audio_stream", "audio_frames"}
+_TIMED_FIELDS = _LEGACY_FIELDS | {"audio_samples", "audio_sample_rate"}
+_CLOCK_FIELDS = _TIMED_FIELDS | {"clock"}
+
+
+def _upgrades_media(frozen, media):
+    # Preserve *every* previous value, including file identity and JSON types.
+    # Both pre-duration and pre-PTS receipts need one full decode to upgrade.
+    if not isinstance(frozen, list) or len(frozen) != len(media):
+        return False
+    for old, new in zip(frozen, media):
+        if not isinstance(old, dict) or set(old) not in (
+                _LEGACY_FIELDS, _LEGACY_FIELDS | {"clock"}, _TIMED_FIELDS, _CLOCK_FIELDS):
+            return False
+        if sha(old) != sha({k: new[k] for k in old}):
+            return False
+    return True
 
 
 def _refresh_cached_media(evidence, paths, output_root, expected):
@@ -327,14 +353,12 @@ def _refresh_cached_media(evidence, paths, output_root, expected):
     The receipt digest catches accidental damage to evidence fields. File hashes
     are still rechecked because the output itself may have changed on disk.
     """
-    old_fields = {"file", "sha256", "frames", "width", "height", "audio_stream", "audio_frames"}
-    required = old_fields | {"audio_samples", "audio_sample_rate"}
     if not isinstance(evidence, list) or len(evidence) != len(paths):
         raise ValueError("已核对视频数量或形状已损坏")
     refreshed = []
     root = Path(output_root).resolve()
     for item, path in zip(evidence, paths):
-        if not isinstance(item, dict) or set(item) not in (old_fields, required):
+        if not isinstance(item, dict) or set(item) != _CLOCK_FIELDS or item["clock"] != _MEDIA_CLOCK:
             raise ValueError("已核对视频字段已损坏")
         if item["file"] != str(path.relative_to(root)):
             raise ValueError("已核对视频路径与输出不一致")
@@ -345,16 +369,8 @@ def _refresh_cached_media(evidence, paths, output_root, expected):
             raise ValueError("已核对视频缺少音频轨道")
         if not isinstance(item["sha256"], str) or len(item["sha256"]) != 64:
             raise ValueError("已核对视频哈希已损坏")
-        if set(item) == old_fields:
-            # Old receipts predate audio-duration evidence. Re-decode once,
-            # compare every old field, then persist the enriched receipt.
-            decoded = _media_evidence([path], output_root, expected)[0]
-            if {key: decoded[key] for key in old_fields} != item:
-                raise ValueError("旧音画回执与实际输出不一致")
-            refreshed.append(decoded)
-        else:
-            _check_delivery(item, expected)
-            refreshed.append({**item, "sha256": file_sha(path)})
+        _check_delivery(item, expected)
+        refreshed.append({**item, "sha256": file_sha(path)})
     return refreshed
 
 
@@ -458,6 +474,12 @@ def _previous_attempts(store, project_id, item, receipts, prompts, expected):
     return history
 
 
+def _after_restart(receipt, core_epoch):
+    original = receipt.get("core_epoch")
+    return (isinstance(original, str) and bool(original.strip())
+            and isinstance(core_epoch, str) and bool(core_epoch.strip()) and original != core_epoch)
+
+
 def batch_status(store, batch_id, status_lookup, output_root, *, core_epoch=None):
     """Reconcile receipts against Core and media, with no queue side effect."""
     batch = load_batch(store, batch_id)
@@ -471,7 +493,7 @@ def batch_status(store, batch_id, status_lookup, output_root, *, core_epoch=None
                         "seed": item["seed"], "shot_id": item["shot_id"]})
         row["previous_attempts"] = _previous_attempts(
             store, batch["project_id"], item, receipts, prompts, expected)
-        pending_write, prompt_ambiguous, owns_completed_delivery = None, False, False
+        pending_write, verified_attempt, owns_completed_delivery = None, False, False
         if receipt_path in receipts:
             receipt = {}
             try:
@@ -480,7 +502,6 @@ def batch_status(store, batch_id, status_lookup, output_root, *, core_epoch=None
                     raise ValueError("生成回执顶层形状已损坏")
                 prompt_id = identity(receipt["prompt_id"])
                 row["prompt_id"] = prompt_id
-                prompt_ambiguous = prompts.get(prompt_id, 0) != 1
                 require_unique_prompt(prompts, prompt_id)
                 if receipt.get("fingerprint") != expected:
                     raise ValueError("生成回执与冻结批次不一致")
@@ -488,6 +509,7 @@ def batch_status(store, batch_id, status_lookup, output_root, *, core_epoch=None
                     raise ValueError("生成回执归属与冻结批次不一致")
                 if receipt.get("state") not in {"queued", "submitting"}:
                     raise ValueError("生成回执状态已损坏")
+                verified_attempt = True
                 terminal = receipt.get("terminal")
                 # A sealed pending delivery is not a successful media result.
                 # Its exact request/prompt/graph can however survive a restart
@@ -509,12 +531,14 @@ def batch_status(store, batch_id, status_lookup, output_root, *, core_epoch=None
                 if (not isinstance(observed, dict)
                         or ("prompt_id" in observed and observed["prompt_id"] != prompt_id)):
                     raise ValueError("生成回执终态形状或任务身份已损坏")
-                state = observed.get("state", "unknown")
+                state = observed.get("state")
                 terminal_states = {"success", "error", "cancelled"}
-                if terminal is not None and (not isinstance(state, str) or state not in terminal_states):
+                if not isinstance(state, str) or state not in terminal_states | {"queued", "running", "unknown"}:
+                    raise ValueError("Core 未返回可确认的任务状态")
+                if terminal is not None and state not in terminal_states:
                     raise ValueError("已保存的生成终态已损坏")
                 outputs = observed.get("outputs", {})
-                if isinstance(state, str) and state in terminal_states and not isinstance(outputs, dict):
+                if not isinstance(outputs, dict):
                     raise ValueError("生成输出形状已损坏")
                 if state == "success":
                     expected_delivery = _delivery_contract(item)
@@ -535,26 +559,23 @@ def batch_status(store, batch_id, status_lookup, output_root, *, core_epoch=None
                     else:
                         frozen = receipt.get("media_evidence")
                         digest = receipt.get("media_evidence_digest")
-                        if frozen is None or digest is None:
-                            # A legacy receipt without a digest cannot vouch
-                            # for its stored decode fields: validate once.
-                            media = _media_evidence(paths, output_root, expected_delivery)
-                        else:
-                            if not isinstance(digest, str) or digest != sha(frozen):
-                                raise ValueError("已核对视频回执摘要已损坏")
+                        if digest is not None and (frozen is None or digest != sha(frozen)):
+                            raise ValueError("已核对视频回执摘要已损坏")
+                        # Older decodes counted frames and samples without checking
+                        # their timestamps. Recheck once, retaining the file proof.
+                        checked = (digest is not None and isinstance(frozen, list)
+                                   and all(isinstance(item, dict) and set(item) == _CLOCK_FIELDS for item in frozen))
+                        if checked:
                             media = _refresh_cached_media(frozen, paths, output_root, expected_delivery)
-                        old_fields = {"file", "sha256", "frames", "width", "height", "audio_stream", "audio_frames"}
-                        legacy_upgrade = (isinstance(frozen, list) and len(frozen) == len(media)
-                                          and all(isinstance(old, dict) and set(old) == old_fields
-                                                  and {key: new[key] for key in old_fields} == old
-                                                  for old, new in zip(frozen, media)))
-                        if frozen is not None and frozen != media and not legacy_upgrade:
+                        else:
+                            media = _media_evidence(paths, output_root, expected_delivery)
+                        if frozen is not None and not _upgrades_media(frozen, media):
                             row["state"] = "needs_review"
                         else:
                             row["state"] = "success"
                             row["media"] = media
                             row.pop("delivery_pending", None)
-                            if terminal is None or frozen is None or digest is None or legacy_upgrade:
+                            if terminal is None or not checked:
                                 if terminal is None:
                                     receipt["terminal"] = terminal_payload(observed)
                                 receipt["media_evidence"] = media
@@ -570,27 +591,23 @@ def batch_status(store, batch_id, status_lookup, output_root, *, core_epoch=None
                     # Queue/history can disappear after a Core restart; do not
                     # turn an ambiguous submission into a new request.
                     row["state"] = "unknown"
-                    row["retry_available"] = bool(
-                        core_epoch and receipt.get("core_epoch") and receipt["core_epoch"] != core_epoch
-                    )
+                    row["retry_available"] = _after_restart(receipt, core_epoch)
             except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
                 row["state"] = "needs_review"
             if row["state"] in {"error", "cancelled"}:
                 row["retry_available"] = True
-            elif row["state"] == "needs_review" and not prompt_ambiguous and not owns_completed_delivery:
+            elif row["state"] == "needs_review" and verified_attempt and not owns_completed_delivery:
                 # A damaged receipt must not permit an in-flight job to be
                 # queued again merely because the parser could not read it.
                 try:
                     old_id = identity(receipt["prompt_id"])
                     current = status_lookup(old_id)
-                    current_state = current.get("state", "unknown") if isinstance(current, dict) else "unknown"
-                    if isinstance(current, dict) and "prompt_id" in current and current["prompt_id"] != old_id:
-                        raise ValueError("Core 未返回当前尝试的身份")
+                    if (not isinstance(current, dict) or current.get("prompt_id", old_id) != old_id
+                            or not isinstance(current.get("outputs", {}), dict)):
+                        raise ValueError("Core 未返回当前尝试的有效状态")
                     row["retry_available"] = (
-                        current_state not in {"running", "queued"}
-                        and (current_state != "unknown" or bool(
-                            core_epoch and receipt.get("core_epoch") and receipt["core_epoch"] != core_epoch
-                        ))
+                        terminal_payload(current) is not None
+                        or (current.get("state") == "unknown" and _after_restart(receipt, core_epoch))
                     )
                 except (ValueError, KeyError, TypeError, OSError):
                     row["retry_available"] = False

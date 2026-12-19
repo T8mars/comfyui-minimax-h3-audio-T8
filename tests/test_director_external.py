@@ -209,3 +209,33 @@ def test_external_nonzero_origin_not_silently_normalized_for_export(prepared):
     with pytest.raises(ValueError, match='非零'):
         reserve_export(store, project['id'], film['id'], str(uuid.uuid4()),
             {'policy': POLICY, 'confirm_encoding': True, 'width': 64, 'height': 32})
+
+
+def test_raw_receipt_failure_can_retry_same_take_without_orphan(prepared, monkeypatch):
+    store, project, request, output, source = prepared
+    before = file_sha(source)
+
+    def fail_write(*args):
+        raise OSError('receipt volume full')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(external, 'atomic_json', fail_write)
+        with pytest.raises(OSError, match='receipt volume full'):
+            external.register_external_take(store, request, output)
+    assert external.registration_absent(store, project['id'], request['take_id'], output)
+    assert not list(output.rglob('*.tmp'))
+    result = external.register_external_take(store, request, output)
+    assert not result['already_registered'] and result['record']['media_sha256'] == before
+    assert file_sha(source) == before and store.load(project['id']) == project
+
+
+def test_same_uuid_orphan_with_different_container_cannot_be_rebound(prepared):
+    store, project, request, output, source = prepared
+    orphan = output / 'T8_Director_External' / project['id'] / (request['take_id'] + '.mov')
+    orphan.parent.mkdir(parents=True)
+    orphan.write_bytes(b'other container')
+    assert not external.registration_absent(store, project['id'], request['take_id'], output)
+    with pytest.raises(ValueError, match='拒绝覆盖'):
+        external.register_external_take(store, request, output)
+    assert not list(output.rglob('*.mp4')) and orphan.read_bytes() == b'other container'
+    assert source.exists() and not external.external_results(store, project['id'], output)

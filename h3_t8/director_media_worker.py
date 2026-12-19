@@ -283,7 +283,22 @@ def batch(path):
         if video is None:
             raise ValueError('没有视频轨道')
         width, height = video.width, video.height
-        frames = sum(1 for _ in container.decode(video))
+        # The Director save graph writes 24 fps. Count alone cannot
+        # distinguish a healthy shot from one with stretched or skipped PTS.
+        frames = 0
+        video_start = previous = None
+        for frame in container.decode(video):
+            if (frame.pts is None or not frame.time_base or frame.time_base <= 0
+                    or (frame.width, frame.height) != (width, height)):
+                raise ValueError("批次画面缺少时间戳或画幅中途改变")
+            at = frame.pts * frame.time_base
+            if video_start is None:
+                video_start = at
+            if ((previous is not None and at <= previous)
+                    or abs(at - video_start - Fraction(frames, 24)) > frame.time_base):
+                raise ValueError("批次画面时间轴不符合导演台 24 fps 交付时钟")
+            previous = at
+            frames += 1
         if frames == 0 or width <= 0 or height <= 0:
             raise ValueError('没有完整的可解码视频帧')
     with av.open(str(path)) as container:
@@ -292,7 +307,19 @@ def batch(path):
             raise ValueError('导演台成片缺少音频轨道')
         audio_frames = 0
         audio_samples = 0
+        audio_start = None
         for frame in container.decode(audio):
+            if (frame.pts is None or not frame.time_base or frame.time_base <= 0
+                    or not audio.rate or audio.rate <= 0 or frame.sample_rate != audio.rate):
+                raise ValueError("批次音频缺少有效的采样时钟")
+            at = frame.pts * frame.time_base
+            if audio_start is None:
+                audio_start = at
+                # Allow encoder priming and one coarse container tick.
+                if abs(at - video_start) > Fraction(2048, audio.rate) + frame.time_base:
+                    raise ValueError("批次音频与视频起点不一致")
+            if abs(at - audio_start - Fraction(audio_samples, audio.rate)) > max(frame.time_base, Fraction(1, audio.rate)):
+                raise ValueError("批次音频时间轴不连续")
             audio_frames += 1
             audio_samples += frame.samples
         if audio_frames == 0:

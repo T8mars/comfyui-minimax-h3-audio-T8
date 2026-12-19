@@ -2,7 +2,6 @@
 from copy import deepcopy
 from fractions import Fraction
 import json
-from pathlib import Path
 import shutil
 import subprocess
 import uuid
@@ -55,7 +54,7 @@ def _settings(body, handlers, *, track=-1, rotation="apply", fps=24):
 
 
 def _rows(mapping):
-    return [json.loads(l) for l in mapping.read_text(encoding="utf-8").splitlines()[1:]]
+    return [json.loads(line) for line in mapping.read_text(encoding="utf-8").splitlines()[1:]]
 
 
 def _camera(source, *, tracks):
@@ -174,3 +173,92 @@ def test_modified_or_missing_frame_map_is_an_explicit_error(external_route):
         director_external.conversion_map_file(store,body["project"]["id"],body["take_id"],output)
     results=director_external.external_results(store,body["project"]["id"],output)
     assert len(results)==1 and results[0]["state"]=="error" and not results[0]["outputs"] and source.exists()
+
+
+@pytest.mark.parametrize("audio_duration", ["0.25", "0.75"])
+def test_conversion_aligns_short_or_long_audio_even_when_video_matches(tmp_path, audio_duration):
+    from h3_audio_t8_pkg import director_external_convert as codec
+    source = tmp_path / "clock.mp4"
+    target = tmp_path / "result.mp4"
+    _ffmpeg("-f", "lavfi", "-i", "testsrc2=size=64x32:rate=24:duration=0.5",
+            "-f", "lavfi", "-i", f"sine=frequency=440:sample_rate=48000:duration={audio_duration}",
+            "-c:v", "libx264", "-threads", "1", "-c:a", "aac", source)
+    before = file_sha(source)
+    preview = codec.preview(source, before)
+    settings = {"source_sha256": before, "preview_sha256": preview["preview_sha256"],
+                "fps": 24, "rotation": "apply", "audio_index": preview["audio_tracks"][0]["index"]}
+    conversion, evidence = codec.convert(source, target, tmp_path / "map.jsonl", settings)
+    audio = evidence["decoded_clock"]["audio"]
+    assert audio["samples"] in range(24000, 25024)
+    assert not conversion["byte_copy"] and conversion["audio_logical_samples"] == 24000
+    assert evidence["media"]["frames"] == 12 and file_sha(source) == before
+    with av.open(str(target)) as media:
+        samples = np.concatenate([frame.to_ndarray().reshape(-1) for frame in media.decode(audio=0)])
+    assert np.max(abs(samples[:10000])) > 0.05
+    assert (np.max(abs(samples[16000:23000])) < 0.01) == (audio_duration == "0.25")
+
+
+def test_conversion_preserves_primary_video_not_attached_cover(tmp_path):
+    from h3_audio_t8_pkg import director_external_convert as codec
+    from PIL import Image
+    poster, source = tmp_path / "cover.jpg", tmp_path / "clip.mp4"
+    Image.new("RGB", (32, 32), "blue").save(poster)
+    _ffmpeg("-f", "lavfi", "-i", "testsrc2=size=64x32:rate=24:duration=0.5",
+            "-i", poster, "-map", "0:v", "-map", "1:v", "-c:v:0", "libx264",
+            "-threads", "1", "-c:v:1", "copy", "-disposition:v:1", "attached_pic", source)
+    with av.open(str(source)) as media:
+        assert len(media.streams.video) == 2
+    before = file_sha(source)
+    preview = codec.preview(source, before)
+    settings = {"source_sha256": before, "preview_sha256": preview["preview_sha256"],
+                "fps": 24, "rotation": "apply", "audio_index": None}
+    conversion, evidence = codec.convert(source, tmp_path / "delivery.mp4", tmp_path / "map.jsonl", settings)
+    assert not conversion["byte_copy"] and evidence["media"]["frames"] == 12
+    assert len(evidence["source_timing"]["streams"]) == 1 and file_sha(source) == before
+
+
+def test_conversion_contradictory_preview_not_offered_for_adoption(external_route):
+    from h3_audio_t8_pkg.director_project import sha
+    store, output, source, body, handlers = external_route
+    settings, _ = _settings(body, handlers)
+    code, result = register({**body, "conversion": settings}, handlers)
+    assert code == 200, result
+    project_id = body["project"]["id"]
+    path = director_external._receipt_path(store, project_id, body["take_id"])
+    receipt = json.loads(path.read_text(encoding="utf8"))
+    receipt["conversion"]["source"]["frames"] += 10
+    receipt.pop("sha256")
+    receipt["sha256"] = sha(receipt)
+    path.write_text(json.dumps(receipt), encoding="utf8")
+    record, = director_external.external_results(store, project_id, output)
+    assert record["state"] == "error" and not record["outputs"]
+    assert source.exists() and store.load(project_id) == body["project"]
+
+
+@pytest.mark.parametrize("failure", ["receipt_write", "oversize_metadata"])
+def test_failed_conversion_does_not_publish_unreadable_take(external_route, monkeypatch, failure):
+    from h3_audio_t8_pkg import director_external_convert as codec
+    store, output, source, body, handlers = external_route
+    before = file_sha(source)
+    with monkeypatch.context() as patch:
+        if failure == "receipt_write":
+            def fail_write(*args):
+                raise OSError("receipt write failed")
+
+            patch.setattr(director_external, "atomic_json", fail_write)
+        else:
+            original = codec._source
+
+            def long_title(path):
+                meta, pts, streams = original(path)
+                meta["audio_tracks"][0]["title"] = "声" * 24000
+                return meta, pts, streams
+
+            patch.setattr(codec, "_source", long_title)
+        settings, _ = _settings(body, handlers)
+        code, result = register({**body, "conversion": settings}, handlers)
+    assert code == 400 and result["registration_state"] == "not_registered", result
+    assert ("64KiB" if failure == "oversize_metadata" else "receipt write failed") in result["error"]
+    assert not any(path.is_file() for path in output.rglob("*"))
+    assert not director_external.external_results(store, body["project"]["id"], output)
+    assert file_sha(source) == before and store.load(body["project"]["id"]) == body["project"]

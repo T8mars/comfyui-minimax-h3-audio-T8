@@ -115,3 +115,40 @@ def test_browser_native_rhythm_analysis_snap_drag_lock_save_reopen(tmp_path,monk
         expect(loc('frame')).to_be_disabled()
         assert not errors and not queues
         browser.close()
+
+
+def test_modified_inputs_do_not_apply_stale_draft_or_disappear_on_close(tmp_path, monkeypatch):
+    import folder_paths
+
+    store, output, original, records = fixture(tmp_path)
+    monkeypatch.setattr(director_routes, 'director_project_results', lambda *_a, **_kw: {'results': records})
+    monkeypatch.setattr(folder_paths, 'get_output_directory', lambda: str(output))
+    app = routes_for(monkeypatch, store)
+    with serve(app) as origin, sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.goto(f'{origin}{director_routes.PREFIX}/ui?project_id={original["id"]}', wait_until='networkidle')
+        page.locator('[data-film-open]').click()
+        page.locator('[data-film-rhythm] > summary').click()
+
+        def field(name):
+            return page.locator(f'[data-rhythm-{name}]')
+
+        expect(field('status')).to_contain_text('还没有')
+        field('manual').fill('20, 60')
+        field('analyze').click()
+        expect(field('apply')).to_be_enabled()
+        field('manual').fill('20, 80')
+        expect(field('apply')).to_be_disabled(timeout=1000)
+        expect(field('status')).to_contain_text('重新分析')
+        field('manual').fill('20，60')
+        expect(field('apply')).to_be_enabled()
+        field('apply').click()
+        expect(field('status')).to_contain_text('已写入')
+        field('manual').fill('20, 75')
+        page.on('dialog', lambda dialog: dialog.dismiss())
+        page.locator('[data-film-close]').click()
+        expect(field('manual')).to_be_visible()
+        expect(field('manual')).to_have_value('20, 75')
+        assert store.load(original['id']) == original
+        browser.close()

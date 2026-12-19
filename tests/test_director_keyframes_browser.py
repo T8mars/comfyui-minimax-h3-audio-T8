@@ -46,7 +46,8 @@ def keyframe_page(scene):
                 if name not in _DIRECTOR_UI_MODULES:
                     return self.send_error(404)
                 self.path = '/'+name
-            elif path in {PREFIX+'/'+name for name in ('session.mjs', 'sampling_ui.mjs', 'radar_state.mjs', 'keyframes_state.mjs', 'control_state.mjs')}:
+            elif path in {PREFIX+'/'+name for name in ('session.mjs', 'sampling_ui.mjs', 'radar_state.mjs', 'keyframes_state.mjs',
+                                                                         'control_state.mjs', 'content_hash.mjs', 'candidate_diagnostics.mjs')}:
                 self.path = '/'+path.rsplit('/', 1)[-1]
             return super().do_GET()
 
@@ -283,3 +284,35 @@ def test_advanced_row_keeps_open_after_committing_noise_value(keyframe_page):
         expect(page.locator('[data-middle-advanced]')).to_have_attribute('open', '')
     except AssertionError as error:
         raise AssertionError(page.evaluate('window.middleToggleTrace')) from error
+
+
+def test_duration_edit_refreshes_middle_hint_without_resetting_editor(keyframe_page):
+    page, state, store, _, _ = keyframe_page
+    open_editor(page)
+    expect(page.locator('[data-middle-hint]')).to_contain_text('帧 90')
+    page.locator('[data-workbench-panel="timing"]').first.click()
+    duration = page.locator('[data-field="duration"]')
+    duration.fill('2')
+    duration.press('Tab')
+    page.locator('[data-workbench-panel="source"]').click()
+    saved = snapshot(page)
+    compiled = compile_project(saved, store)['shots'][0]['middle_keyframes'][0]
+    assert compiled['position'] == 95 and compiled['frame_index'] == 45
+    expect(page.locator('[data-middle-hint]')).to_be_visible()
+    expect(page.locator('[data-middle-hint]')).to_contain_text('帧 45', timeout=1000)
+    assert not state['submissions']
+
+
+@pytest.mark.parametrize('field', ['id', 'asset_id'])
+def test_noncanonical_keyframe_uuid_from_snapshot_keeps_open_draft(keyframe_page, field):
+    page, _, _, project, _ = keyframe_page
+    before = snapshot(page)
+    broken = deepcopy(project)
+    broken['id'] = str(uuid.uuid4())
+    broken['doc']['shots'][0]['middleKeyframes']['items'][0][field] = 'ABCDEF00-0000-0000-0000-000000000000'
+    with pytest.raises(ValueError, match='UUID'):
+        validate_project(broken)
+    page.evaluate("p=>window.postMessage({type:'t8-director:init',project:p},location.origin)", broken)
+    expect(page.locator('[data-notice]')).to_contain_text('节点快照未载入', timeout=1500)
+    after = snapshot(page)
+    assert after['id'] == before['id'] and after['doc'] == before['doc']

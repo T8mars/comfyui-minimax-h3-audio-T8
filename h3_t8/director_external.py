@@ -14,13 +14,14 @@ import uuid
 
 from .director_project import (
     ProjectConflict, _LOCK as PROJECT_LOCK, atomic_json, contained,
-    file_sha, identity, sha,
+    canonical, file_sha, identity, sha,
 )
 
 SCHEMA = 't8.director.external_take.v1'
 PROVENANCE = {'external', 'local_mux', 'upscaled', 'repaired'}
 EXTENSIONS = {'.mp4', '.mov', '.mkv', '.webm'}
 MAX_BYTES = 1024**3
+_MAX_RECEIPT_BYTES = 65536
 _TAKE_LOCKS = tuple(threading.RLock() for _ in range(64))
 
 
@@ -107,7 +108,7 @@ def _receipt_path(store, project_id, take_id):
 
 
 def _read_receipt(path, project_id, take_id):
-    if path.stat().st_size > 65536:
+    if path.stat().st_size > _MAX_RECEIPT_BYTES:
         raise ValueError('外部take回执超过64KiB')
     value = json.loads(path.read_text(encoding='utf8'))
     if not isinstance(value, dict):
@@ -133,10 +134,12 @@ def _read_receipt(path, project_id, take_id):
     if (conversion is None) != ("conversion" not in request):
         raise ValueError("转换申请与固定回执缺少绑定。")
     if conversion is not None:
-        from .director_external_convert import SCHEMA as conversion_schema
+        from .director_external_convert import SCHEMA as conversion_schema, _preview_data
         if (not isinstance(conversion, dict) or conversion.get("schema") != conversion_schema
                 or conversion.get("settings") != request["conversion"]
                 or conversion.get("source_sha256") != request["conversion"]["source_sha256"]
+                or not isinstance(conversion.get("source"), dict)
+                or sha(_preview_data(conversion["source"], conversion["source_sha256"])) != request["conversion"]["preview_sha256"]
                 or conversion.get("converted_sha256") != body["media_sha256"]
                 or not isinstance(conversion.get("map_sha256"), str)
                 or not re.fullmatch("[0-9a-f]{64}", conversion["map_sha256"])):
@@ -212,7 +215,7 @@ def register_external_take(store, value, output_root):
         relative = f'T8_Director_External/{project_id}/{take_id}{suffix}'
         target = contained(output_root, relative)
         map_path = _artifact_path(output_root, project_id, take_id)
-        if target.exists() or map_path.exists():
+        if not registration_absent(store, project_id, take_id, output_root):
             raise ValueError('外部take输出已存在但无匹配回执，拒绝覆盖；请保留证据')
         target.parent.mkdir(parents=True, exist_ok=True)
         if shutil.disk_usage(target.parent).free < asset['size'] + 64 * 1024**2:
@@ -247,29 +250,34 @@ def register_external_take(store, value, output_root):
             if conversion is not None:
                 receipt['conversion'] = conversion
             receipt['sha256'] = sha(receipt)
+            if len(canonical(receipt).encode('utf8')) > _MAX_RECEIPT_BYTES:
+                raise ValueError('外部take回执超过64KiB，未登记；请精简音轨元数据。')
             # Use the existing project CAS lock for the final check+commit;
             # don't hold it while decoding or mutate the project revision.
             with PROJECT_LOCK:
                 saved_project()
                 store.asset(asset_id, verify=True)
-                if target.exists() or receipt_path.exists() or (conversion is not None and map_path.exists()):
+                if not registration_absent(store, project_id, take_id, output_root):
                     raise ValueError('外部take目标已占用，拒绝覆盖')
-                linked = []
+                outputs = [(temporary, target)]
+                if conversion is not None:
+                    outputs.append((temp_map, map_path))
+                published = []
                 try:
-                    # Both scratch outputs share the destination volume. A
-                    # competing process must never overwrite a sealed take.
-                    if conversion is None:
-                        temporary.replace(target)
-                    else:
-                        os.link(temporary, target)
-                        linked.append((target, temporary))
-                        os.link(temp_map, map_path)
-                        linked.append((map_path, temp_map))
+                    for scratch, destination in outputs:
+                        # No-clobber on both platforms, including Windows
+                        # volumes without hard links. Roll back only our files.
+                        original = scratch.stat()
+                        if os.name == 'nt':
+                            scratch.rename(destination)
+                        else:
+                            os.link(scratch, destination)
+                        published.append((destination, original))
                     atomic_json(receipt_path, receipt)
                 except BaseException:
                     if not receipt_path.exists():
-                        for path, source_file in reversed(linked):
-                            if path.exists() and os.path.samefile(path, source_file):
+                        for path, original in reversed(published):
+                            if path.exists() and os.path.samestat(path.stat(), original):
                                 path.unlink()
                     raise
             return {'record': _record(receipt, output_root), 'already_registered': False}
@@ -335,7 +343,9 @@ def registration_absent(store, project_id, take_id, output_root):
     """Proof at response time only; a partial/orphan output stays ambiguous."""
     project_id, take_id = identity(project_id), identity(take_id)
     with _take_lock(take_id):
-        if _receipt_path(store, project_id, take_id).exists() or _artifact_path(output_root, project_id, take_id).exists():
+        if (_receipt_path(store, project_id, take_id).exists()
+                or _withdrawal_path(store, project_id, take_id).exists()
+                or _artifact_path(output_root, project_id, take_id).exists()):
             return False
         return not any(contained(Path(output_root),
             f'T8_Director_External/{project_id}/{take_id}{suffix}').exists() for suffix in EXTENSIONS)

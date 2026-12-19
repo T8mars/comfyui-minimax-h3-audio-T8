@@ -18,7 +18,11 @@ ENTRY_FIELDS = {"id", "asset_id", "position_mode", "position", "visual_noise_aug
 
 
 def _number(value, label):
-    if type(value) not in (int, float) or not math.isfinite(value):
+    try:
+        finite = type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:  # JSON integers can exceed the float range of frame math.
+        finite = False
+    if not finite:
         raise ValueError(f"{label} 必须是有限数字")
     return value
 
@@ -107,6 +111,12 @@ def resolve_keyframes(shot, assets, *, clock=None):
         frame = resolve_position(item["position_mode"], item["position"], count, label=label)
         if basis == "visible_delivery":
             frame += clock["delivery_start_frame"]
+        # Generated-canvas positions can land on a trimmed endpoint even
+        # though both positions are strictly inside the padded frame grid.
+        if shot.get("mode") in ("first", "ends") and shot.get("first") and frame == clock["delivery_start_frame"]:
+            raise ValueError(f"{label}与首帧都定位到帧{frame}，请调整位置")
+        if shot.get("mode") == "ends" and shot.get("last") and frame == clock["delivery_end_frame"] - 1:
+            raise ValueError(f"{label}与尾帧都定位到帧{frame}，请调整位置")
         if frame in used:
             raise ValueError(f"{label}与第{used[frame]}项都定位到帧{frame}，请明确调整而非覆盖")
         used[frame] = number

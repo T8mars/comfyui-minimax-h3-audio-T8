@@ -20,6 +20,10 @@ def _envelope(pcm, rate):
     if frames == 0:
         raise ValueError('音频太短，无法建立节奏时钟')
     power = np.mean(np.square(pcm[:,:frames*hop].reshape(pcm.shape[0],frames,hop),dtype=np.float64),axis=(0,2))
+    # Include the last short block at its actual length, without padding the PCM.
+    tail = pcm[:, frames*hop:]
+    if tail.size:
+        power = np.append(power, np.mean(np.square(tail, dtype=np.float64)))
     return hop, np.sqrt(power)
 
 
@@ -73,13 +77,30 @@ def speech_pauses(pcm, rate, *, quiet_db=-35, minimum_ms=450):
     if type(quiet_db) not in (int,float) or not -90<=quiet_db<=-6 or type(minimum_ms) is not int or not 80<=minimum_ms<=15000:
         raise ValueError('对白停顿阈值或最短时长无效')
     hop, values = _envelope(pcm,rate)
-    silent = values<=10**(quiet_db/20)
+    threshold = 10**(quiet_db/20)
+    silent = values<=threshold
+    minimum = Fraction(rate*minimum_ms, 1000)
+
+    def active_samples(block):
+        power = np.mean(np.square(block, dtype=np.float64), axis=0)
+        return np.flatnonzero(power > threshold**2)
+
     edges = np.flatnonzero(np.diff(np.r_[False,silent,False]))
     result = []
     for first,last in zip(edges[::2],edges[1::2]):
         start,stop = int(first)*hop,int(last)*hop
         # Leading/trailing silence is not a pause between two utterances.
-        if start==0 or last==len(values) or Fraction(stop-start,rate)<Fraction(minimum_ms,1000):
+        if start==0 or last==len(values) or stop-start+2*hop < minimum:
+            continue
+        # The two straddling blocks can each hide up to one hop of real
+        # silence. Refine only these edges before comparing sample counts.
+        before = active_samples(pcm[:, start-hop:start])
+        after = active_samples(pcm[:, stop:stop+hop])
+        if before.size:
+            start = start-hop+int(before[-1])+1
+        if after.size:
+            stop += int(after[0])
+        if stop-start < minimum:
             continue
         result.append({'sample':(start+stop)//2,'start_sample':start,'end_sample':stop,
                        'kind':'pause','source':'dialogue_track_quiet_interval'})
