@@ -74,6 +74,23 @@ test("movement clamps to edges without changing size or mutating original geomet
     const p=[.1,.1,.4,.9],next=transformBox(p,"move",[.2,.2],[5,-9]);
     assert.deepEqual(p,[.1,.1,.4,.9]);assert.deepEqual(next,[.7,0,1,.8]);
 });
+test("a small selected box still has distinct handles and a movable center",()=>{
+    const markers=[{marker_id:"A",xyxy:[.20,.20,.21,.21]}],slop=[.007,.007];
+    const hit=point=>hitMarker(markers,point,"A",slop).handle;
+    assert.equal(hit([.205,.205]),"move");
+    assert.equal(hit([.21,.21]),"se");
+    assert.equal(hit([.205,.21]),"s");
+    assert.equal(hit([.198,.20]),"nw");
+});
+
+test("JSON editing cannot silently replace duplicate fields rejected by Prepare",()=>{
+    const good=spec();
+    good.markers[0].description='{"description":"quoted text", "description":"not a key"}';
+    const text=JSON.stringify(good);
+    assert.deepEqual(readDraft(text),good);
+    assert.throws(()=>readDraft(text.replace('"markers":','"markers":[],"markers":')),/重复/);
+    assert.throws(()=>readDraft(text.replace('"marker_id":','"marker_id":"gone","marker_\\u0069d":')),/重复/);
+});
 test("resize supports corners, edges and reverse dragging; zero area remains invalid",()=>{
     assert.deepEqual(transformBox([.1,.2,.4,.8],"nw",[.1,.2],[.6,.9]),[.4,.8,.6,.8999999999999999]);
     assert.deepEqual(transformBox([.1,.2,.4,.8],"e",[.4,.5],[.6,.5]),[.1,.2,.6,.8]);
@@ -103,7 +120,7 @@ test("actual rendered preview uses source-pixel bands and leaves the source unto
 test("preview rejects unknown colors and widths rather than inventing runtime output",()=>{
     const source={width:10,height:10,data:new Uint8ClampedArray(400)},value=spec();value.markers[0].color="bogus";
     assert.throws(()=>renderMarkedRGBA(source,value,"render_rectangles",1),/颜色/);
-    for(const width of [0,NaN,1.5])assert.throws(()=>renderMarkedRGBA(source,spec(),"render_rectangles",width));
+    for(const width of [0,NaN,1.5,33])assert.throws(()=>renderMarkedRGBA(source,spec(),"render_rectangles",width));
 });
 function graph(map=false){const nodes=new Map();return {nodes,links:map?new Map():{},getNodeById:id=>nodes.get(id)};}
 function connect(g,consumer,name,origin,link=0){consumer.graph=g;origin.graph=g;g.nodes.set(origin.id,origin);

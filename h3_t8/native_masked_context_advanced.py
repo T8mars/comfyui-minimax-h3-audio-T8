@@ -28,6 +28,19 @@ def _has_parameters(function, *names: str) -> bool:
     return all(name in parameters for name in names)
 
 
+def h3_mask_condition_method(base: Any) -> str | None:
+    """Resolve the Core hook without mistaking BaseModel's empty fallback for AV support."""
+    import comfy.model_base as model_base
+
+    public = getattr(base, "denoise_mask_conds", None)
+    fallback = getattr(model_base.BaseModel, "denoise_mask_conds", None)
+    if callable(public) and getattr(public, "__func__", public) is not fallback:
+        return "denoise_mask_conds"
+    if callable(getattr(base, "_denoise_mask_conds", None)):
+        return "_denoise_mask_conds"
+    return None
+
+
 def require_native_h3_av_mask_support() -> dict[str, Any]:
     """Require current ComfyUI's native MiniMax H3 video/audio mask contract."""
     import comfy.ldm.minimax.model as minimax_model
@@ -39,9 +52,10 @@ def require_native_h3_av_mask_support() -> dict[str, Any]:
     if base is None:
         missing.append("comfy.model_base.MiniMaxH3")
     else:
-        for name in ("_token_grid_masks", "_denoise_mask_conds"):
-            if not callable(getattr(base, name, None)):
-                missing.append(f"MiniMaxH3.{name}")
+        if not callable(getattr(base, "_token_grid_masks", None)):
+            missing.append("MiniMaxH3._token_grid_masks")
+        if h3_mask_condition_method(base) is None:
+            missing.append("MiniMaxH3.denoise_mask_conds or MiniMaxH3._denoise_mask_conds")
         scale = getattr(base, "scale_latent_inpaint", None)
         if not callable(scale) or not _has_parameters(scale, "x", "denoise_mask"):
             missing.append("MiniMaxH3.scale_latent_inpaint(x, denoise_mask)")

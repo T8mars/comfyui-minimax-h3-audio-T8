@@ -1,6 +1,7 @@
 """Inspect Sol's actual lookup/derived caches without changing global state."""
 import inspect
 from types import FunctionType
+from weakref import ReferenceType
 
 import torch
 from comfy.ldm.minimax.model import PackedLayout
@@ -30,9 +31,11 @@ def _inspect_sol_caches(sol):
     """
     _require(all(type(getattr(sol, name)) is dict for name in (
         "_SPANS", "_PERM_CACHE", "_DEVICE_CACHE", "_SOL_KERNEL_PARAMETERS")), "cache owner changed")
-    for key, entry in sol._SPANS.items():
+    for key, entry in tuple(sol._SPANS.items()):
         _require(type(key) is int and type(entry) is tuple and len(entry) == 4, "layout entry is malformed")
-        layout, bounds, audio, span = entry
+        owner, bounds, audio, span = entry
+        _require(type(owner) is ReferenceType, "layout lookup is not a weak reference")
+        layout = owner()
         _require(type(layout) is PackedLayout and key == id(layout.position_ids), "layout lookup points to a foreign owner")
         signature = layout.signature
         _require(type(signature) is tuple and len(signature) == 5

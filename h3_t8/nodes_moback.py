@@ -147,8 +147,17 @@ class MiniMaxH3MoBackEditT8(io.ComfyNode):
                           anchor_local_indices=anchors, resolution_mode=resolution,
                           max_side=max_side, width=width, height=height, memory_mode=memory,
                           offload_vae_cache=False, attention_backend=attention)
-        if len(result) != len(clip) or not torch.isfinite(result).all():
-            raise RuntimeError("MoBack 输出帧数不符或含非有限值，未生成替代片段。")
+        if (not torch.is_tensor(result) or not result.is_floating_point()
+                or result.ndim != 4 or result.shape[-1] != 3 or min(result.shape) < 1
+                or len(result) != len(clip)):
+            raise RuntimeError("MoBack 输出帧数或格式不符，应为非空浮点 RGB 帧序列 [T,H,W,3]。")
+        size = tuple(result.shape[1:3])
+        if ((resolution == "original" and size != tuple(clip.shape[1:3]))
+                or (resolution == "fixed" and size != (height, width))
+                or (resolution == "max_side" and max(size) > max_side)):
+            raise RuntimeError(f"MoBack 输出尺寸 {size} 与 {resolution} 设置不符。")
+        if not torch.isfinite(torch.stack(torch.aminmax(result))).all():
+            raise RuntimeError("MoBack 输出含非有限值，未生成替代片段。")
         result = result[:count]
         components = Types.VideoComponents(images=result, frame_rate=output_rate, audio=sound)
         output = _video_output(InputImpl.VideoFromComponents, components)

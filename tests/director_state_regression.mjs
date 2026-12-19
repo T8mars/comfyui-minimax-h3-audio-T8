@@ -825,28 +825,38 @@ test('HyperFlow two-stage variants keep ordered and independent LoRA rows',()=>{
     assert.equal(h.applied[0].global.variant,'continuous4plus4');
     assert.deepEqual(h.applied[0].global.low_loras.map(r=>r.name),['loras/portrait.safetensors']);
     assert.deepEqual(h.applied[0].global.high_loras.map(r=>r.name),['loras/motion.safetensors']);
-    assert.doesNotMatch(h.body.innerHTML,/学习型 3D 放大模型/);
+    assert.doesNotMatch(h.body.innerHTML,/data-sampling-upscaler/);
 });
-test('HyperFlow 8+4 alone displays 3D upscaler and preserves two-stage drafts across variants',()=>{
-    const h=samplingHarness(hyperflowCatalog);h.api.open();chooseHyperFlow(h);
-    h.select('data-sampling-hyperflow-variant','upscale8plus4');
-    assert.match(h.body.innerHTML,/学习型 3D 放大模型/);
+const hyperUpscaler='h3-3d.safetensors';
+function selectHyperFlowUpscaler(variant){
+    const h=samplingHarness({...hyperflowCatalog,upscaler:[{value:hyperUpscaler,label:'H3 3D'}]});
+    h.api.open();chooseHyperFlow(h);
+    h.select('data-sampling-hyperflow-variant',variant);
+    assert.match(h.body.innerHTML,/<select data-sampling-upscaler>[^]*?<option value="h3-3d\.safetensors"/);
+    assert.doesNotMatch(h.body.innerHTML,/data-sampling-upscale-(?:architecture|tier)/);
+    h.select('data-sampling-upscaler',hyperUpscaler);
+    return h;
+}
+test('HyperFlow 8+4 displays 3D upscaler and preserves two-stage drafts across variants',()=>{
+    const h=selectHyperFlowUpscaler('upscale8plus4');
     h.click({samplingAction:'add',stage:'high_loras'});h.rowField('high_loras','name','loras/motion.safetensors');
     h.select('data-sampling-hyperflow-variant','single8');
     assert.doesNotMatch(h.body.innerHTML,/data-stage="high_loras"/);
+    assert.doesNotMatch(h.body.innerHTML,/data-sampling-upscaler/);
     h.select('data-sampling-hyperflow-variant','upscale8plus4');
+    assert.match(h.body.innerHTML,/<option value="h3-3d\.safetensors" selected>/);
     assert.match(h.body.innerHTML,/loras\/motion.safetensors/);
     h.api.commit();assert.equal(h.applied[0].global.high_loras[0].name,'loras/motion.safetensors');
+    assert.equal(h.applied[0].global.upscaler,hyperUpscaler);
 });
 test('HyperFlow partial 4+4 exposes learned 3D upscaler and keeps stage rows',()=>{
-    const h=samplingHarness(hyperflowCatalog);h.api.open();chooseHyperFlow(h);
-    h.select('data-sampling-hyperflow-variant','upscale4plus4');
-    assert.match(h.body.innerHTML,/学习型 3D 放大模型/);
+    const h=selectHyperFlowUpscaler('upscale4plus4');
     assert.match(h.body.innerHTML,/LOW · 4 步/);
     h.click({samplingAction:'add',stage:'high_loras'});
     h.rowField('high_loras','name','loras/motion.safetensors');
     h.api.commit();
     assert.equal(h.applied[0].global.variant,'upscale4plus4');
+    assert.equal(h.applied[0].global.upscaler,hyperUpscaler);
     assert.equal(h.applied[0].global.high_loras[0].name,'loras/motion.safetensors');
 });
 test('HyperFlow single8 keeps inactive high-stage draft but validates it again when two-stage is selected',()=>{
@@ -1062,24 +1072,36 @@ test('late cancel response cannot stop the next task or unlock generation',async
     assert.equal(h.intervals.size,0);
 });
 
-for(const change of ['project','round-trip','picker-stale','target','none'])test(`reconnect retains initiating project and asset: ${change}`,async()=>{
+for(const change of ['project','round-trip','picker-stale','target','bad-receipt','none'])test(`reconnect retains initiating project and asset: ${change}`,async()=>{
     const a=project(),b=project('project-b');
     for(const p of [a,b]){p.assets=[{id:'old-image',kind:'image',name:'old'},{id:'other-image',kind:'image',name:'other'}];p.doc.sharedRefs=['old-image'];Object.assign(p.doc.shots[0],{first:'old-image',refs:[],tray:['old-image'],rev:1});}
     const h=serviceHarness({local:a,specific:a.id,server:b});await h.service.restore();
+    const uploaded={id:'new-image',sha256:'a'.repeat(64),size:1},inspectCalls=[],originalFetch=fetch;
+    globalThis.fetch=async(url,opts)=>{
+        if(!new URL(url).pathname.endsWith('/assets/reconnect/inspect'))return originalFetch(url,opts);
+        const body=JSON.parse(opts.body);
+        inspectCalls.push({method:opts.method,project:body.project.id,old_id:body.old_id,uploaded:body.uploaded});
+        return response({project_id:a.id,old_id:'old-image',new_id:uploaded.id,relation:'legacy_unverified',
+            old:{name:'old',kind:'image'},new:{name:'replacement',kind:'image',size:1,sha256:change==='bad-receipt'?'b'.repeat(64):uploaded.sha256}});
+    };
     let xhr,uploads=0;globalThis.XMLHttpRequest=class{constructor(){uploads++;xhr=this;this.upload={};}open(){}send(){}};
     globalThis.confirm=()=>true;await h.click({reconnectAsset:'old-image'});
     if(change==='picker-stale')await h.click({openProject:b.id});
     const picker=h.appended[1];picker.files=[new Blob(['x'],{type:'image/png'})];
     const uploading=picker.onchange();await flush();
-    if(change==='picker-stale'){await uploading;assert.equal(uploads,0);return;}
+    if(change==='picker-stale'){await uploading;assert.equal(uploads,0);assert.equal(inspectCalls.length,0);return;}
     if(['project','round-trip'].includes(change))await h.click({openProject:b.id});
     if(change==='round-trip'){const prior=fetch;globalThis.fetch=(url,opts)=>new URL(url).pathname.endsWith('/projects/project-a')?Promise.resolve(response(a)):prior(url,opts);await h.click({openProject:a.id});}
     if(change==='target')await h.click({reconnectAsset:'other-image'});
-    xhr.status=200;xhr.responseText=JSON.stringify({id:'new-image',kind:'image',name:'replacement'});xhr.onload();xhr.onloadend();await uploading;
+    xhr.status=200;xhr.responseText=JSON.stringify({...uploaded,kind:'image',name:'replacement'});xhr.onload();xhr.onloadend();await uploading;
+    assert.deepEqual(inspectCalls,['none','bad-receipt'].includes(change)?[{method:'POST',project:a.id,old_id:'old-image',uploaded}]:[]);
     assert.equal(h.doc().shots[0].first,change==='none'?'new-image':'old-image');
     assert.deepEqual(h.doc().sharedRefs,[change==='none'?'new-image':'old-image']);
     assert.equal(h.assets().has('new-image'),change==='none');
-    if(change!=='none')assert.match(h.notices.at(-1),/未绑定/);
+    assert.deepEqual(h.doc().shots[0].tray,[change==='none'?'new-image':'old-image']);
+    assert.ok(h.assets().has('old-image'));
+    if(change==='bad-receipt')assert.match(h.notices.at(-1),/核对回执.*未重连/);
+    else if(change!=='none')assert.match(h.notices.at(-1),/未绑定/);
 });
 
 for(const order of ['older-first','newer-first'])test(`only latest project open intent applies: ${order}`,async()=>{

@@ -129,7 +129,7 @@ def test_actual_layout_and_Morton_cache_integrity_is_checked_without_mutation(mo
         sol._SOL_KERNEL_PARAMETERS[id(ck.sol_attn)] = frozenset(inspect.signature(ck.sol_attn).parameters)
         actual_entry = sol._SPANS[span_key]
         with monkeypatch.context() as changed:
-            changed.setitem(sol._SPANS, span_key, (layout, (0, 1), *actual_entry[2:]))
+            changed.setitem(sol._SPANS, span_key, (actual_entry[0], (0, 1), *actual_entry[2:]))
             with pytest.raises(UnverifiedModelStack, match="bounds"):
                 inspect_sol_caches(sol)
         assert inspect_sol_caches(sol) == actual

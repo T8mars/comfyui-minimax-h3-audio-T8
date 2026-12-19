@@ -8,7 +8,7 @@ implemented separately in reuse.py; these storage checks do not authorize it.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import hashlib
 import json
 import os
@@ -17,7 +17,8 @@ import re
 import struct
 import uuid
 
-from safetensors import safe_open
+import torch
+from safetensors import SafetensorError, safe_open
 from safetensors.torch import save_file
 
 from ..long_video_delivery import _open_advisory_lock, _try_advisory_lock, _release_advisory_lock
@@ -97,22 +98,91 @@ def _lease(directory):
         handle.close()
 
 
-def _json_file(path):
-    if not path.is_file() or not 0 < path.stat().st_size:
-        raise ValueError("Missing or oversized completed stage manifest")
+def _json_object(raw, label):
+    if not isinstance(raw, str):
+        raise ValueError(f"Invalid {label} JSON")
+
     def unique_pairs(pairs):
         value = {}
         for key, item in pairs:
             if key in value:
-                raise ValueError("Duplicate stage manifest key")
+                raise ValueError(f"Duplicate {label} key")
             value[key] = item
         return value
-    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_pairs)
+
+    def invalid_number(token):
+        raise ValueError(f"Non-finite {label} value: {token}")
+
+    obj = json.loads(raw, object_pairs_hook=unique_pairs, parse_constant=invalid_number)
+    if not isinstance(obj, dict):
+        raise ValueError(f"Expected a {label} object")
+    return obj
+
+
+def _json_file(path):
+    if not path.is_file() or not path.stat().st_size:
+        raise ValueError("Missing or empty completed stage manifest")
+    return _json_object(path.read_text(encoding="utf-8"), "stage manifest")
+
+
+def _manifest_context(manifest, expected_stage):
+    """Keep prequeue and runtime checks identical without opening any tensor."""
+    fields = {"schema", "state_file", "state_sha256", "state_bytes", "receipt_sha256", "request_sha256",
+              "stage_context", "portable_identity", "automatic_cache_reuse"}
+    if (set(manifest) != fields or manifest["schema"] != SCHEMA or manifest["state_file"] != "state.safetensors"
+            or manifest["automatic_cache_reuse"] is not False or not isinstance(manifest["stage_context"], dict)):
+        raise ValueError("Unknown or incomplete stage manifest contract")
+    for key in ("state_sha256", "receipt_sha256", "request_sha256"):
+        _digest(manifest[key])
+    try:
+        context = StageContext.from_dict(manifest["stage_context"])
+    except (KeyError, TypeError, OverflowError) as error:
+        raise ValueError("Invalid or incomplete stage context") from error
+    if context.stage != expected_stage:
+        raise ValueError("Frozen artifact is not the expected stage")
+    if manifest["portable_identity"] is not True:
+        raise ValueError("This artifact has unverified executable identity; persistent stage reuse needs its adapter")
+    return context
+
+
+@contextmanager
+def _pending_write(directory):
+    """Only discard this writer's uncommitted files under its exclusive lease."""
+    try:
+        yield
+    except BaseException:
+        if not (directory / "manifest.json").exists():
+            for name in ("manifest.json.partial", "state.safetensors.partial", "state.safetensors"):
+                # Keep the original write/interrupt error even on a failing disk.
+                with suppress(OSError):
+                    (directory / name).unlink(missing_ok=True)
+        raise
+
+
+def _check_written_state(path, tensors, payload):
+    # A hash computed solely from the file would also certify short/corrupt
+    # writes. Compare mapped bytes to the already validated CPU snapshot.
+    try:
+        with safe_open(str(path), framework="pt", device="cpu") as handle:
+            if handle.metadata() != {"stage_json": payload} or set(handle.keys()) != set(tensors):
+                raise ValueError("Written stage metadata or tensor inventory changed")
+            for key, expected in tensors.items():
+                actual = handle.get_tensor(key)
+                try:
+                    if (actual.shape != expected.shape or actual.dtype != expected.dtype
+                            or not torch.equal(actual.reshape(-1).view(torch.uint8),
+                                               expected.reshape(-1).view(torch.uint8))):
+                        raise ValueError("Written stage tensor differs from its snapshot")
+                finally:
+                    del actual  # Release the file mapping before Windows rename/cleanup.
+    except SafetensorError as error:
+        raise ValueError("Written stage tensor file is incomplete or invalid") from error
 
 
 def save_stage(result, storage_root, prefix="stage"):
     if type(result) is not StageResult:
         raise ValueError("Save needs a sampler-produced typed StageResult, not an arbitrary LATENT")
+    _json_object(result.receipt_json, "stage receipt")
     receipt = result.verify()
     if receipt["verified_recipe_completion"] is not True:
         raise ValueError("An incomplete or unknown recipe execution cannot be saved as completed")
@@ -121,7 +191,7 @@ def save_stage(result, storage_root, prefix="stage"):
     directory = prefix_path.with_name(prefix_path.name + "-" + uuid.uuid4().hex)
     directory.parent.mkdir(parents=True, exist_ok=True)
     directory.mkdir()  # Exclusive namespace; never replace an existing stage.
-    with _lease(directory):
+    with _lease(directory), _pending_write(directory):
         tensors = {}
         encoded = _encode_metadata_value({"output": result.output, "denoised_output": result.denoised_output},
                                          tensors, path="stage.outputs")
@@ -135,10 +205,14 @@ def save_stage(result, storage_root, prefix="stage"):
         state = directory / "state.safetensors"
         save_file(tensors, str(partial), metadata={"stage_json": payload})
         with partial.open("rb+") as handle:
-            header_bytes = struct.unpack("<Q", handle.read(8))[0]
+            prefix_bytes = handle.read(8)
+            if len(prefix_bytes) != 8:
+                raise ValueError("Stage tensor header is truncated")
+            header_bytes = struct.unpack("<Q", prefix_bytes)[0]
             if not 0 < header_bytes <= os.fstat(handle.fileno()).st_size - 8:
                 raise ValueError("Stage tensor header exceeds its bound")
             os.fsync(handle.fileno())
+        _check_written_state(partial, tensors, payload)
         os.replace(partial, state)
         result.verify()
         manifest = {"schema": SCHEMA, "state_file": state.name, "state_sha256": file_sha(state),
@@ -172,12 +246,7 @@ def probe_completed_stage(storage_root, artifact_path, artifact_sha256, expected
     if file_sha(manifest_path) != expected_sha:
         raise ValueError("Stage manifest SHA mismatch")
     manifest = _json_file(manifest_path)
-    if (manifest.get("schema") != SCHEMA or manifest.get("state_file") != "state.safetensors"
-            or manifest.get("portable_identity") is not True or manifest.get("automatic_cache_reuse") is not False):
-        raise ValueError("Stage manifest is not a completed portable artifact")
-    context = StageContext.from_dict(manifest.get("stage_context"))
-    if context.stage != expected_stage:
-        raise ValueError("Frozen artifact is not the expected stage")
+    _manifest_context(manifest, expected_stage)
     state = _path(root, (manifest_path.parent / "state.safetensors").relative_to(root).as_posix())
     if not state.is_file():
         raise FileNotFoundError("Stage tensor file does not exist")
@@ -199,20 +268,11 @@ def load_stage(storage_root, artifact_path, artifact_sha256, expected_stage):
                 or file_sha(manifest_path) != expected_sha):
             raise ValueError("Frozen stage manifest SHA mismatch or missing completion")
         manifest = _json_file(manifest_path)
-        fields = {"schema", "state_file", "state_sha256", "state_bytes", "receipt_sha256", "request_sha256",
-                  "stage_context", "portable_identity", "automatic_cache_reuse"}
-        if (set(manifest) != fields or manifest["schema"] != SCHEMA or manifest["state_file"] != "state.safetensors"
-                or manifest["automatic_cache_reuse"] is not False):
-            raise ValueError("Unknown or incomplete stage manifest contract")
-        context = StageContext.from_dict(manifest["stage_context"])
-        if context.stage != expected_stage:
-            raise ValueError("Frozen artifact is not the expected stage")
-        if manifest["portable_identity"] is not True:
-            raise ValueError("This artifact has unverified executable identity; persistent stage reuse needs its adapter")
+        context = _manifest_context(manifest, expected_stage)
         state = _path(root, (manifest_path.parent / manifest["state_file"]).relative_to(root).as_posix())
         if (not state.is_file() or type(manifest["state_bytes"]) is not int
                 or not 8 < manifest["state_bytes"] or state.stat().st_size != manifest["state_bytes"]):
-            raise ValueError("Stage tensor size changed or exceeds its limit")
+            raise ValueError("Stage tensor size no longer matches its manifest")
         if file_sha(state) != _digest(manifest["state_sha256"]):
             raise ValueError("Stage tensor SHA mismatch")
         with state.open("rb") as handle:
@@ -223,9 +283,10 @@ def load_stage(storage_root, artifact_path, artifact_sha256, expected_stage):
             metadata = handle.metadata()
             if not isinstance(metadata, dict) or set(metadata) != {"stage_json"}:
                 raise ValueError("Stage tensor metadata is missing or unknown")
-            payload = json.loads(metadata["stage_json"])
+            payload = _json_object(metadata["stage_json"], "stage payload")
             if set(payload) != {"schema", "receipt_json", "state"} or payload["schema"] != SCHEMA:
                 raise ValueError("Unknown stage tensor payload")
+            _json_object(payload["receipt_json"], "stage receipt")
             tensors = {key: handle.get_tensor(key) for key in handle.keys()}
         used = set()
         values = _decode_metadata_value(payload["state"], tensors, used, path="stage.outputs")

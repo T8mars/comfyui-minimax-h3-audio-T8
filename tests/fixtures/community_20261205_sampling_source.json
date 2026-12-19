@@ -25,7 +25,7 @@
     "h3_t8/pih3_dwd.py": "62e135c523e901cd9874e218fcad7cb4b04fb4f30558cdf745397e316f4247e4",
     "h3_t8/prompt_edit_scope.py": "ddc3faa5d0b38637053f24bd9c24ca572d2dc8bfb2d9896072a90305e2feb974",
     "tests/test_community_sampling_admission_ci.py": "433da74027157f3e913638589ca6c7cb603ace2a849508ec2993c5810cd03ada",
-    "tools/sampling_admission_successor.py": "d198a93a7fc2bf83617cbc7ccffa354b8f94b2bf54a756fa01814acbd7777546",
+    "tools/sampling_admission_successor.py": "8b8a47633b180cd01ba7aa65978af8edf2ad7309c4644fb88b73908a489fa538",
     "tools/verify_sampling_history.py": "bcb6e258968c9ff2a34251c6c52a92cfee43133d648518de2d6df54216b9ef38"
   },
   "baseline_commit": "2820d285ce2b563008715a4a04b8b000727f3de7",
@@ -266,7 +266,7 @@
       "previous": "1161f1d4981d1cc0f313122054ce1fb8302b288f37bc5ecc01d67f023bad7a4b"
     },
     "h3_t8/modular_sampling/storage.py": {
-      "current": "f632757ef8276481c21b9c599f5fa1d3a3299f7b1fe4a407c3eacf91ab87c236",
+      "current": "5af1cc306557ea0ef88a510f3363aa8c87c66ae0121631df808d26690778990f",
       "previous": "b58a8a3b629043d80896c8b44454598c15bac57594a55e334b791593c13a065b"
     },
     "h3_t8/multikeyframe_advanced.py": {
@@ -324,6 +324,10 @@
     "web/director/mask_author_ui.mjs": {
       "current": "979986f63a47478708af8cb2342a7fc4702bfdbf471aac29d02100ceda8ca8eb",
       "previous": "2e85088e025ce5e12503a133df3d817d2fdaf1a38c0c88d8215ded413542432c"
+    },
+    "web/director/sampling_ui.mjs": {
+      "current": "ee8adfbee3ac8e6688d4721ff99116b648523c00be0d3c953fdc8b6ca52d2652",
+      "previous": "ee436293f8a6b61ca9b79f8def13c701e090ca3aee21203fd51c5baecb24c3a5"
     },
     "web/director/session.mjs": {
       "current": "2179169bc505d87232f00e5f8f986df136ef73518013864d220349b6e8646372",

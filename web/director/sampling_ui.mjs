@@ -1,5 +1,15 @@
 const copy = value => structuredClone(value);
 const clean = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+// Missing means legacy full range. An explicitly cleared input is not a default.
+const windowStart = row => row.start_percent === undefined ? 0 : row.start_percent;
+const windowEnd = row => row.end_percent === undefined ? 1 : row.end_percent;
+const windowLabel = row => "采样生效区间 · " + (windowStart(row) ?? "待填") + " → " + (windowEnd(row) ?? "待填");
+function invalidWindowField(row) {
+    const start = windowStart(row), end = windowEnd(row);
+    if (!Number.isFinite(start) || start < 0 || start >= 1) return "start_percent";
+    if (!Number.isFinite(end) || end > 1 || end <= start) return "end_percent";
+    return null;
+}
 const newRow = () => ({ id: crypto.randomUUID(), name: "", strength: 1, enabled: false, source: "user" });
 const freshTwoPass = resolution => ({ mode: "two_pass", preset: "standard_4plus4_v1", output_mp: resolution || "auto", upscaler: "auto", low_loras: [], high_loras: [] });
 const freshHyperFlow = resolution => ({ mode: "hyperflow", variant: "single8", hyperflow_file: "", output_mp: resolution || "auto", upscaler: "auto", low_loras: [], high_loras: [] });
@@ -113,7 +123,7 @@ export function createSamplingDialog({ root, doc, shot, catalog, apply, notify }
                     <label><span>LoRA 文件</span><select data-sampling-field="name"><option value="">选择文件</option>${options("lora", row.name, false, filters[key])}</select></label>
                     <label><span>强度</span><input type="number" step="0.05" data-sampling-field="strength" value="${clean(row.strength)}"></label>
                     <div class="o-row"><button type="button" data-sampling-action="up" aria-label="上移第 ${index + 1} 条">↑</button><button type="button" data-sampling-action="down" aria-label="下移第 ${index + 1} 条">↓</button><button type="button" data-sampling-action="remove" aria-label="移除第 ${index + 1} 条">×</button></div>
-                    <details class="o-lora-window"><summary>采样生效区间 · ${row.start_percent ?? 0} → ${row.end_percent ?? 1}</summary><div class="o-two"><label><span>起点 · 0–1</span><input type="number" step="0.01" min="0" max="1" data-sampling-field="start_percent" value="${clean(row.start_percent ?? 0)}"></label><label><span>终点 · 0–1</span><input type="number" step="0.01" min="0" max="1" data-sampling-field="end_percent" value="${clean(row.end_percent ?? 1)}"></label></div><p class="o-tip">所选模型的完整扩散进度，不是视频秒数，也不是当前阶段的步数占比；0→1全程生效。区间切换量化或低显存模型的权重，可能明显增加耗时和内存。</p></details>
+                    <details class="o-lora-window"><summary>${clean(windowLabel(row))}</summary><div class="o-two"><label><span>起点 · 0–1</span><input type="number" step="0.01" min="0" max="1" data-sampling-field="start_percent" value="${clean(windowStart(row))}"></label><label><span>终点 · 0–1</span><input type="number" step="0.01" min="0" max="1" data-sampling-field="end_percent" value="${clean(windowEnd(row))}"></label></div><p class="o-tip">所选模型的完整扩散进度，不是视频秒数，也不是当前阶段的步数占比；0→1全程生效。区间切换量化或低显存模型的权重，可能明显增加耗时和内存。</p></details>
                     <details class="o-lora-interpretation"><summary>高级解析${row.file_alpha_policy === 'metadata_alpha_per_rank' || row.prefix_policy === 'unique_double_prefix' ? ' · 已自定义' : ' · 保持旧行为'}</summary><div class="o-two">
                         <label><span>文件级 alpha</span><select data-sampling-field="file_alpha_policy">${[["legacy_tensor_only","旧行为：仅逐键 alpha"],["metadata_alpha_per_rank","显式使用文件 alpha / 实际 rank"]].map(([value,label])=>`<option value="${value}" ${(row.file_alpha_policy ?? "legacy_tensor_only")===value?"selected":""}>${label}</option>`).join("")}</select></label>
                         <label><span>双重模型前缀</span><select data-sampling-field="prefix_policy">${[["legacy","旧行为：不补别名"],["unique_double_prefix","只补无歧义的双前缀别名"]].map(([value,label])=>`<option value="${value}" ${(row.prefix_policy ?? "legacy")===value?"selected":""}>${label}</option>`).join("")}</select></label>
@@ -216,7 +226,7 @@ export function createSamplingDialog({ root, doc, shot, catalog, apply, notify }
         else if (field === "start_percent" || field === "end_percent") {
             row[field] = el.value.trim() === "" ? null : Number(el.value);
             const summary = el.closest('.o-lora-window')?.querySelector?.('summary');
-            if (summary) summary.textContent = `采样生效区间 · ${row.start_percent ?? 0} → ${row.end_percent ?? 1}`;
+            if (summary) summary.textContent = windowLabel(row);
             return;
         }
         else if (field === "file_alpha_policy" || field === "prefix_policy") {
@@ -320,22 +330,17 @@ export function createSamplingDialog({ root, doc, shot, catalog, apply, notify }
             for (const key of stages) {
                 const rows = holder[holder.mode]?.[key] || [];
                 const invalidStrength = row => !Number.isFinite(row.strength);
-                const invalidWindow = row => {
-                    const start = row.start_percent === undefined ? 0 : row.start_percent;
-                    const end = row.end_percent === undefined ? 1 : row.end_percent;
-                    return !Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= end || end > 1;
-                };
                 // The server inspects the resolved file and its metadata. A
                 // filename alone cannot prove that a content LoRA is HyperFlow.
-                const index = rows.findIndex(row => invalidStrength(row) || invalidWindow(row) || (row.enabled && !row.name));
+                const index = rows.findIndex(row => invalidStrength(row) || invalidWindowField(row) || (row.enabled && !row.name));
                 if (index < 0) continue;
                 scope = owner; mode = holder.mode; render();
                 const strengthError = invalidStrength(rows[index]);
-                const windowError = invalidWindow(rows[index]);
+                const windowError = invalidWindowField(rows[index]);
                 const message = `${owner === "global" ? "全片默认" : "当前镜头"} · ${{loras:"单采",low_loras:"一采",high_loras:"二采"}[key]}第 ${index + 1} 条：${strengthError ? "LoRA 强度必须是有限数字（禁用行也需有效）" : windowError ? "采样区间需要 0 ≤ 起点 < 终点 ≤ 1" : "已启用的 LoRA 必须选择文件"}`;
                 const rowSelector = `[data-stage="${key}"][data-index="${index}"]`;
-                const field = dialog.querySelector(`${rowSelector} [data-sampling-field="${strengthError ? "strength" : windowError ? "start_percent" : "name"}"]`);
-                const detail = field?.closest('details');
+                const field = dialog.querySelector(`${rowSelector} [data-sampling-field="${strengthError ? "strength" : (windowError || "name")}"]`);
+                const detail = field?.closest?.('details');
                 if (detail) detail.open = true;
                 const errorId = `sampling-error-${key}-${index}`;
                 (dialog.querySelector(rowSelector) || body).insertAdjacentHTML("afterbegin", `<p id="${errorId}" role="alert" class="o-warn" style="grid-column:1/-1">${clean(message)}</p>`);

@@ -16,6 +16,7 @@ from h3_audio_t8_pkg import pdd_advanced as pdd, sampling
 from h3_audio_t8_pkg.modular_sampling import pdd_stages as split, eav
 from h3_audio_t8_pkg.modular_sampling.results import sample_stage
 from h3_audio_t8_pkg.modular_sampling.storage import save_stage, load_stage
+from test_pdd_advanced import observe_native_pdd_heads
 from test_fast_h3_v2_core_sampler import model
 from test_modular_rf_restart import source_latent
 from test_progressive_sampling_runtime import conditioning
@@ -88,17 +89,10 @@ def test_original_pdd_window_parity_cold_hot_rebuilt_and_saved(stage, variant, e
 
 @pytest.mark.parametrize("stage", split.STAGES)
 def test_real_native_final_layer_consumes_absolute_32head_rows(stage, monkeypatch):
-    from comfy.ldm.minimax import model as native
-    original = native._pdd_head
-    seen = []
-    def observed(head, hidden, count, start, stop, shift):
-        seen.append((count, start, stop, shift))
-        return original(head, hidden, count, start, stop, shift)
-    monkeypatch.setattr(native, "_pdd_head", observed)
+    seen, expected = observe_native_pdd_heads(monkeypatch)
     args, _, runtime, _ = stage_inputs(stage, effects="relay_eav_apply")
     result = sample_stage(*args)[2]
-    expected = [(32, i * 4, (i + 1) * 4, shift) for i in range(args[-1].start, args[-1].end) for shift in (12., 3.)]
-    assert seen == expected
+    assert seen == expected(args[-1])
     assert result.verify()["portable_identity"] is True
     assert runtime.snapshot()["status"] == "observed_apply_exp"
     plain = sample_stage(*stage_inputs(stage, effects="none")[0])[2]

@@ -15,7 +15,7 @@ import re
 PATTERN = re.compile(r'lora|sage|sol.att|owner|object.patch|callback|wrapper|injection|hook|'
                      r'unverified|unqualified|unaudited|authentic|compatib|conflict|refus|reject', re.I)
 EXCLUDED = {'vendor', 'flashvsr_vendor', 'raven_vendor', '__pycache__'}
-SOL_SHA256 = '88f6b8ee665de306bb9c5d9f248de91fad7ca64a55bc785c42304081fdf4a0dd'
+SOL_SHA256 = '67c153a225f524d75d56f25d643d1c0fe6bb12add27487b3a1b6fd9e10644ffc'
 
 
 def inventory(project):

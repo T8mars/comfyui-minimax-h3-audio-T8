@@ -123,10 +123,10 @@ export function openMarkerEditorView(node,{upstreamSource=()=>null,locateSource=
     function guard(fn) {try{return fn();}catch(error){say(error.message);updateButtons();return undefined;}}
     function flush() {
         if(fieldError)throw Error(fieldError);
-        history.commit(state());updateButtons();
+        history.commit(state(),selectedID);updateButtons();
     }
     function write(value,chosen=selectedID) {
-        text.value=pretty(value);fieldError="";history.commit(state());refresh(chosen);draw();
+        text.value=pretty(value);fieldError="";history.commit(state(),chosen);refresh(chosen);draw();
     }
     function ownership() {
         const driven=connectedFields(node),required=driven.filter(n=>n!=="line_width");
@@ -145,7 +145,8 @@ export function openMarkerEditorView(node,{upstreamSource=()=>null,locateSource=
         catch(error){valid=false;validity.textContent=`待补全：${error.message}`;}
         const blocked=ownership().length>0;
         finish.disabled=applyMore.disabled=loading||!raw||!valid||!!fieldError||blocked;
-        undo.disabled=!history.canUndo&&state().text===history.current.text;redo.disabled=!history.canRedo;
+        undo.disabled=!fieldError&&!history.canUndo&&state().text===history.current.text;
+        redo.disabled=!!fieldError||!history.canRedo||state().text!==history.current.text;
         const editing=view.value==="edit";
         selectTool.disabled=relationTool.disabled=!editing;redraw.disabled=!editing||!selectedID;
         selectTool.setAttribute("aria-pressed",String(tool==="select"));
@@ -154,7 +155,9 @@ export function openMarkerEditorView(node,{upstreamSource=()=>null,locateSource=
     }
     function refresh(chosen=selectedID) {
         const value=spec();fieldError="";
+        const previous=selectedID;
         selectedID=value.markers.some(m=>m.marker_id===chosen)?chosen:(value.markers[0]?.marker_id??"");
+        if(previous!==selectedID){tool="select";relationActor=null;}
         choice.replaceChildren();
         for(const m of value.markers){const option=el("option",`${m.description||m.marker_id} · ${m.kind==="actor"?"人物":"目标"}`,choice);option.value=m.marker_id;}
         choice.value=selectedID;
@@ -169,6 +172,7 @@ export function openMarkerEditorView(node,{upstreamSource=()=>null,locateSource=
         try {
             const next=editMarker(spec(),selectedID,{marker_id:id.value,role_id:role.value,color:color.value,description:description.value});
             const oldID=selectedID;selectedID=id.value.trim();text.value=pretty(next);fieldError="";
+            if(relationActor===oldID)relationActor=selectedID;
             // Keep focused inputs alive while reflecting renames in selectors.
             for(const option of choice.options){if(option.value===oldID)option.value=selectedID;
                 const m=next.markers.find(m=>m.marker_id===option.value);if(m)option.textContent=`${m.description||m.marker_id} · ${m.kind==="actor"?"人物":"目标"}`;}
@@ -219,13 +223,23 @@ export function openMarkerEditorView(node,{upstreamSource=()=>null,locateSource=
         say("已添加关系；请填写动作。框、描述和所有关系完整后才能应用。");
     }
     function createMarker(kind) {guard(()=>{
-        flush();cancelDrag();const next=addMarker(spec(),kind);view.value="edit";tool="draw";activeRelation=-1;
+        flush();cancelDrag();const next=addMarker(spec(),kind);view.value="edit";tool="draw";activeRelation=-1;relationActor=null;selectedID=next.id;
         write(next.value,next.id);say(`已新增 ${next.id}（建议不同颜色，同色也允许）。请拖框，再填写名称／描述和对应动作。`);
     });}
     function travel(forward) {
         if(drag)cancelDrag();
-        history.commit(state());const next=forward?history.redo():history.undo();text.value=next.text;mode.value=next.mode;fieldError="";
-        guard(()=>refresh());draw();say(forward?"已重做草稿；节点未更改。":"已撤销草稿；节点未更改。图像选择不在草稿撤销中。");
+        // Invalid inspector text never reached the JSON. Cancel only that
+        // edit instead of also discarding the preceding successful action.
+        if(fieldError){guard(()=>refresh());draw();say("已取消无效输入，保留上次有效草稿。");return;}
+        history.commit(state(),selectedID);
+        const next=forward?history.redo():history.undo();text.value=next.text;mode.value=next.mode;
+        tool="select";relationActor=null;activeRelation=-1;
+        guard(()=>{
+            refresh(history.selectedID);
+            const marker=spec().markers.find(m=>m.marker_id===selectedID);
+            if(marker&&!marker.xyxy&&mode.value==="render_rectangles")tool="draw";
+        });
+        draw();say(forward?"已重做草稿；节点未更改。":"已撤销草稿；节点未更改。图像选择不在草稿撤销中。");
     }
     function scale() {const r=canvas.getBoundingClientRect();return 1/Math.min(r.width/canvas.width,r.height/canvas.height);}
     function draw() {
@@ -271,8 +285,10 @@ export function openMarkerEditorView(node,{upstreamSource=()=>null,locateSource=
             const hit=hitMarker(value.markers,p,selectedID,[7*s/canvas.width,7*s/canvas.height]);
             if(tool==="relation") {
                 const m=value.markers.find(m=>m.marker_id===hit?.id);if(!m){say("请点已有框；也可以在右侧下拉框选择关系对象。");return;}
-                if(!relationActor){if(m.kind!=="actor"){say("请先点人物框，再点目标框。");return;}relationActor=m.marker_id;selectedID=m.marker_id;refresh();draw();say("已选人物，再点目标框。");}
-                else if(m.kind==="target")addRelation(relationActor,m.marker_id);else{relationActor=m.marker_id;draw();}return;
+                if(m.kind==="actor"){relationActor=m.marker_id;selectedID=m.marker_id;refresh();draw();say("已选人物，再点目标框。");}
+                else if(relationActor)addRelation(relationActor,m.marker_id);
+                else say("请先点人物框，再点目标框。");
+                return;
             }
             if(tool!=="draw"&&!hit){say("这里没有框。新增框请点“＋人物框／＋目标框”；不会覆盖当前范围。");return;}
             const marker=value.markers.find(m=>m.marker_id===(tool==="draw"?selectedID:hit.id));if(!marker)return;
@@ -302,7 +318,7 @@ export function openMarkerEditorView(node,{upstreamSource=()=>null,locateSource=
     };
     canvas.onpointercancel=canvas.onlostpointercapture=event=>{if(drag?.pointerId===event.pointerId)cancelDrag();};
     choice.onchange=()=>{const next=choice.value;guard(()=>{flush();cancelDrag();refresh(next);draw();});choice.value=selectedID;};
-    mode.onchange=()=>guard(()=>{cancelDrag();history.commit(state());draw();say("输入图模式仅修改了草稿，点击应用后写入节点。");});
+    mode.onchange=()=>guard(()=>{cancelDrag();history.commit(state(),selectedID);draw();say("输入图模式仅修改了草稿，点击应用后写入节点。");});
     view.onchange=()=>{cancelDrag();draw();};
     // JSON itself retains focus. Refresh other controls while typing, not during
     // blur, which could remove a relation button before its first click lands.
@@ -312,13 +328,14 @@ export function openMarkerEditorView(node,{upstreamSource=()=>null,locateSource=
         if(event.key==="Escape"&&drag){event.preventDefault();event.stopPropagation();cancelDrag();return;}
         if(event.key==="Escape"&&tool!=="select"&&!confirm){event.preventDefault();tool="select";relationActor=null;draw();return;}
         if((event.ctrlKey||event.metaKey)&&!event.altKey&&!["INPUT","TEXTAREA","SELECT"].includes(event.target.tagName)&&!event.target.isContentEditable){
-            if(event.key.toLowerCase()==="z"||event.key.toLowerCase()==="y"){event.preventDefault();travel(event.key.toLowerCase()==="y"||event.shiftKey);}}
+            if(event.key.toLowerCase()==="z"||event.key.toLowerCase()==="y"){event.preventDefault();event.stopPropagation();travel(event.key.toLowerCase()==="y"||event.shiftKey);}}
     });
     async function loadImage(url) {
         const epoch=++imageEpoch;loading=true;cancelDrag();updateButtons();load.disabled=true;
         say("正在读取RGB底图并计算SHA绑定；不改接线。局域网HTTP也保留完整绑定。");
         try {
             const next=new Image();next.src=url;await next.decode();if(disposed||epoch!==imageEpoch)return;
+            if(Math.min(next.naturalWidth,next.naturalHeight)<2)throw Error("底图宽高至少需要 2 像素。");
             if(next.naturalWidth*next.naturalHeight>4*1024**2)throw Error("底图超过4MP准备预算，请显式缩图后使用。");
             const offscreen=document.createElement("canvas");offscreen.width=next.naturalWidth;offscreen.height=next.naturalHeight;
             const context=offscreen.getContext("2d",{willReadFrequently:true});context.drawImage(next,0,0);

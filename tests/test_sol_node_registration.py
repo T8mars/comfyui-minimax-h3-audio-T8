@@ -12,7 +12,7 @@ from h3_audio_t8_pkg.sol_attn_minimax_v2 import SolAttnMiniMax
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SOL_SHA256 = "88f6b8ee665de306bb9c5d9f248de91fad7ca64a55bc785c42304081fdf4a0dd"
+SOL_SHA256 = "67c153a225f524d75d56f25d643d1c0fe6bb12add27487b3a1b6fd9e10644ffc"
 
 
 def test_pinned_sol_source_is_registered_once_at_stable_index():

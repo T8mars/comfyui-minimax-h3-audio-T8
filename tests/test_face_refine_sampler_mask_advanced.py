@@ -141,6 +141,40 @@ def test_current_sigma_renoise_matches_sampling_clock_and_keeps_audio_at_scale_o
     assert not torch.any(output == 123.0)
 
 
+def test_native_h3_mask_dispatch_keeps_real_audio_condition_on_patched_clone():
+    from comfy.model_base import MiniMaxH3
+
+    _, latent, report = _fixture()
+    base = object.__new__(MiniMaxH3)
+    base.diffusion_model = type("DummyDiffusion", (), {"patch_size": (1, 2, 2)})()
+    base.model_sampling = _Sampling()
+    source = _Patcher(base)
+    name = "denoise_mask_conds" if "denoise_mask_conds" in vars(MiniMaxH3) else "_denoise_mask_conds"
+    packed, shapes = comfy.utils.pack_latents(list(latent["noise_mask"].unbind()))
+    original = source.get_model_object(name)(packed, shapes)
+    assert {"denoise_mask", "audio_denoise_mask"} <= original.keys()
+    patched, _, raw = apply_face_refine_sampler_mask_patch(source, latent, report, enabled=True)
+    result = patched.get_model_object(name)(packed, shapes)
+    assert "denoise_mask" not in result
+    assert torch.equal(result["audio_denoise_mask"].cond, original["audio_denoise_mask"].cond)
+    assert name in json.loads(raw)["object_patch_paths"]
+    assert not source.object_patches
+
+
+def test_public_h3_mask_preserves_foreign_owner():
+    source, latent, report = _fixture()
+    source.model._denoise_mask_conds = None
+    source.model.denoise_mask_conds = lambda *args: pytest.fail("foreign owner was bypassed")
+
+    def owner(*args):
+        return {"denoise_mask": 1, "audio_denoise_mask": 2, "user": 3}
+
+    source.object_patches["denoise_mask_conds"] = owner
+    patched, _, _ = apply_face_refine_sampler_mask_patch(source, latent, report, enabled=True)
+    assert patched.get_model_object("denoise_mask_conds")(None, None) == {"audio_denoise_mask": 2, "user": 3}
+    assert source.object_patches["denoise_mask_conds"] is owner
+
+
 def test_audio_scale_uses_native_minimax_time_shift(monkeypatch):
     model, latent, report_json = _fixture(audio_scale=4.0)
     patched, _, _ = apply_face_refine_sampler_mask_patch(model, latent, report_json, enabled=True)

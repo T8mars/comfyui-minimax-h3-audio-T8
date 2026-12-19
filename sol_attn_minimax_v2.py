@@ -9,11 +9,12 @@ sm_80+); everything else falls back to the existing attention backend.
 
 import inspect
 import logging
+import math
 import re
 import sys
 from copy import copy
 from functools import partial
-from weakref import WeakValueDictionary
+from weakref import WeakValueDictionary, ref
 
 import torch
 
@@ -76,6 +77,8 @@ def parse_tau_profile(spec, count):
             level = float(value)
         except ValueError:
             raise ValueError(f"tau_profile entry {entry!r} has a non-numeric tau")
+        if not math.isfinite(level):
+            raise ValueError(f"tau_profile entry {entry!r} needs a finite tau")
         for block in parse_blocks(blocks, count):
             profile[block] = level
     return profile
@@ -201,8 +204,8 @@ _INSTALLED = WeakValueDictionary()
 _PATCHED_LAYOUTS = set()
 BLOCK_SIZE = 64  # kernel block size; the permutation is aligned to this grid
 _DEVICE_CACHE = {}
-# id(position_ids) -> (layout, span). The layout is kept alive deliberately so
-# the id cannot be recycled underneath us; there is one entry per distinct shape.
+# Legacy Core: index by position_ids, but do not pin every past layout/tensor.
+# Check the owner on lookup and teardown because Python may recycle object ids.
 _SPANS = {}
 
 
@@ -272,7 +275,15 @@ def _patch_packed_layout(module):
         # needs THOSE query rows dense, not the (possibly huge) reference rows.
         audio = next(((a, b) for a, b, kind in segs if kind == "audio"), None)
         if torch.is_tensor(getattr(self, "position_ids", None)) and bounds is not None:
-            _SPANS[id(self.position_ids)] = (self, bounds, audio, span)
+            key = id(self.position_ids)
+            registry = _SPANS
+
+            def on_release(owner):
+                entry = registry.get(key)
+                if entry is not None and entry[0] is owner:
+                    registry.pop(key, None)
+
+            registry[key] = (ref(self, on_release), bounds, audio, span)
 
     layout_cls.__init__ = __init__
     _PATCHED_LAYOUTS.add(id(layout_cls))
@@ -379,7 +390,12 @@ def install_h3_morton(model):
     original_rope_freqs = model.rope_freqs
 
     def _forward(x, timestep, context, transformer_options={}, **kwargs):
-        previous = getattr(model, "_sol_morton_active", False)
+        missing = object()
+        previous = {key: vars(model).get(key, missing) for key in (
+            "_sol_morton_active", "_sol_morton_curve", "_sol_transformer_options",
+            "_sol_morton_span", "_sol_morton_state")}
+        spans = {key: transformer_options.get(key, missing)
+                 for key in ("sol_h3_video_span", "sol_h3_audio_span")}
         model._sol_morton_active = bool(transformer_options.get("sol_morton"))
         model._sol_morton_curve = transformer_options.get("sol_morton_curve", "3d")
         model._sol_transformer_options = transformer_options
@@ -387,12 +403,12 @@ def install_h3_morton(model):
             return original_forward(x, timestep, context,
                                     transformer_options=transformer_options, **kwargs)
         finally:
-            model._sol_morton_active = previous
-            model._sol_morton_span = None
-            model._sol_morton_state = None
-            model._sol_transformer_options = None
-            transformer_options.pop("sol_h3_video_span", None)
-            transformer_options.pop("sol_h3_audio_span", None)
+            for target, saved in ((vars(model), previous), (transformer_options, spans)):
+                for key, value in saved.items():
+                    if value is missing:
+                        target.pop(key, None)
+                    else:
+                        target[key] = value
 
     def rope_freqs(position_ids, device):
         """Publish the layout only. Permuting happens in the block hook, which is
@@ -400,11 +416,12 @@ def install_h3_morton(model):
         model._sol_morton_span = None
         model._sol_morton_state = None
         entry = _SPANS.get(id(position_ids))
-        if entry is None:
+        owner = entry[0]() if entry is not None else None
+        if owner is None or owner.position_ids is not position_ids:
             _h3_log_once("no layout registered; Morton and the conditioning sink are inactive")
             return original_rope_freqs(position_ids, device)
 
-        _layout, bounds, audio, span = entry
+        _, bounds, audio, span = entry
         # Publish the video-segment boundary so the attention override can keep
         # the conditioning rows (text / audio / reference) exact.
         options = getattr(model, "_sol_transformer_options", None)
@@ -823,6 +840,17 @@ def _apply_patch(model, *, tau, start_percent, end_percent, min_tokens,
     diffusion_model = model.get_model_object("diffusion_model")
     is_h3 = hasattr(diffusion_model, "rope_freqs") and hasattr(diffusion_model, "_forward")
 
+    # Validate before installing any hooks on the shared diffusion model.
+    if not all(math.isfinite(v) for v in (tau, start_percent, end_percent)):
+        raise ValueError("Sol-Attn tau and percentage bounds must be finite")
+    blocks = getattr(diffusion_model, "blocks", None)
+    count = len(blocks) if blocks is not None else 0
+    dense = parse_blocks(dense_blocks, count)
+    profile = parse_tau_profile(tau_profile or "", count)
+    if morton and count and len(dense) == count:
+        logging.info("[sol_attn] Morton inactive: all blocks explicitly dense")
+        morton = False
+
     # H3 publishes its segment layout from the same hooks Morton uses, so the
     # conditioning sink needs them installed even when reordering is off.
     reorder = False
@@ -834,10 +862,6 @@ def _apply_patch(model, *, tau, start_percent, end_percent, min_tokens,
             f"[sol_attn] Morton skipped: {type(diffusion_model).__name__} is not "
             "MiniMax-H3. Sol-Attn itself still applies.")
 
-    blocks = getattr(diffusion_model, "blocks", None)
-    count = len(blocks) if blocks is not None else 0
-    dense = parse_blocks(dense_blocks, count)
-    profile = parse_tau_profile(tau_profile or "", count)
     if (dense or profile) and not _install_block_index(diffusion_model):
         logging.warning(
             f"[sol_attn] dense_blocks/tau_profile ignored: "

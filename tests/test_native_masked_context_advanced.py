@@ -222,6 +222,24 @@ def test_current_comfyui_exposes_native_h3_av_mask_contract():
     assert report["runtime_patch_installed"] is False
 
 
+@pytest.mark.parametrize("method", ["denoise_mask_conds", "_denoise_mask_conds", None])
+def test_mask_contract_accepts_public_and_legacy_but_not_generic_noop(monkeypatch, method):
+    import comfy.model_base as core
+
+    class MaskModel(core.BaseModel):
+        _token_grid_masks = MiniMaxH3._token_grid_masks
+        scale_latent_inpaint = MiniMaxH3.scale_latent_inpaint
+
+    if method is not None:
+        setattr(MaskModel, method, lambda self, denoise_mask, latent_shapes: {"audio_denoise_mask": denoise_mask})
+    monkeypatch.setattr(core, "MiniMaxH3", MaskModel)
+    if method is None:
+        with pytest.raises(RuntimeError, match="denoise_mask_conds"):
+            require_native_h3_av_mask_support()
+    else:
+        assert require_native_h3_av_mask_support()["supported"]
+
+
 def test_output_mask_survives_current_comfy_sampler_pack_and_h3_token_pooling():
     latent = _target(mask=True)
     planner, conditioning = _reports(22)

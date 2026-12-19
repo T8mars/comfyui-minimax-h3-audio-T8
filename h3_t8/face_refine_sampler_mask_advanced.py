@@ -12,6 +12,7 @@ import comfy.utils
 
 from .core import nested_av_parts, split_noise_masks
 from .face_refine_advanced import canonical_json
+from .native_masked_context_advanced import h3_mask_condition_method
 
 
 PATCH_SCHEMA = "h3_t8_face_refine_sampler_mask_patch/v1"
@@ -19,7 +20,6 @@ DENOISE_REPORT_SCHEMA = "h3_t8_face_refine_per_frame_denoise/v1"
 UPSTREAM_REPOSITORY = "https://github.com/Carasibana/ComfyUI-H3-FaceRefine"
 UPSTREAM_VERSION = "1.1.1"
 UPSTREAM_COMMIT = "d7ae3ee1ec445ea29fff7fc7366fa6fe85bdc2f5"
-PATCH_PATHS = ("_denoise_mask_conds", "scale_latent_inpaint")
 
 
 def tensor_sha256(value: torch.Tensor) -> str:
@@ -89,22 +89,22 @@ def _validate_live_latent(
     return video, audio, video_mask, audio_mask
 
 
-def _validate_model(model: Any) -> tuple[Any, dict[str, Any]]:
-    if not callable(getattr(model, "clone", None)) or not callable(
-        getattr(model, "add_object_patch", None)
-    ):
+def _validate_model(model: Any) -> tuple[Any, str, dict[str, Any]]:
+    if not all(callable(getattr(model, name, None)) for name in ("clone", "add_object_patch", "get_model_object")):
         raise ValueError("model must be a ComfyUI MODEL / ModelPatcher")
     base = getattr(model, "model", None)
+    mask_method = h3_mask_condition_method(base)
     missing = [
         name
         for name in (
-            "_denoise_mask_conds",
             "scale_latent_inpaint",
             "audio_scale",
             "model_sampling",
         )
         if base is None or not hasattr(base, name)
     ]
+    if mask_method is None:
+        missing.append("denoise_mask_conds or _denoise_mask_conds")
     if missing:
         raise ValueError(
             "sampler-mask correction requires a native MiniMax H3 base model; missing "
@@ -113,14 +113,14 @@ def _validate_model(model: Any) -> tuple[Any, dict[str, Any]]:
     object_patches = getattr(model, "object_patches", {})
     if not isinstance(object_patches, dict):
         object_patches = {}
-    conflicts = sorted(path for path in PATCH_PATHS if path in object_patches)
+    conflicts = sorted(path for path in (mask_method, "scale_latent_inpaint") if path in object_patches)
     for path in conflicts:
         if not callable(object_patches[path]):
             raise TypeError(f'sampler-mask correction: existing {path} must be callable')
     if conflicts:
         from .patch_stack_policy import warn_patch_stack
         warn_patch_stack("sampler-mask correction composes existing model object patches: " + ", ".join(conflicts))
-    return base, {
+    return base, mask_method, {
         "base_model_class": type(base).__name__,
         "base_model_module": type(base).__module__,
         "preexisting_object_patch_keys": sorted(str(key) for key in object_patches),
@@ -144,9 +144,9 @@ def apply_face_refine_sampler_mask_patch(
         })
     report, report_sha256 = _parse_denoise_report(denoise_report_json)
     video, audio, video_mask, audio_mask = _validate_live_latent(av_latent, report)
-    base, model_audit = _validate_model(model)
+    base, mask_method, model_audit = _validate_model(model)
     source_patch_keys = sorted(str(key) for key in getattr(model, "object_patches", {}))
-    original_denoise_mask_conds = model.get_model_object("_denoise_mask_conds")
+    original_denoise_mask_conds = model.get_model_object(mask_method)
 
     def audio_only_denoise_mask_conds(denoise_mask, latent_shapes):
         output = dict(original_denoise_mask_conds(denoise_mask, latent_shapes))
@@ -202,7 +202,7 @@ def apply_face_refine_sampler_mask_patch(
     )
 
     patched = model.clone()
-    patched.add_object_patch("_denoise_mask_conds", audio_only_denoise_mask_conds)
+    patched.add_object_patch(mask_method, audio_only_denoise_mask_conds)
     foreign_scale = "scale_latent_inpaint" in model.object_patches
     if foreign_scale:
         from .patch_stack_policy import warn_patch_stack
@@ -238,7 +238,7 @@ def apply_face_refine_sampler_mask_patch(
         "composition_verified": not foreign_scale,
         "audio_rescale_policy": "native_minimax_h3_time_shift_preserved",
         "source_model_mutated": False,
-        "object_patch_paths": list(PATCH_PATHS),
+        "object_patch_paths": [mask_method, "scale_latent_inpaint"],
         **model_audit,
     }
     return patched, av_latent, canonical_json(patch_report)

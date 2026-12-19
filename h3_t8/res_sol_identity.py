@@ -22,7 +22,7 @@ from .relay_kj_backend import _codes, _live_code_matches
 from .vdn_attention_compat import _factory_closure
 
 
-_SOL_SOURCE_SHA256 = "88f6b8ee665de306bb9c5d9f248de91fad7ca64a55bc785c42304081fdf4a0dd"
+_SOL_SOURCE_SHA256 = "67c153a225f524d75d56f25d643d1c0fe6bb12add27487b3a1b6fd9e10644ffc"
 
 
 def _require(condition, message):

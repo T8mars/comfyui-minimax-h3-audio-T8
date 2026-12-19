@@ -12,6 +12,7 @@ from h3_audio_t8_pkg.modular_sampling import pdd_stages as split, eav
 from h3_audio_t8_pkg.modular_sampling.results import sample_stage
 from h3_audio_t8_pkg.modular_sampling.storage import load_stage, save_stage
 from test_fast_h3_v2_core_sampler import model
+from test_pdd_advanced import observe_native_pdd_heads
 from test_modular_rf_restart import source_latent
 from test_progressive_sampling_runtime import conditioning
 from test_progressive_relay import paired
@@ -87,21 +88,29 @@ def test_nonidentity_head_b_and_alpha_are_not_discarded():
     assert torch.equal(diff, (b @ a) * .5)
 
 
+def test_real_setup_recognizes_native_schedule_and_preserves_input(tmp_path):
+    from safetensors.torch import save_file
+
+    bare = model()
+    path = tmp_path / "tiny.safetensors"
+    save_file(original_state(bare), str(path))
+    selected, _, sigmas, raw = kijai.build_kijai_pdd_8step_setup(bare, source_latent(True), path)
+    capability = json.loads(raw)["native_core_probe"]
+    assert capability["available"] and capability["final_layer_schedule_args"]
+    assert {"grids", "shifts"}.intersection(capability["final_layer_parameters"])
+    assert set(kijai.HEAD_KEYS).issubset(selected.patches)
+    torch.testing.assert_close(sigmas, pdd.pdd_runtime_sigmas().to(sigmas))
+    assert not bare.patches and not bare.injections
+
+
 @pytest.mark.parametrize("stage", split.STAGES)
 @pytest.mark.parametrize("strength", [0., .3, 1.])
 @pytest.mark.parametrize("effects", [False, True])
 def test_real_relative_heads_hot_rebuilt_saved_and_absolute_4nfe(stage, strength, effects, tmp_path, monkeypatch):
-    from comfy.ldm.minimax import model as native
-    original = native._pdd_head
-    seen = []
-    def observe(head, hidden, count, start, stop, shift):
-        seen.append((count, start, stop, shift))
-        return original(head, hidden, count, start, stop, shift)
-    monkeypatch.setattr(native, "_pdd_head", observe)
+    seen, expected = observe_native_pdd_heads(monkeypatch)
     args, runtime = setup(stage, strength, effects)
     result = sample_stage(*args)[2]
-    expected = [(32, i * 4, (i + 1) * 4, shift) for i in range(args[-1].start, args[-1].end) for shift in (12., 3.)]
-    assert seen == expected
+    assert seen == expected(args[-1])
     receipt = result.verify()
     assert receipt["portable_identity"] and receipt["verified_recipe_completion"]
     assert receipt["execution"]["denoiser_evaluations"] == 4

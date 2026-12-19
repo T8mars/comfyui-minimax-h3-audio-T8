@@ -13,7 +13,7 @@ from diffusers.models.modeling_utils import ModelMixin
 from diffusers.utils.accelerate_utils import apply_forward_hook
 from einops import rearrange
 
-from ..ops.vae_pad import fused_vae_rmsnorm_silu, pad_history, pad_temporal_cl3d
+from ..ops.vae_pad import fused_vae_rmsnorm_silu, pad_temporal_cl3d
 
 
 CACHE_T = 2
@@ -718,7 +718,7 @@ class AutoencoderKLWan_(nn.Module):
         ## cache
         t = x.shape[2]
         iter_ = 1 + (t - 1) // 4
-        if scale != None:
+        if scale is not None:
             scale = [item.to(x.device, x.dtype) for item in scale]
         use_cl3d = self._channels_last_3d and x.is_cuda and torch.is_inference_mode_enabled()
         ## 对encode输入的x，按时间拆分为1、4、4、4....
@@ -736,7 +736,7 @@ class AutoencoderKLWan_(nn.Module):
         if use_cl3d:
             out = out.contiguous(memory_format=torch.channels_last_3d)
         mu, log_var = self.conv1(out).chunk(2, dim=1)
-        if scale != None:
+        if scale is not None:
             if isinstance(scale[0], torch.Tensor):
                 mu = (mu - scale[0].view(1, self.z_dim, 1, 1, 1)) * scale[1].view(
                     1, self.z_dim, 1, 1, 1
@@ -750,7 +750,7 @@ class AutoencoderKLWan_(nn.Module):
     def decode(self, z, scale=None):
         self.clear_cache()
         # z: [b,c,t,h,w]
-        if scale != None:
+        if scale is not None:
             scale = [item.to(z.device, z.dtype) for item in scale]
             if isinstance(scale[0], torch.Tensor):
                 z = z / scale[1].view(1, self.z_dim, 1, 1, 1) + scale[0].view(
@@ -905,10 +905,16 @@ class AutoencoderKLWan(ModelMixin, ConfigMixin, FromOriginalModelMixin):
         return AutoencoderKLOutput(latent_dist=posterior)
 
     def _decode(self, zs):
+        def decode_one(value):
+            decoded = self.model.decode(value, self.scale)
+            # Clamp finite overshoot only; infinities otherwise turn into black/white.
+            if not torch.isfinite(torch.stack(torch.aminmax(decoded))).all():
+                raise FloatingPointError("MoBack VAE decode produced NaN or Inf before clamping")
+            return decoded.clamp_(-1, 1)
+
         if zs.shape[0] == 1:
-            dec = self.model.decode(zs, self.scale).clamp_(-1, 1)
-            return DecoderOutput(sample=dec)
-        dec = [self.model.decode(u.unsqueeze(0), self.scale).clamp_(-1, 1).squeeze(0) for u in zs]
+            return DecoderOutput(sample=decode_one(zs))
+        dec = [decode_one(u.unsqueeze(0)).squeeze(0) for u in zs]
         dec = torch.stack(dec)
 
         return DecoderOutput(sample=dec)

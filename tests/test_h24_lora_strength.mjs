@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createSamplingDialog} from '../web/director/sampling_ui.mjs';
 
-function fixture(mode, strength) {
-    const row = {id:'row',name:'user.safetensors',strength,enabled:true};
+function fixture(mode, strength, window = {}) {
+    const row = {id:'row',name:'user.safetensors',strength,enabled:true,...window};
     const sampling = mode === 'single'
         ? {mode, lora_mode:'manual', loras:[row]}
         : {mode, low_loras:[row],high_loras:[],hyperflow_file:'hf.safetensors',variant:'single8'};
@@ -12,8 +12,12 @@ function fixture(mode, strength) {
     const errors = [], listeners = {}, applied = [];
     const body = {innerHTML:'',insertAdjacentHTML:(_where,text)=>errors.push(text)};
     const field = {setAttribute(){},focus(){},insertAdjacentHTML:(_where,text)=>errors.push(text)};
+    const selectors = [];
     const dialog = {
-        querySelector:selector=>selector==='[data-model-settings]'?body:field,
+        querySelector:selector=>{
+            selectors.push(selector);
+            return selector==='[data-model-settings]'?body:field;
+        },
         addEventListener:(name,handler)=>{listeners[name]=handler;},
         showModal(){}, close(){},
     };
@@ -23,7 +27,7 @@ function fixture(mode, strength) {
         apply:value=>applied.push(value),notify(){},
     });
     ui.open();
-    return {ui,body,errors,applied,listeners};
+    return {ui,body,errors,applied,listeners,selectors};
 }
 for(const mode of ['single','two_pass','hyperflow'])for(const strength of [3,-3,12,-12,101,-101,1e6]) {
     test(`${mode} commits selected strength ${strength}`,()=>{
@@ -94,3 +98,29 @@ for(const scalar of [false,true])for(const strength of ['','NaN','Infinity','-In
         assert.match(f.messages[0],/有限数字/);
     });
 }
+
+for (const field of ['start_percent', 'end_percent']) {
+    test('empty ' + field + ' stays empty, is targeted and can be corrected', () => {
+        const f=fixture('single', 1, {[field]: null});
+        f.ui.commit();
+        assert.equal(f.applied.length, 0);
+        assert.equal(f.errors.length, 1);
+        assert.match(f.errors[0], /采样区间/);
+        assert.ok(f.body.innerHTML.includes('data-sampling-field="'+field+'" value=""'));
+        assert.ok(f.selectors.some(s=>s.endsWith('[data-sampling-field="'+field+'"]')));
+        const target={dataset:{samplingField:field}, value:'0.5',hasAttribute:()=>false,
+            closest:s=>s==='[data-stage]'?{dataset:{stage:'loras'}}:s==='[data-index]'?{dataset:{index:'0'}}:null};
+        f.listeners.change({target});
+        f.ui.commit();
+        assert.equal(f.applied.length,1);
+        assert.equal(f.applied[0].global.loras[0][field],0.5);
+    });
+}
+
+test('legacy rows without a window still display full defaults', () => {
+    const f=fixture('single',1);
+    assert.match(f.body.innerHTML,/data-sampling-field="start_percent" value="0"/);
+    assert.match(f.body.innerHTML,/data-sampling-field="end_percent" value="1"/);
+    f.ui.commit();
+    assert.equal(f.applied.length,1);
+});

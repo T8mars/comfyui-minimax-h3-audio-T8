@@ -4,13 +4,16 @@ import { COLORS } from "./visual_marker_editor.mjs";
 // No graph, model, large bitmap or source identity is stored in this history.
 const key=s=>JSON.stringify(s);
 export class DraftHistory {
-    constructor(state) {this.states=[structuredClone(state)];this.index=0;this.baseline=key(state);}
-    get current() {return structuredClone(this.states[this.index]);}
+    constructor(state) {this.states=[{state:structuredClone(state)}];this.index=0;this.baseline=key(state);}
+    get current() {return structuredClone(this.states[this.index].state);}
+    get selectedID() {return this.states[this.index].selectedID;}
     get canUndo() {return this.index>0;}
     get canRedo() {return this.index<this.states.length-1;}
-    commit(state) {
-        if (key(state)===key(this.current)) return false;
-        this.states.splice(this.index+1);this.states.push(structuredClone(state));this.index++;return true;
+    commit(state,selectedID) {
+        // Selection follows an undo step but is not a draft change of its own.
+        const current=this.states[this.index];
+        if (key(state)===key(current.state)) {current.selectedID=selectedID;return false;}
+        this.states.splice(this.index+1);this.states.push({state:structuredClone(state),selectedID});this.index++;return true;
     }
     undo() {if(this.canUndo)this.index--;return this.current;}
     redo() {if(this.canRedo)this.index++;return this.current;}
@@ -28,14 +31,19 @@ export function boxHandles(p) {
 export function hitMarker(markers,point,selectedID,slop) {
     const selected=markers.find(m=>m.marker_id===selectedID);
     if (validBox(selected?.xyxy)) {
-        for (const [handle,p] of Object.entries(boxHandles(selected.xyxy)))
-            if(Math.abs(point[0]-p[0])<=slop[0]&&Math.abs(point[1]-p[1])<=slop[1])
-                return {id:selectedID,handle};
         const [l,t,r,b]=selected.xyxy;
-        if(point[0]>=l&&point[0]<=r){if(Math.abs(point[1]-t)<=slop[1])return {id:selectedID,handle:"n"};
-            if(Math.abs(point[1]-b)<=slop[1])return {id:selectedID,handle:"s"};}
-        if(point[1]>=t&&point[1]<=b){if(Math.abs(point[0]-l)<=slop[0])return {id:selectedID,handle:"w"};
-            if(Math.abs(point[0]-r)<=slop[0])return {id:selectedID,handle:"e"};}
+        // When handles overlap on screen, keep the center movable. Outside
+        // the box the full hit padding still reaches the nearest edge.
+        const close=(x,bound,lo,hi,tolerance)=>Math.abs(x-bound)<=tolerance &&
+            Math.abs(Math.min(hi,Math.max(lo,x))-bound)<=(hi-lo)/4;
+        const nearX=x=>close(point[0],x,l,r,slop[0]),nearY=y=>close(point[1],y,t,b,slop[1]);
+        for (const [handle,p] of Object.entries(boxHandles(selected.xyxy)))
+            if(nearX(p[0])&&nearY(p[1]))
+                return {id:selectedID,handle};
+        if(point[0]>=l&&point[0]<=r){if(nearY(t))return {id:selectedID,handle:"n"};
+            if(nearY(b))return {id:selectedID,handle:"s"};}
+        if(point[1]>=t&&point[1]<=b){if(nearX(l))return {id:selectedID,handle:"w"};
+            if(nearX(r))return {id:selectedID,handle:"e"};}
     }
     const inside=m=>validBox(m.xyxy)&&point[0]>=m.xyxy[0]&&point[0]<=m.xyxy[2]&&
         point[1]>=m.xyxy[1]&&point[1]<=m.xyxy[3];
@@ -68,7 +76,7 @@ export function renderMarkedRGBA(source,spec,mode,lineWidth) {
     for(let i=3;i<data.length;i+=4)data[i]=255;
     if(mode==="provided_marked")return {width,height,data};
     if(mode!=="render_rectangles")throw Error("未知准备模式。");
-    if(!Number.isInteger(lineWidth)||lineWidth<1)throw Error("实际输入预览需要节点的有效line_width值。");
+    if(!Number.isInteger(lineWidth)||lineWidth<1||lineWidth>32)throw Error("实际输入预览需要节点的 line_width 为 1–32 的整数。");
     for(const marker of spec.markers) {
         if(!validBox(marker.xyxy))throw Error(`${marker.marker_id} 尚无有效矩形，不能预览实际输入。`);
         const hex=COLORS[marker.color?.toLowerCase()]??marker.color;

@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FORMAL = "examples/workflows/34-semantic-bridge/2026-09-17_H3_SemanticBridge_DualIndependent_8s_Advanced.json"
 PROTECTED = {
     ".git/index": "a23cd02b9680601d008f7a4227ffa7cc87cffb2ead563f61db4d74841904c183",
-    "sol_attn_minimax_v2.py": "88f6b8ee665de306bb9c5d9f248de91fad7ca64a55bc785c42304081fdf4a0dd",
+    "sol_attn_minimax_v2.py": "67c153a225f524d75d56f25d643d1c0fe6bb12add27487b3a1b6fd9e10644ffc",
     "artifacts/director-plan-20260919/interactive-v4-provisional-baseline.html": "d7103c2a5fae78e02cfc8d4679457f5554fe43a9cb29b9d9f74d3480ded05a50",
     FORMAL: "76301a5a887ad3a5874ddf0984aa1b8f405a8a4434b6f8c2a0b11fae14fff73f",
 }

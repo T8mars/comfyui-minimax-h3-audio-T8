@@ -130,11 +130,12 @@ def probe_native_pdd_core(diffusion=None) -> dict[str, Any]:
     if callable(forward):
         try:
             parameters = set(inspect.signature(forward).parameters)
-            details["final_layer_schedule_args"] = {
-                "sigma",
-                "sample_sigmas",
-                "shifts",
-            }.issubset(parameters)
+            # Older Core builds take stream shifts; newer ones precompute
+            # the per-stream PDD grids before calling the same final layer.
+            details["final_layer_schedule_args"] = (
+                {"sigma", "sample_sigmas"} <= parameters
+                and bool({"shifts", "grids"} & parameters)
+            )
             details["final_layer_parameters"] = sorted(parameters)
         except (TypeError, ValueError) as error:
             details["final_layer_probe_error"] = f"{type(error).__name__}: {error}"
@@ -515,11 +516,11 @@ class PDDHeadFinalLayer(nn.Module):
         bias = bias_bank[index].to(device=hidden.device)
         return F.linear(hidden.to(weight.dtype), weight, bias)
 
-    def forward(self, x, t_emb, video_seg, audio_seg, sigma=None, sample_sigmas=None, shifts=None):
+    def forward(self, x, t_emb, video_seg, audio_seg, sigma=None, sample_sigmas=None, shifts=None, *, grids=None):
         # New Core supplies its native head-bank scheduling arguments. The
         # fallback still uses the absolute head already selected by our wrapper;
         # keep the old four-argument calls and all head/blending math unchanged.
-        del sigma, sample_sigmas, shifts
+        del sigma, sample_sigmas, shifts, grids
         shift, scale = self.base.adaln_proj(t_emb)
 
         def mod(segment):

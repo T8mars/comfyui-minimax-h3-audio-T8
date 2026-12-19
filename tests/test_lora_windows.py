@@ -132,15 +132,33 @@ def test_same_one_step_sigma_reuses_hook_without_losing_its_active_window(tmp_pa
     )
 
 
-def test_real_quantized_serialization_virtual_fields_do_not_break_original_weight_inventory():
+def test_real_quantized_serialization_virtual_fields_do_not_break_original_weight_inventory(monkeypatch):
     from types import SimpleNamespace
     from test_fast_h3_v2_quantized_identity import _model, KEY
     from h3_audio_t8_pkg.lora_windows import quantized_hook_scope
 
     selected, layer = _model()
     original = {k: v.clone() for k, v in selected.model_state_dict().items()}
-    with pytest.raises(AttributeError, match="weight_scale"):
-        selected.get_key_patches()
+    import comfy.model_patcher as core
+
+    virtual = {KEY + "_scale", KEY.removesuffix("weight") + "comfy_quant"}
+    assert virtual <= original.keys()
+    try:
+        native = selected.get_key_patches()
+    except AttributeError as exc:  # Older Core treats virtual fields as module attributes.
+        assert "weight_scale" in str(exc) or "comfy_quant" in str(exc)
+    else:
+        assert KEY in native and virtual.isdisjoint(native)
+
+    # Newer Core skips missing attributes. Still require the wrapper to filter
+    # virtual fields before lookup rather than relying on the new fallback.
+    real_get = core.get_key_weight
+
+    def checked(model, key, *args, **kwargs):
+        assert key not in virtual
+        return real_get(model, key, *args, **kwargs)
+
+    monkeypatch.setattr(core, "get_key_weight", checked)
     from comfy.patcher_extension import WrapperExecutor
 
     executor = WrapperExecutor.new_class_executor(

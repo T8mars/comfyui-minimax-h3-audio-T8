@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import inspect
 from pathlib import Path
 import json
 
@@ -11,6 +12,26 @@ from torch import nn
 from h3_audio_t8_pkg import pdd_advanced as pdd
 from h3_audio_t8_pkg import nodes_pdd_advanced as pdd_nodes
 from h3_audio_t8_pkg.nodes_pdd_advanced import PDD_ADVANCED_NODE_CLASSES
+
+
+def observe_native_pdd_heads(monkeypatch):
+    """Record the actual native ABI; never replace head evaluation with a mock."""
+    from comfy.ldm.minimax import model as native
+    original = native._pdd_head
+    uses_grid = "grid" in inspect.signature(original).parameters
+    seen = []
+
+    def observe(head, hidden, *args):
+        seen.append(args)
+        return original(head, hidden, *args)
+
+    def expected(context):
+        return [(native.pdd_grid(32, shift), i * 4, (i + 1) * 4) if uses_grid
+                else (32, i * 4, (i + 1) * 4, shift)
+                for i in range(context.start, context.end) for shift in (12., 3.)]
+
+    monkeypatch.setattr(native, "_pdd_head", observe)
+    return seen, expected
 
 
 def _load_pdd_workflow_builder():
@@ -335,7 +356,12 @@ def test_final_layer_selects_each_official_block(monkeypatch):
         layer.select_for_sigma(0.5)
 
 
-def test_final_layer_supports_current_comfy_per_token_mod_rows(monkeypatch):
+@pytest.mark.parametrize("schedule", [
+    {},
+    {"sigma": 1., "sample_sigmas": [1., 0.], "shifts": (12., 3.)},
+    {"sigma": 1., "sample_sigmas": [1., 0.], "grids": ([1., 0.], [1., 0.])},
+])
+def test_final_layer_supports_current_comfy_per_token_mod_rows(monkeypatch, schedule):
     monkeypatch.setattr(
         pdd,
         "PDD_HEAD_SPECS",
@@ -370,6 +396,7 @@ def test_final_layer_supports_current_comfy_per_token_mod_rows(monkeypatch):
         t_emb,
         (0, 2, torch.tensor([0, 1], dtype=torch.long)),
         (2, 4, torch.tensor([2, 3], dtype=torch.long)),
+        **schedule,
     )
     assert video.float() == pytest.approx(
         torch.tensor([[6.0, 6.0], [6.0, 6.0]])

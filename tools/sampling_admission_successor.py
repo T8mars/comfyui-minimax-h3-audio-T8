@@ -17,7 +17,7 @@ PARENT = "2820d285ce2b563008715a4a04b8b000727f3de7"
 # The historical anchors, old/new call identities, eligible file names and
 # recipe-anchor names form the review scope; editing file hashes cannot add
 # a sampler, grant a site replacement, or change a historical ledger.
-REVIEW_SCOPE_SHA = "e3c2ea5abf70f7dc5af48342a35c55a4a60e1c1f06ef17399dc1aec3d332f283"
+REVIEW_SCOPE_SHA = "9ad9093143129a38fd4d3515df7cf5ba19577cb7089f9eac75ca0ae6f82396af"
 KEYS = ("path", "symbol", "callee", "call_sha256")
 
 # v1.111.0 / 4b3ea34: this is the VAE posterior of the input video,
@@ -30,11 +30,11 @@ MOBACK_POSTERIOR = {
 }
 MOBACK_SOURCES = {
     "h3_t8/moback_vendor/moback_core/ops/_triton.py": "c4b181b6d225cd436ef066fdb611c466ea4912074d8a7ff76e2e65c3f7c28e25",
-    MOBACK_VAE: "17793dd83dfa5c46299607672a59837d6ae8464640e9e7348982b7d5125ab257",
+    MOBACK_VAE: "3df252502a9ea9a113c1ae15ecea96e15d48173f38c91c5102698b04ebc884da",
     "h3_t8/moback_vendor/moback_core/sampler.py": "1bdb3f1ff1ca3b5f09b74d51b47d49d9da537f76fc9ca40ce939a0b4a4347640",
     "h3_t8/moback_vendor/runtime.py": "3a35bd0092fe3be2ce2e20111e4046bc4b8820062a471ecc4e56147a1c98a9c6",
     "h3_t8/moback.py": "adc8a9b21db12c3290876b2337f9bcc052ab6efb3eeb6e6cf543291fc8ada746",
-    "h3_t8/nodes_moback.py": "89d3c1039a9ee03c97762c8692eae3b16cd99005ae4d6361be20e3106891ceec",
+    "h3_t8/nodes_moback.py": "ab7db7f8a4efb043074eab9054efc493fabc287d764dcea9af2d3ef0a0cad1b3",
 }
 
 
@@ -156,4 +156,3 @@ def verify_inputs(root, row, graph, reaches):
                 or not reaches(edges, setup, sampler) or not reaches(edges, sampler, sink)):
             raise ValueError("Community Pi-H3 DWD standalone stage topology changed: " + relative)
     return counts
-
