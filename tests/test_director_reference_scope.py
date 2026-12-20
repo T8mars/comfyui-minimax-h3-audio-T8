@@ -147,3 +147,61 @@ def test_invalid_frame_selectors(bad):
     p['doc']['referenceScope']=[{'asset_id':str(uuid.uuid4()),'ranges':bad}]
     with pytest.raises(ValueError, match='参考范围|全片帧区间'):
         validate_project(p)
+
+
+def test_video_mute_keeps_picture_other_pair_and_delivery_track(sources):
+    store, m = sources
+    m = {**m, 'drive': _tone(store, 1531), 'b': _video(store,'blue',True,577)}
+    p, ids = _three(m, scopes=False)
+    p['doc']['referenceScope'] = [{'asset_id':m['a']['id'],'mute_audio_shots':[ids[1]]}]
+    saved = store.save(p, 0)
+    project = store.load(saved['id'])
+    for index,sid in enumerate(ids):
+        muted = index == 1
+        graph = build_director_generation_prompt(project, sid, store)['prompt']
+        assert sum(v['class_type']=='LoadVideo' for v in graph.values()) == 2
+        raw = graph['5']['inputs']
+        assert ('ref_video_audios.ref_video_audio_0' not in raw) == muted
+        assert 'ref_video_audios.ref_video_audio_1' in raw
+        (_, _, final, text, mapping, _), inputs, _ = _consume(graph, _load_media(graph))
+        assert json.loads(mapping)['source_audio_ordinal'] == (2 if muted else 3)
+        assert 'A=<Video 1>' in text
+        assert f'B=<Video 2> and <Audio {1 if muted else 2}>' in text
+        assert f'VoiceB=<Audio {4 if muted else 5}>' in text
+        assert final is inputs['drive_audio'] is inputs['final_audio']
+    assert project['doc']['shots'][1]['simplePrompt'] == p['doc']['shots'][1]['simplePrompt']
+    for bad in [[], [ids[1], ids[1]], [None], '1']:
+        project['doc']['referenceScope'][0]['mute_audio_shots'] = bad
+        with pytest.raises(ValueError):
+            validate_project(project)
+
+
+def test_cast_off_camera_voice_keeps_reference_numbers_and_anchor(sources):
+    store, m = sources
+    p = new_project()
+    p["assets"] = list(m.values())
+    p["doc"]["sharedRefs"] = [m["first"]["id"]]
+    shot = p["doc"]["shots"][0]
+    shot.update(mode="first",first=m["last"]["id"], simplePrompt="A @image1 B @image2 voice @audio1",
+        castBindings=[{"name":"A","appearance":"voice_only","face":m["first"]["id"],"wardrobe":None,
+                       "prop":None,"voice":m["v"]["id"]},
+                      {"name":"B","appearance":"on_camera","face":m["last"]["id"],"wardrobe":None,
+                       "prop":None,"voice":None}])
+    frozen = deepcopy(p)
+    report = compile_project(p,store)
+    assert report["ready"],report["errors"]
+    row = report["shots"][0]
+    assert row["cast"]["cards"][0]["slots"]["face"]["state"]=="voice_only"
+    assert row["cast"]["cards"][0]["slots"]["voice"]["native"]==["<Audio 1>"]
+    assert row["cast"]["cards"][1]["slots"]["face"]["native"]==["<Picture 1>"]
+    assert row["cast"]["anchors"][0]["role"]=="first_frame"
+    assert report["extensions"]["cast_v1"]==1
+    result = build_director_generation_prompt(p,shot["id"],store)
+    assert row["reference_submission"] == result["shot"]["reference_submission"]
+    assert m["first"]["id"] not in [item["asset_id"] for item in row["media_map"]]
+    assert "<Picture 2>" not in row["prompt"]
+    assert p==frozen
+    shot["castBindings"][0]["appearance"]="on_camera"
+    assert compile_project(p, store)["shots"][0]["cast"]["cards"][0]["slots"]["face"]["native"]==["<Picture 2>"]
+    shot["castBindings"][1]["appearance"]="voice_only"
+    assert not compile_project(p,store)["ready"]

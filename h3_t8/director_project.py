@@ -16,6 +16,7 @@ import uuid
 from .director_keyframes import FIELD as KEYFRAME_FIELD, keyframe_asset_ids, resolve_keyframes, shot_clock, validate_keyframes
 from .director_controls import FIELD as CONTROL_FIELD, control_asset_ids, resolve_controls, validate_controls
 from .director_sampling_settings import lora_interpretation, lora_strength
+from . import director_cast as cast
 from .director_reference_scope import (FIELD as SCOPE_FIELD, REFERENCE_ROLES,
                                        apply_reference_scopes, project_windows, validate_scopes)
 
@@ -345,6 +346,8 @@ def validate_project(value):
     ids = []
     for shot in doc["shots"]:
         ids.append(identity(shot.get("id")))
+        if cast.FIELD in shot:
+            cast.validate(shot[cast.FIELD], identity)
         if "transitionBinding" in shot:
             from .director_transition import validate_binding
             validate_binding(shot["transitionBinding"])
@@ -438,6 +441,7 @@ def referenced_assets(project, *, evidence_context=None, include_controls=True):
     for shot in project["doc"]["shots"]:
         result.update(shot["tray"] + shot["refs"])
         result.update(keyframe_asset_ids(shot))
+        result.update(cast.asset_ids(shot))
         if include_controls:
             result.update(control_asset_ids(shot))
         result.update(shot[key] for key in ("first", "last", "audio") if shot.get(key))
@@ -792,7 +796,7 @@ def compile_project(value, store=None, *, shot_id=None, candidate_context=None):
     known_scope_shots = {item["id"] for item in full_shots} if scopes else set()
     if scopes:
         for aid, row in scopes.items():
-            removed_shots = set(row.get("shot_ids", ())) - known_scope_shots
+            removed_shots = (set(row.get("shot_ids", ())) | set(row.get("mute_audio_shots", ()))) - known_scope_shots
             if removed_shots or aid not in full_assets:
                 warnings.append({"asset_id": aid, "field": SCOPE_FIELD,
                     "message": "参考范围中有已移除的素材或镜头；保留原 UUID，不自动换绑，请在参考范围里修订。"})
@@ -837,6 +841,7 @@ def compile_project(value, store=None, *, shot_id=None, candidate_context=None):
                 + shot["refs"]
                 + ([shot["audio"]] if shot.get("audio") else [])
                 + keyframe_asset_ids(shot)
+                + cast.asset_ids(shot)
             )
         )
         if any(x not in assets for x in tray):
@@ -868,6 +873,8 @@ def compile_project(value, store=None, *, shot_id=None, candidate_context=None):
                 refs.append(aid)
         first = shot.get("first") if shot["mode"] in {"first", "ends"} else None
         last = shot.get("last") if shot["mode"] == "ends" else None
+        role_refs, cast_hidden = cast.sources(shot, assets, {first, last, *keyframe_asset_ids(shot)}, fail)
+        refs.extend(aid for aid in role_refs if aid not in refs)
         recording_middle = shot["sound"] == "record" and shot["mode"] == "first" and first
         if middle and not (first and (last or recording_middle)):
             fail("中间关键帧需要首尾模式的首帧和尾帧，或原音驱动的首帧模式；请补全端点或关闭中间图", KEYFRAME_FIELD)
@@ -949,13 +956,16 @@ def compile_project(value, store=None, *, shot_id=None, candidate_context=None):
             native = f"<Audio {audio_ordinal}>"
             id_to_native[aid] = native
             media.append({"asset_id": aid, "role": "ref_audio", "native": native})
+        # Native tags refer to the full slot layout, before any per-shot muting.
+        full_slots = {item["native"]: item["asset_id"] for item in media}
+        literal_slots = {}
         original_refs = bool(refs)
         scope_info = None
-        if scopes:
+        if scopes or cast_hidden:
             old_native = id_to_native.copy()
             window = scope_windows.get(sid)
             media, remap, decisions = apply_reference_scopes(
-                media, scopes, sid, window,
+                media, scopes, sid, window, hidden=cast_hidden,
                 keep_voice=selected_audio if shot["sound"] == "voice" else None)
             if decisions:
                 scope_info = {"clock": "project_delivery_24fps", "window": list(window) if window else None,
@@ -992,11 +1002,22 @@ def compile_project(value, store=None, *, shot_id=None, candidate_context=None):
                     "shot_id": sid, "asset_id": aid,
                     "message": "参考视频超过训练建议15秒；不截断禁止，内存与质量需后续实测",
                 })
+        for aid in dict.fromkeys(item["asset_id"] for item in media):
+            asset = assets.get(aid, {})
+            if asset.get("stream_notice"):
+                action = ("请在登记外部成片的转换预览中明确选择画轨、伴音与下混，再另存为本镜参考素材。"
+                          if asset.get("kind") == "video" else "请先按音轨与源布局导出所需的单声道或立体声。")
+                warnings.append({"shot_id": sid, "asset_id": aid,
+                    "message": f"「{asset.get('name') or aid}」含多轨、封面或多声道；直接加载可能选错轨或丢失中置对白。" + action})
         for item in media:
             item["server_path"] = assets.get(item["asset_id"], {}).get("server_path")
             item["sha256"] = assets.get(item["asset_id"], {}).get("sha256")
 
         def translate(text):
+            for match in NATIVE_MEDIA.finditer(text):
+                tag = match.group(0)
+                if tag in full_slots:
+                    literal_slots[tag] = full_slots[tag]
             if "@missing_" in text:
                 fail("文字引用素材已移除，请显式修正 missing 引用", "prompt")
 
@@ -1243,6 +1264,10 @@ def compile_project(value, store=None, *, shot_id=None, candidate_context=None):
                 ],
             }
         )
+        if literal_slots:
+            shots[-1]["literal_slots"] = literal_slots
+        if shot.get(cast.FIELD):
+            shots[-1]["cast"] = cast.describe(doc, shot, media, sampling)
         if scope_info is not None:
             shots[-1]["reference_scope"] = scope_info
         if first or last:
@@ -1306,6 +1331,8 @@ def compile_project(value, store=None, *, shot_id=None, candidate_context=None):
             {"shot_id": current_id, "frames": list(span) if span else None}
             for current_id, span in scope_windows.items()
         ]
+    if any("cast" in shot for shot in shots):
+        report.setdefault("extensions", {})["cast_v1"] = 1
     if any(shot.get("control_regions") for shot in shots):
         report.setdefault("extensions", {})["control_regions_v1"] = True
     report["compilation_sha256"] = sha(report)

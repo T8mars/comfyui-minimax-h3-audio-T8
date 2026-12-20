@@ -122,3 +122,28 @@ def test_midrun_model_change_invalidates_cache_even_after_cancellation(tmp_path)
     vae.first_stage_model.weight -= 1
     with pytest.raises(ValueError, match="invalidated"):
         prepare_outpaint_source_cache(vae, inspection, plan, root)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_core_channels_last_3d_keeps_vae_identity_after_source_encode(dtype):
+    vae = StatefulVAE()
+    stage = vae.first_stage_model
+    # Over 4 MiB even in fp16. Core's CUDA CausalConv3d converts OIDHW to
+    # channels_last_3d after the first forward without changing logical values.
+    stage.weight = torch.randn(96, 896, 3, 3, 3, dtype=dtype)
+    expected = loaded_video_vae_identity(vae)
+    stage.weight = stage.weight.contiguous(memory_format=torch.channels_last_3d)
+    assert not stage.weight.is_contiguous()
+    assert loaded_video_vae_identity(vae) == expected
+    stage.weight[-1, -1, -1, -1, -1] += 1
+    assert loaded_video_vae_identity(vae)["sha256"] != expected["sha256"]
+    stage.weight[0, 0, 0, 0, 0] = float("nan")
+    with pytest.raises(ValueError, match="NaN or Inf"):
+        loaded_video_vae_identity(vae)
+
+
+def test_vae_identity_still_rejects_unsupported_storage():
+    vae = StatefulVAE()
+    vae.first_stage_model.weight = torch.zeros(12, 14).t()
+    with pytest.raises(ValueError, match="cannot be fingerprinted"):
+        loaded_video_vae_identity(vae)

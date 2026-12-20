@@ -370,7 +370,12 @@ def build_director_generation_prompt(
     # A bounded header read is evidence for a warning, never a compatibility
     # gate.  Model filenames and unknown user LoRAs are not proof of a merge.
     unet_path = folder_paths.get_full_path("diffusion_models", unet)
-    merged_acceleration = inspect_h3_weight_file(unet_path).get("merged_acceleration", {}) if unet_path else {}
+    base_header = inspect_h3_weight_file(unet_path) if unet_path else {}
+    merged_acceleration = base_header.get("merged_acceleration", {})
+    report["base_weight_evidence"] = {"selected": unet, **{
+        key: base_header[key] for key in ("status", "scope", "dtype_counts",
+                                         "adaln_projections", "merged_acceleration")
+        if key in base_header}}
     if merged_acceleration.get("declared"):
         report["warnings"].append({
             "shot_id": shot_id,
@@ -805,7 +810,8 @@ def build_director_generation_prompt(
         }}
         graph["7"]["inputs"]["conditioning"] = [window_id, 0]
         report["lora_loaders"] = [{"node_id": window_id, "stage": "SINGLE",
-            "row_index": index, "row_id": row.get("id"), "source": "native_window_hooks"}
+            "row_index": row.get("row_index", index), "row_id": row.get("row_id"),
+            "source": "native_window_hooks"}
             for index, row in enumerate(scheduled_loras, 1)]
     from .director_stage_reuse import apply_stage_reuse
     if "reuse_mode" in sampling:

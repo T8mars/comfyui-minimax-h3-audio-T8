@@ -387,7 +387,7 @@ def attach_windows(model, positive, rows):
             row.get("file_alpha_policy", "legacy_tensor_only"),
             row.get("prefix_policy", "legacy"),
         )
-        reports.append(report)
+        reports.append({**report, "selected_lora_name": row["name"]})
     output = []
     for tensor, metadata in positive:
         updated = dict(metadata)

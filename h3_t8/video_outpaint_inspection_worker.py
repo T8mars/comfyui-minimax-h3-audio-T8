@@ -34,7 +34,10 @@ def dispatch(request):
     path = Path(request["path"]).resolve(strict=True)
     if request["action"] == "inspect":
         from comfy_api.input_impl import VideoFromFile
-        checked_path, info = original._file_source_contract(VideoFromFile(str(path)))
+        checked_path, info = original._file_source_contract(VideoFromFile(str(path)), outpaint_display=True)
+        rotation = info["ffprobe"]["rotation"]
+        if rotation in (90, 270):
+            info["width"], info["height"] = info["height"], info["width"]
         return {"path": str(checked_path), "info": {**info, "rate": str(info["rate"]), "time_base": str(info["time_base"])}}
     if request["action"] == "validate_final":
         kwargs = dict(request["parameters"])

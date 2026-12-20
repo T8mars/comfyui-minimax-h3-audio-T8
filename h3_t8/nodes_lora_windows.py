@@ -3,7 +3,8 @@ import json
 from comfy_api.latest import io
 import folder_paths
 
-from .lora_windows import attach_windows, create_window_hook
+from .lora_windows import _active_rows, attach_windows, create_window_hook
+from .lora_file_identity import fingerprints
 
 
 class MiniMaxH3LoRAWindowT8(io.ComfyNode):
@@ -25,6 +26,10 @@ class MiniMaxH3LoRAWindowT8(io.ComfyNode):
                          outputs=[io.Custom("HOOKS").Output("hooks"), io.String.Output("report_json")])
 
     @classmethod
+    def fingerprint_inputs(cls, lora_name=None, **kwargs):
+        return fingerprints([lora_name]) if lora_name else float("nan")
+
+    @classmethod
     def execute(cls, model, lora_name, strength, start_percent, end_percent, previous_hooks=None):
         path = folder_paths.get_full_path_or_raise("loras", lora_name)
         hooks, report = create_window_hook(model, path, strength, start_percent, end_percent, previous_hooks)
@@ -42,8 +47,18 @@ class MiniMaxH3AttachLoRAWindowsT8(io.ComfyNode):
                          outputs=[io.Conditioning.Output("positive"), io.String.Output("report_json")])
 
     @classmethod
+    def fingerprint_inputs(cls, windows_json=None, **kwargs):
+        try:
+            rows = _active_rows(json.loads(windows_json))
+        except (ValueError, TypeError):
+            return float("nan")
+        return fingerprints(row["name"] for row in rows)
+
+    @classmethod
     def execute(cls, model, positive, windows_json):
-        return io.NodeOutput(*attach_windows(model, positive, json.loads(windows_json)))
+        result, text = attach_windows(model, positive, json.loads(windows_json))
+        return io.NodeOutput(result, text, ui={"t8_lora_windows": [
+            {"windows_json": windows_json, "report_json": text}]})
 
 
 NODES = [MiniMaxH3LoRAWindowT8, MiniMaxH3AttachLoRAWindowsT8]

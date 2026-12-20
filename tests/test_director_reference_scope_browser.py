@@ -121,3 +121,70 @@ def test_ten_bit_keeps_source_precision_and_reports_browser_media_boundary(exter
         else:
             assert evidence['error'] in (3,4)
     assert source.read_bytes()==before
+
+
+def test_real_audio_reference_checkbox_survives_save_and_reopen(external_route):
+    from test_h24_director_audio_bindings import _video
+    store, output, source, original, handlers = external_route
+    p=deepcopy(original['project'])
+    video=_video(store,'red',True)
+    p['assets'].append(video)
+    p['doc']['sharedRefs']=[video['id']]
+    p=store.save(p,p['revision'])
+    with actual_browser((store,output,source,{**original,'project':p},handlers)) as (page,_,errors):
+        def open_scope():
+            page.locator('[data-service="reference-scope"]').first.evaluate('el=>el.click()')
+            expect(page.locator('[data-ref-audio-box]')).to_be_visible()
+        open_scope()
+        checks = page.locator('[data-ref-audio-shot]')
+        expect(checks).to_be_checked()
+        checks.uncheck()
+        page.locator('[data-ref-scope-form] button[type="submit"]').click()
+        expected=[dict(asset_id=video['id'],mute_audio_shots=[p['current']])]
+        assert page.evaluate(DRAFT)['doc']['referenceScope']==expected
+        page.locator('[data-service="save"]').click()
+        expect(page.locator('[data-save]')).to_contain_text('已真实保存')
+        assert store.load(p['id'])['doc']['referenceScope']==expected
+        open_scope()
+        expect(checks).not_to_be_checked()
+        checks.check()
+        page.locator('[data-ref-scope-form] button[type="submit"]').click()
+        assert 'referenceScope' not in page.evaluate(DRAFT)['doc']
+        assert not errors
+
+
+def test_cast_browser_preview_and_reopen_without_relay(external_route):
+    store, output, source, original, handlers = external_route
+    p = deepcopy(original['project'])
+    picture = asset(store,name='Face.png')
+    voice = _tone(store,553)
+    p["assets"].extend([picture,voice])
+    p["doc"]["sharedRefs"] = [picture["id"]]
+    p["doc"]["shots"][0].update(simplePrompt="ordinary @image1, voice @audio1 <Audio 1>",mode="refs")
+    p=store.save(p,p['revision'])
+    with actual_browser((store,output,source,{**original,'project':p},handlers)) as (page,_,_errors):
+        def check(route):
+            body = route.request.post_data_json
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                code,data=pool.submit(dispatch,handlers[PREFIX+'/compile'],body).result(25)
+            route.fulfill(status=code,json=data)
+        page.route('**/compile',check)
+        def open_editor():
+            page.locator('[data-service="shot-cast"]').first.evaluate("el=>el.click()")
+        open_editor()
+        page.locator('[data-cast="name"]').fill('小林')
+        page.locator('[data-cast="appearance"]').select_option('voice_only')
+        page.locator('[data-cast="voice"]').select_option(voice['id'])
+        page.locator('[data-cast="face"]').select_option(picture['id'])
+        page.locator('[data-cast-preview]').click()
+        expect(page.locator('[data-cast-note]')).to_contain_text('旁白不送图')
+        expect(page.locator('[data-cast-note]')).to_contain_text('<Audio 1>')
+        assert not page.evaluate(DRAFT)['doc']['shots'][0].get("castBindings")
+        page.locator('[data-cast-form] button[type="submit"]').click()
+        expect(page.locator('[data-cast-form]')).not_to_be_visible()
+        shot = page.evaluate(DRAFT)['doc']['shots'][0]
+        assert shot['castBindings'][0]['voice']==voice['id']
+        assert shot['simplePrompt']=='ordinary @image1, voice @audio1 <Audio 1>'
+        open_editor()
+        expect(page.locator('[data-cast="name"]')).to_have_value('小林')
+        expect(page.locator('[data-cast="face"]')).to_have_value(picture['id'])

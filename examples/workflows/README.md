@@ -1,5 +1,7 @@
 # MiniMax H3 T8 工作流目录
 
+[分段保音、首中尾抽查、拖动定位与参考扩画](111-j20/README.md)。
+
 v1.110.0 新增：[导演台参考范围 · 三镜](109-director-reference-scope/README.md)，首尾帧与原声保留。
 
 本轮新增： [粗剪扩画](105-reframe/README.md) · [保背景换人／保动作换景](106-performance-transfer/README.md) · [双角色走位](107-blocking/README.md) · [分镜稳定](108-shot-stability/README.md)；另有 [AnyFlow 2](101-anyflow2/README.md)、[Pi-H3](../../docs/PI_H3.md)、[投影编码](../../docs/H3_VIDEO_CONDITION_PROJECTION.md) 和 [CodecOPSD 长参考研究](../../docs/H3_CODECOPSD_RESEARCH.md)。旧图区和旧文件保持不变。

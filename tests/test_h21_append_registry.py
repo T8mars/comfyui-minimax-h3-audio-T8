@@ -128,7 +128,8 @@ def test_live_registry_all_actual_schemas_are_unique_and_match_feature_metadata(
         assert registered[:len(previous)] == previous
         assert tuple(node.GET_SCHEMA().node_id for node in registered[len(previous):]) == appended_ids
         previous = registered
-    assert len(classes) == 846 and classes == previous
+    assert len(previous) == 846 and classes[:846] == previous
+    assert ids[846:] == ["MiniMaxH3StereoFoldT8", "MiniMaxH3AudioSpansT8", "MiniMaxH3SpanMasterT8"]
     assert ids[818] == "MiniMaxH3SpriteAtlasExportT8"
     for value in (features, metadata):
         selected = value["h21_working_tree_development"]

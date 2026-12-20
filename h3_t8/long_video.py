@@ -370,8 +370,9 @@ def load_context_state(chain_id: str, segment_index: int) -> tuple[dict, bool, s
         keys = set(handle.keys())
         if keys != {"video_tail", "audio_tail"}:
             raise ValueError(f"Invalid H3 T8 context tensor keys in {path}: {sorted(keys)}")
-        video_tail = handle.get_tensor("video_tail")
-        audio_tail = handle.get_tensor("audio_tail")
+        # A cached result must not pin a Windows mapping during rerolls.
+        video_tail = handle.get_tensor("video_tail").clone()
+        audio_tail = handle.get_tensor("audio_tail").clone()
 
     _validate_context_tail_values(video_tail, audio_tail)
     required = {
@@ -443,10 +444,17 @@ def context_fingerprint(chain_id: str, segment_index: int) -> str:
     if segment_index <= 0:
         return f"{safe_chain}:segment0"
     path = context_state_path(safe_chain, segment_index - 1)
-    if not path.is_file():
+    # A restored / atomically replaced checkpoint can have identical file
+    # times and size but different AV tails. Hash one open snapshot, including
+    # metadata, so the execution cache cannot bypass the loader's checks.
+    try:
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(block)
+    except FileNotFoundError:
         return f"{safe_chain}:missing:{segment_index - 1}"
-    stat = path.stat()
-    return f"{path}:{stat.st_mtime_ns}:{stat.st_size}"
+    return f"{path}:sha256:{digest.hexdigest()}"
 
 
 def _validate_context(

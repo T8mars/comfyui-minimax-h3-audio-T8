@@ -19,13 +19,92 @@ export function comparisonTransport(entries, offsetFrames=0) {
 export function createVersionComparison({root,versions,resultKey,videos,prepare,escape:esc}) {
     const dialog=document.createElement('dialog');dialog.className='w-compare-dialog';dialog.dataset.compareDialog='';
     dialog.innerHTML='<div class="o-row o-between"><h3>本镜 A/B 对比</h3><button type="button" data-compare-close>关闭</button></div><p>固定成片原件的副本，不是低清代理。A 播完整范围，B 只跟随有对应帧的区间；声音只听一路。</p><div class="w-compare-selectors"><label>A 版本<select data-compare-a></select></label><label>B 版本<select data-compare-b></select></label><button type="button" data-compare-prepare>准备对比</button><label>监听声音<select data-compare-audio><option value="a">仅 A</option><option value="b">仅 B</option></select></label></div><div class="o-row"><button type="button" data-compare-step="-1">上一帧</button><button type="button" data-compare-step="1">下一帧</button><label>B 偏移（A 帧；正数让 B 提前） <input type="number" step="1" value="0" data-compare-offset></label><label>查看局部 <select data-compare-zoom><option value="1">适配</option><option value="1.5">中央 150%</option><option value="2">中央 200%</option></select></label></div><p data-compare-status role="status"></p><p data-compare-frames></p><div class="w-compare-videos"><figure><figcaption>A · 主控播放</figcaption><div style="overflow:hidden"><video data-compare-video-a controls playsinline preload="metadata"></video></div></figure><figure><figcaption>B · 同步跟随</figcaption><div style="overflow:hidden"><video data-compare-video-b playsinline preload="metadata"></video></div></figure></div>';
+    dialog.insertAdjacentHTML('beforeend', `<fieldset class="w-compare-tools" data-compare-tools disabled>
+        <legend>对照与标记</legend>
+        <div class="o-row">
+            <button type="button" data-compare-play>播放 / 暂停</button>
+            <label><input type="checkbox" data-compare-wipe> 左 A / 右 B 擦线</label>
+            <input type="range" aria-label="擦线位置" data-wipe-pos min="0" max="100" value="50" disabled>
+            <button type="button" data-cut-mark>标记当前切点</button>
+            <button type="button" data-cut-back disabled>跳回标记</button>
+        </div>
+        <div class="o-row"><label>本镜反馈 <input data-compare-note type="text" placeholder="例如：右侧人物在转身时嘴型漂移"></label>
+            <button type="button" data-note-save>保存到本机</button>
+            <span data-note-state role="status"></span></div>
+        </fieldset>`);
     root.append(dialog);
     const modal=createModalAccess(dialog,{root});
     const $=selector=>dialog.querySelector(selector),a=$('[data-compare-video-a]'),b=$('[data-compare-video-b]'),status=$('[data-compare-status]');
     let sequence=0,window=null,timer=null,ready=false,entries=null,bOutOfRange=false,bPlayPending=false,bPlayBlocked=false;
     const pause=()=>{a.pause();b.pause();};
     function audio(){const listen=$('[data-compare-audio]').value;a.muted=listen!=='a';b.muted=listen!=='b';}
-    function clear(){sequence++;ready=false;window=null;entries=null;bOutOfRange=false;bPlayPending=false;bPlayBlocked=false;pause();if(timer)clearInterval(timer);timer=null;}
+    const stage=$('.w-compare-videos'), tools=$('[data-compare-tools]');
+    const wipe=$('[data-compare-wipe]'), slider=$('[data-wipe-pos]'), back=$('[data-cut-back]');
+    const note=$('[data-compare-note]'), noteState=$('[data-note-state]');
+    let cut=null, noteKey='';
+    function showWipe(){
+        const on=ready&&wipe.checked&&!bOutOfRange;
+        stage.classList.toggle('w-wipe',on);
+        stage.style.setProperty('--wipe',slider.value+'%');
+        slider.disabled=!on;
+        a.controls=!on;
+    }
+    wipe.addEventListener('change',showWipe);
+    slider.addEventListener('input',showWipe);
+    $('[data-compare-play]').onclick=async()=>{
+        if(!ready)return;
+        if(!a.paused)return pause();
+        const ticket=sequence;
+        try{await a.play();}catch{if(ticket===sequence)status.textContent='播放失败，请检查原片。';}
+    };
+    function setCut(value){
+        cut=value;back.disabled=cut===null;
+        back.textContent=cut===null?'跳回标记':'跳回 A #'+(cut+entries[0].in_frame);
+    }
+    $('[data-cut-mark]').onclick=()=>{
+        if(!ready)return;
+        pause();
+        const count=entries[0].out_frame-entries[0].in_frame;
+        setCut(Math.max(0,Math.min(count-1,Math.floor((a.currentTime-window.times[0].start+1e-6)*entries[0].media.fps))));
+        noteState.textContent='已标记，保存反馈后可在本机恢复。';
+    };
+    back.onclick=()=>{
+        if(!ready||cut===null)return;
+        pause();a.currentTime=window.times[0].start+cut/entries[0].media.fps;
+        sync(true);
+    };
+    note.oninput=()=>{noteState.textContent='尚未保存';};
+    $('[data-note-save]').onclick=()=>{
+        if(!ready||!noteKey)return;
+        try{
+            localStorage.setItem(noteKey,JSON.stringify({cut,text:note.value,offset:Math.round(window.offset*entries[0].media.fps)}));
+            noteState.textContent='已保存 · 仅本机当前镜头与这两版';
+        }catch{noteState.textContent='浏览器存储不可用，请手动复制反馈。';}
+    };
+    function restoreNote(){
+        noteKey='t8.compare.v1:'+JSON.stringify(entries.map(e=>[e.comparison_project_id,e.shot_id,e.version_id,e.media_sha256]));
+        try{
+            const saved=JSON.parse(localStorage.getItem(noteKey));
+            if(!saved||typeof saved.text!=='string')return;
+            note.value=saved.text;
+            if(Number.isSafeInteger(saved.cut)&&saved.cut>=0&&saved.cut<entries[0].out_frame-entries[0].in_frame)setCut(saved.cut);
+            if(Number.isSafeInteger(saved.offset)){
+                $('[data-compare-offset]').value=String(saved.offset);
+                window=comparisonTransport(entries,saved.offset);
+            }
+            noteState.textContent='已恢复本机反馈';
+        }catch{noteState.textContent='本机反馈无法读取。';}
+    }
+    function clearReview(){
+        tools.disabled=true;noteKey='';note.value='';noteState.textContent='';setCut(null);
+        wipe.checked=false;slider.value='50';showWipe();
+        $('[data-compare-offset]').value='0';
+        for(const video of [a,b]){
+            video.onloadedmetadata=null;
+            if(video.hasAttribute('src')){video.removeAttribute('src');video.load();}
+        }
+    }
+    function clear(){sequence++;ready=false;window=null;entries=null;bOutOfRange=false;bPlayPending=false;bPlayBlocked=false;pause();if(timer)clearInterval(timer);timer=null;clearReview();}
     function close(){clear();dialog.close();}
     $('[data-compare-close]').addEventListener('click',close);
     dialog.addEventListener('cancel',clear);
@@ -44,7 +123,9 @@ export function createVersionComparison({root,versions,resultKey,videos,prepare,
         const frameA=Math.min(entries[0].out_frame-1,entries[0].in_frame+Math.floor((elapsed+1e-6)*fps));
         const bTime=elapsed+window.offset;
         const frameB=Math.min(entries[1].out_frame-1,entries[1].in_frame+Math.floor((bTime+1e-6)*fpsB));
+        const wasOutside=bOutOfRange;
         bOutOfRange=bTime<0||bTime>=window.times[1].duration;
+        if(bOutOfRange!==wasOutside)showWipe();
         b.style.visibility=bOutOfRange?'hidden':'visible';
         if(bOutOfRange)b.pause();
         else{
@@ -90,7 +171,7 @@ export function createVersionComparison({root,versions,resultKey,videos,prepare,
     $('[data-compare-zoom]').addEventListener('change',event=>{
         for(const video of [a,b])video.style.transform=`scale(${event.target.value})`;
     });
-    for(const video of [a,b])video.addEventListener('error',()=>{if(dialog.open&&window){ready=false;pause();status.textContent='固定媒体无法播放；不会自动替换版本，请重新准备或检查原片。';}});
+    for(const video of [a,b])video.addEventListener('error',()=>{if(dialog.open&&window){clear();status.textContent='固定媒体无法播放；不会自动替换版本，请重新准备或检查原片。';}});
     for(const selector of ['[data-compare-a]','[data-compare-b]'])$(selector).addEventListener('change',()=>{clear();status.textContent='选择已更改，请点击“准备对比”。';});
     async function preparePair(){
         clear();const ticket=sequence;status.textContent='正在核对媒体并保留固定副本…';a.removeAttribute('src');b.removeAttribute('src');a.load();b.load();
@@ -105,7 +186,7 @@ export function createVersionComparison({root,versions,resultKey,videos,prepare,
                 video.onloadedmetadata=()=>{
                     if(ticket!==sequence||!dialog.open)return;
                     video.currentTime=window.times[index].start;
-                    if(++loaded===2){ready=true;status.textContent=`已固定两版 · A ${window.duration.toFixed(2)} 秒 · B ${window.times[1].duration.toFixed(2)} 秒 · 点击 A 播放`;sync(true);timer=setInterval(()=>sync(),50);}
+                    if(++loaded===2){ready=true;tools.disabled=false;restoreNote();status.textContent=`已固定两版 · A ${window.duration.toFixed(2)} 秒 · B ${window.times[1].duration.toFixed(2)} 秒 · 点击 A 播放`;sync(true);timer=setInterval(()=>sync(),50);}
                 };
                 video.src=entries[index].media_url;
             });

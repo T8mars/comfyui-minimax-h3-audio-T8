@@ -299,6 +299,8 @@ def _result(operation, value):
         'validate': {'valid'}, 'frame': {'width', 'height'},
         'source_timing': {'streams', 'fully_decoded'},
     }
+    if operation == 'metadata' and isinstance(value, dict) and value.get('stream_notice') is True:
+        schemas[operation].add('stream_notice')
     if not isinstance(value, dict) or set(value) != schemas[operation]:
         raise MediaProcessError('媒体工作进程返回字段不完整，未记录成功')
 

@@ -49,14 +49,15 @@ def preview_geometry(plan, frame_index=0, max_edge=768):
     }
 
 
-def _decode_thumbnail(path, frame_index, width, height, *, interrupt_check=None, timeout=120):
+def _decode_thumbnail(path, frame_index, width, height, *, interrupt_check=None, timeout=120, rotation=0):
     from .video_outpaint_compose import _stop_owned
 
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise RuntimeError("FFmpeg is needed for a source-frame geometry preview")
+    rotate = {0:"", 90:"transpose=cclock,", 180:"hflip,vflip,", 270:"transpose=clock,"}[rotation]
     command = [ffmpeg, "-v", "error", "-nostdin", "-noautorotate", "-threads", "1", "-i", str(path),
-        "-map", "0:v:0", "-vf", f"select=eq(n\\,{frame_index}),scale={width}:{height}:flags=lanczos",
+        "-map", "0:v:0", "-vf", f"select=eq(n\\,{frame_index}),{rotate}scale={width}:{height}:flags=lanczos",
         "-frames:v", "1", "-fps_mode", "passthrough", "-an", "-sn", "-dn", "-threads", "1",
         "-filter_threads", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"]
     expected = width * height * 3
@@ -132,7 +133,8 @@ def render_source_geometry_preview(inspection, plan, frame_index=0, max_edge=768
     path, checked = validate_outpaint_source(inspection, plan)
     rect = geometry["source_rect_thumbnail"]
     try:
-        rgb = _decode_thumbnail(path, frame_index, rect[2] - rect[0], rect[3] - rect[1], interrupt_check=interrupt_check)
+        rgb = _decode_thumbnail(path, frame_index, rect[2] - rect[0], rect[3] - rect[1], interrupt_check=interrupt_check,
+                                rotation=inspection.get("rotation", 0))
         if interrupt_check:
             interrupt_check()
         image = _draw_preview(rgb, geometry)

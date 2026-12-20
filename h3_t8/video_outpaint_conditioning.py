@@ -125,7 +125,41 @@ class OutpaintConditioningProvider:
         return result
 
 
-def prepare_outpaint_conditioning(clip, prompts, plan, cache_root, *, interrupt_check=None, progress=None):
+def _reference_inputs(video_vae, reference_images, budget, interrupt_check):
+    from .core import resize_image
+    from .video_outpaint_plan import _sampling_canvas, _finite
+
+    items, blocks, details = [], [], []
+    for position, image in enumerate(reference_images, 1):
+        if image is None:
+            continue
+        if interrupt_check:
+            interrupt_check()
+        if (not isinstance(image, torch.Tensor) or image.ndim != 4 or image.shape[0] != 1
+                or image.shape[-1] not in (3, 4) or min(image.shape[1:3]) < 1):
+            raise ValueError(f"ref_image_{position} needs one RGB/RGBA image, not a frame sequence")
+        if not callable(getattr(video_vae, "encode", None)):
+            raise ValueError("outpaint image references require video_vae.encode")
+        mp = _finite(budget, "reference_megapixels", 0.001024, 64)
+        h, w = image.shape[1:3]
+        tw, th = _sampling_canvas(w, h, mp)[:2]
+        rgb = image[..., :3].contiguous()
+        source = value_identity(rgb, interrupt_check=interrupt_check)
+        resized = rgb if (w,h)==(tw,th) else resize_image(rgb, tw, th)
+        encoded = video_vae.encode(resized)
+        if (not isinstance(encoded, torch.Tensor) or encoded.ndim != 5 or encoded.shape[:3] != (1,24,1)
+                or tuple(encoded.shape[-2:]) != (th//16,tw//16)):
+            raise ValueError(f"ref_image_{position}: video VAE requires [1,24,1,{th//16},{tw//16}]; "
+                             f"got {getattr(encoded, 'shape', None)}")
+        items.append({"type":"image", "data":resized})
+        blocks.append({"kind":"image", "latent_h":th//16, "latent_w":tw//16, "latent":encoded})
+        details.append({"slot":position, "native":f"<Picture {len(items)}>", "source":source,
+                        "width":tw, "height":th, "budget_mp":mp})
+    return items, blocks, details
+
+
+def prepare_outpaint_conditioning(clip, prompts, plan, cache_root, *, interrupt_check=None, progress=None,
+                                  video_vae=None, reference_images=(), reference_megapixels=.4):
     checked = validate_outpaint_plan(plan)
     if isinstance(prompts, str):
         prompts = [prompts]*len(checked["shots"])
@@ -139,10 +173,23 @@ def prepare_outpaint_conditioning(clip, prompts, plan, cache_root, *, interrupt_
     with outpaint_gpu_lease(), _manifest_lock(root / "conditioning-worker", timeout_seconds=0.1):
         records = []
         live_objects = {}
+        items, blocks, details = _reference_inputs(video_vae, reference_images, reference_megapixels, interrupt_check)
         for shot, prompt in enumerate(prompts):
             if interrupt_check:
                 interrupt_check()
-            conditioning = clip.encode_from_tokens_scheduled(clip.tokenize(prompt))
+            if items:
+                from .prompt_tags import prepare_prompt
+                submitted, notes = prepare_prompt(prompt, {"pictures":len(items)}, strict=True)
+                tokens = clip.tokenize(submitted, minimax_ref_items=items)
+                conditioning = clip.encode_from_tokens_scheduled(tokens)
+                _validate(conditioning)
+                if any("minimax_refs" in meta for _,meta in conditioning):
+                    raise ValueError("CLIP supplied its own minimax_refs; cannot overwrite the connected references")
+                conditioning = [[cross, {**meta, "minimax_refs":blocks}] for cross,meta in conditioning]
+            else:
+                conditioning = clip.encode_from_tokens_scheduled(clip.tokenize(prompt))
+            if interrupt_check:
+                interrupt_check()
             _validate(conditioning)
             tensors = {}
             tree = _pack(conditioning, tensors, live_objects)
@@ -155,14 +202,20 @@ def prepare_outpaint_conditioning(clip, prompts, plan, cache_root, *, interrupt_
             else:
                 _atomic_write_bytes(target, blob)
             records.append({"prompt": prompt, "tree": tree, "sha256": digest, "bytes": len(blob)})
+            if items:
+                records[-1].update(conditioned_prompt=submitted, reference_notes=notes)
             del blob, tensors, conditioning
             if progress:
                 progress({"stage": "encode_outpaint_prompt", "shot": shot})
         data = {"schema": "t8.h3.outpaint.conditioning/v1", "plan_sha256": checked["plan_sha256"],
                 "implementation_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), "shots": records}
+        if details:
+            data["references"] = details
         blob = canonical({**data, "sha256": hashlib.sha256(canonical(data).encode()).hexdigest()}).encode()
         if path.exists() and path.read_bytes() != blob:
             raise ValueError("new CLIP outputs/prompts differ from saved conditioning; choose a new cache directory")
+        if interrupt_check:
+            interrupt_check()
         if not path.exists():
             _atomic_write_bytes(path, blob)
     return OutpaintConditioningProvider(root, checked, live_objects=live_objects)

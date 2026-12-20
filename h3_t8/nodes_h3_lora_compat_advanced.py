@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 
 import folder_paths
+from .lora_file_identity import fingerprints
 from comfy_api.latest import io
 
 from .h3_lora_compat_advanced import FILE_ALPHA_POLICIES, PREFIX_POLICIES, load_minimax_h3_lora_model
@@ -26,8 +27,8 @@ class MiniMaxH3LoRACompatibilityLoaderT8Advanced(io.ComfyNode):
             description=(
                 "MODEL-only H3 LoRA loader supporting native ComfyUI plus direct "
                 "DiffSynth-Studio/ModelScope module names. It uses structural key "
-                "mapping only; filenames and sizes are display-only, with no hash "
-                "scan or model-file execution gate. Select disabled to pass the "
+                "mapping only; file digests invalidate stale cached results, "
+                "never select or disallow a model. Select disabled to pass the "
                 "MODEL through, which makes an optional per-stage external LoRA safe."
             ),
             category=CATEGORY,
@@ -60,6 +61,12 @@ class MiniMaxH3LoRACompatibilityLoaderT8Advanced(io.ComfyNode):
                 io.String.Output("report_json"),
             ],
         )
+
+    @classmethod
+    def fingerprint_inputs(cls, lora_name=None, **kwargs):
+        if lora_name == DISABLED_LORA:
+            return ("disabled",)
+        return fingerprints([lora_name]) if lora_name else float("nan")
 
     @classmethod
     def execute(cls, model, lora_name, strength_model=1.0, file_alpha_policy="legacy_tensor_only", prefix_policy="legacy"):

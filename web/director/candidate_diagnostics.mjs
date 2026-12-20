@@ -77,6 +77,44 @@ function planText(config) {
     if(config.events?.length)lines.push('局部事件／计划时间：'+literal(config.events));
     return lines;
 }
+function windowEvidence(id, bindings, node, output) {
+    const bad=['LoRA 区间 #'+id+'：区间报告与冻结顺序／名称／强度／解析策略不匹配，未推断执行情况。'];
+    const raw=node.inputs?.windows_json;
+    try{
+        if(typeof raw!=='string')return bad;
+        const rows=JSON.parse(raw).filter(row=>row.enabled!==false);
+        if(!rows.length||rows.length!==bindings.length)return bad;
+        const entries=output?.t8_lora_windows;
+        const missing=entries===undefined||(Array.isArray(entries)&&!entries.length);
+        if(!missing&&(!Array.isArray(entries)||entries.length!==1||entries[0]?.windows_json!==raw||
+            typeof entries[0]?.report_json!=='string'))return bad;
+        const report=missing?null:JSON.parse(entries[0].report_json);
+        if(!missing&&(report?.schema!=='t8.h3.lora_windows.v1'||!Array.isArray(report.rows)||
+            report.rows.length!==rows.length||report.runtime_verified!==false))return bad;
+        const lines=[];
+        let previous=0;
+        for(const [i,row] of rows.entries()){
+            const b=bindings[i],target=report?.rows[i];
+            const start=row.start_percent??0,end=row.end_percent??1,strength=row.strength??1;
+            const index=row._original_row_index??row.row_index??i+1;
+            if(b.source!=='native_window_hooks'||!['SINGLE','LOW','HIGH'].includes(b.stage)||
+                b.stage!==bindings[0].stage||!Number.isInteger(index)||index<=previous||b.row_index!==index||
+                (b.row_id??null)!==(row.row_id??row.id??null)||typeof row.name!=='string'||!row.name||
+                ![start,end,strength].every(Number.isFinite)||start<0||end>1||start>=end)return bad;
+            previous=index;
+            const label=`${b.stage} 第 ${index} 行 #${id} · ${row.name} × ${strength} 区间 ${start}–${end}`;
+            if(missing){lines.push(label+'：未观察到区间加载报告。');continue;}
+            if(target?.schema!=='t8.h3.lora_window.v1'||target.selected_lora_name!==row.name||
+               target.strength!==strength||target.start_percent!==start||target.end_percent!==end||
+               target.alpha_interpretation?.requested_policy!==(row.file_alpha_policy??'legacy_tensor_only')||
+               target.prefix_interpretation?.requested_policy!==(row.prefix_policy??'legacy')||
+               !Number.isInteger(target.mapped_targets)||target.mapped_targets<0||target.registration_is_execution!==false)return bad;
+            const missed=target.mapping?.converted_unmapped_tensor_count;
+            lines.push(label+`：映射 ${target.mapped_targets} 个目标，未映射张量 ${Number.isInteger(missed)&&missed>=0?missed:'未知'}；不代表实际执行。`);
+        }
+        return lines;
+    }catch{return bad;}
+}
 function loraEvidenceText(frozen, completed) {
     const bindings=frozen?.snapshot?.report?.lora_loaders;
     if(!frozen?.complete||!Array.isArray(bindings))return ['无逐条 LoRA 加载证据：旧快照或外部成片未保存阶段／行映射。'];
@@ -86,12 +124,17 @@ function loraEvidenceText(frozen, completed) {
     if(frozen.request_id!==completed.request_id||frozen.prompt_id!==completed.prompt_id)
         return ['逐条 LoRA 报告版本不匹配；没有使用另一版本的输出。'];
     const lines=['逐条 LoRA 加载报告（所选冻结版本）'];
-    const counts=new Map();
+    const counts=new Map(), windowsSeen=new Set();
     for(const row of bindings)counts.set(row?.node_id,(counts.get(row?.node_id)||0)+1);
     for(const binding of bindings){
         const id=binding?.node_id;
         if(typeof id!=='string'||!id){lines.push('LoRA 报告节点绑定损坏，缺少有效节点 ID。');continue;}
         const node=frozen.snapshot.prompt?.[id],input=node?.inputs;
+        if(node?.class_type==='MiniMaxH3AttachLoRAWindowsT8'){
+            if(!windowsSeen.has(id))lines.push(...windowEvidence(id,bindings.filter(row=>row?.node_id===id),node,completed.outputs?.[id]));
+            windowsSeen.add(id);
+            continue;
+        }
         const label=`${literal(binding?.stage)||'未知阶段'} 第 ${literal(binding?.row_index)} 行 #${id} · ${literal(input?.lora_name)}`;
         if(counts.get(id)!==1||!['SINGLE','LOW','HIGH'].includes(binding?.stage)||!Number.isInteger(binding?.row_index)||binding.row_index<1||
             node?.class_type!=='MiniMaxH3LoRACompatibilityLoaderT8Advanced'||
@@ -124,6 +167,8 @@ function loraEvidenceText(frozen, completed) {
             report.selected_strength!==(input.strength_model??1)||!policies){
             lines.push(label+'：加载报告与冻结名称／强度／解析策略不匹配。');continue;
         }
+        const origin=({automatic:'自动预设',generation_rows:'项目配置',sampling_rows:'采样配置'})[typeof binding.source==='string'?binding.source:'']??'历史配置';
+        lines.push(label+' · '+literal(origin)+' × '+literal(report.selected_strength));
         const count=Number.isInteger(report.applied_patch_count)&&report.applied_patch_count>=0?report.applied_patch_count:'未知';
         const missed=Number.isInteger(report.missed_patch_target_count)&&report.missed_patch_target_count>=0?report.missed_patch_target_count:'未知';
         lines.push(label+`：观察到节点加载报告；状态 ${report.status}，报告注册 ${count}，未注册 ${missed}。`);
@@ -138,6 +183,12 @@ export function configurationEvidenceText({draft,frozen,completed,draft_error,fr
     lines.push('\n已提交冻结配置');
     if(frozen?.complete&&frozen.snapshot){
         const source=frozen.snapshot,shots=source.report?.shots;
+        const weights=source.report?.base_weight_evidence;
+        if(record(weights)&&weights.status==='inspected'){
+            const widths=Array.isArray(weights.adaln_projections)?weights.adaln_projections.map(row=>row?.input_width).filter(Number.isInteger):[];
+            lines.push('底模头信息 '+literal(weights.selected)+' · dtype '+literal(weights.dtype_counts)+' · AdaLN 输入宽度 '+(widths.join(' / ')||'未知')+
+                (weights.merged_acceleration?.declared?' · 元数据声明已融合加速，未验证权重':' · 未见明确融合声明'));
+        }
         const selected=Array.isArray(shots)?shots.find(row=>record(row)&&row.id===source.shot_id):undefined;
         lines.push(`快照 SHA ${frozen.sha256}；种子 ${literal(source.seed)}；配方 ${literal(source.recipe)}。`);
         if(shots!=null&&(!Array.isArray(shots)||shots.some(row=>!record(row))))lines.push('冻结镜头列表损坏，未猜测缺失行；有效配置及结果仍保留。');

@@ -149,8 +149,9 @@ def test_composition_cancellation_keeps_checkpoints_and_publishes_nothing(tmp_pa
     inputs = _prepared(tmp_path, odd=odd)
     before = inputs["window_store"].path.read_bytes()
 
-    def cancel(_):
-        raise RuntimeError("cancelled compose")
+    def cancel(row):
+        if (row["stage"] == "mux_and_verify") == odd:
+            raise RuntimeError("cancelled compose")
 
     with pytest.raises(RuntimeError, match="cancelled compose"):
         compose_sampled_outpaint(**inputs, output_path=tmp_path / "result.mp4", progress=cancel)

@@ -196,3 +196,20 @@ def test_missing_new_Core_transport_API_only_disables_exemption(missing, monkeyp
         monkeypatch.delattr(ops, name)
     assert primitive.module_contract(layer)[0][4]['_v_signature'] is None
     assert torch.equal(layer(x), expected)
+
+
+def test_core_relayout_only_exempts_resident_boolean_not_foreign_state(monkeypatch):
+    layer = ops.manual_cast.Linear(3, 2, bias=False, device="cpu", dtype=torch.float32)
+    before = primitive.module_contract(layer)
+    layer._v_relayout = True
+    assert primitive.module_contract(layer) != before  # no resident view
+    del layer._v_relayout
+    resolve_with_real_Core(layer)
+    for flag in (False, True):
+        layer._v_relayout = flag
+        assert primitive.module_contract(layer) == before
+    layer._v_relayout = 1
+    assert primitive.module_contract(layer) != before
+    layer._v_relayout = True
+    monkeypatch.setattr(ops, "resolve_cast_module_with_vbar", lambda *a: None)
+    assert primitive.module_contract(layer)[0][4]["_v_relayout"] is True

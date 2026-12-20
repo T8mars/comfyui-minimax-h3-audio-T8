@@ -167,3 +167,49 @@ def test_validation_failure_retains_exact_private_media_without_publication(tmp_
     assert (folders[0] / "video_only.mp4").read_bytes() == original == candidate.read_bytes()
     assert ("muxed" in report["files"]) == (stage == "muxed_video_and_audio")
     assert not list(tmp_path.glob(".*outpaint-*.mp4"))
+
+
+@pytest.mark.parametrize("degrees", [90,180,270])
+def test_rotated_video_display_contract_agrees_with_thumbnail_and_reader(tmp_path, degrees):
+    import av
+    import numpy as np
+    import torch
+    from h3_audio_t8_pkg.video_outpaint_prepare import SequentialOutpaintFrameReader
+    from h3_audio_t8_pkg.video_outpaint_preview import _decode_thumbnail
+    from h3_audio_t8_pkg.dlss_nr_advanced import _file_source_contract
+
+    ffmpeg = shutil.which('ffmpeg')
+    if not ffmpeg or not shutil.which('ffprobe'):
+        pytest.skip('requires FFmpeg')
+    source = tmp_path / '横向源.mp4'
+    turned = tmp_path / '旋转的原片.mp4'
+    subprocess.run([ffmpeg, '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=896x512:r=24',
+                    '-frames:v', '5', '-c:v', 'libx264', '-threads', '2', '-pix_fmt', 'yuv420p',
+                    '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
+                    str(source)], check=True,timeout=45)
+    subprocess.run([ffmpeg, '-v', 'error', '-display_rotation:0', str(degrees), '-i', str(source),
+                    '-map','0','-c','copy',str(turned)], check=True,timeout=45)
+    original=VideoFromFile(str(turned))
+    with pytest.raises(ValueError,match='rotated'):
+        _file_source_contract(original)
+    entry=inspect_outpaint_source(original)
+    assert entry["rotation"]==degrees
+    w,h=(896,512) if degrees==180 else (512,896)
+    assert (entry["width"],entry["height"])==(w,h)
+    params=dict(source_sha256=entry["sha256"],width=w,height=h,frame_count=5,
+                aspect="custom",left=48,right=48)
+    plan=build_outpaint_plan(**params,rotation=degrees)
+    assert plan["plan_sha256"]!=build_outpaint_plan(**params)["plan_sha256"]
+    path,checked=validate_outpaint_source(entry,plan)
+    with pytest.raises(ValueError,match="inspection"):
+        validate_outpaint_source(entry,build_outpaint_plan(**params))
+    with av.open(str(turned)) as media:
+        coded=next(media.decode(video=0)).to_ndarray(format='rgb24')
+    reference=torch.from_numpy(np.rot90(coded, degrees//90).copy())
+    with SequentialOutpaintFrameReader(path,checked) as read:
+        assert torch.equal(read(0,1)[0],reference)
+    def rgb(blob, width, height):
+        return np.frombuffer(blob, np.uint8).reshape(height, width, 3).astype(np.float32)
+    pixels = rgb(_decode_thumbnail(path, 0, w, h, rotation=degrees), w, h)
+    baseline = rgb(_decode_thumbnail(source, 0, 896, 512), 896, 512)
+    assert np.abs(pixels - np.rot90(baseline, degrees//90)).mean() < 2

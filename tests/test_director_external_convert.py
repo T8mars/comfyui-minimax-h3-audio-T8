@@ -262,3 +262,104 @@ def test_failed_conversion_does_not_publish_unreadable_take(external_route, monk
     assert not any(path.is_file() for path in output.rglob("*"))
     assert not director_external.external_results(store, body["project"]["id"], output)
     assert file_sha(source) == before and store.load(body["project"]["id"]) == body["project"]
+
+
+def test_dual_video_surround_selection_is_bound_to_preview(tmp_path):
+    from h3_audio_t8_pkg import director_external_convert as codec
+    source = tmp_path / "双机位.mp4"
+    _ffmpeg("-f","lavfi","-i","color=red:s=96x64:r=24:d=2",
+            "-f","lavfi","-i","color=blue:s=128x64:r=24:d=2",
+            "-f","lavfi","-i","sine=frequency=431:sample_rate=48000:duration=2",
+            "-f","lavfi","-i","aevalsrc=0|0|0.35*sin(2*PI*953*t)|0|0|0:channel_layout=5.1:s=48000:d=2",
+            "-map","0:v","-map","1:v","-map","2:a","-map","3:a",
+            "-c:v","libx264","-c:a","aac","-b:a","384k",source)
+    digest = file_sha(source)
+    from h3_audio_t8_pkg.director_media import metadata
+    assert metadata(source)["stream_notice"] is True
+    p = codec.preview(source,digest)
+    assert [v["index"] for v in p["video_tracks"]] == [0,1]
+    assert [v["index"] for v in p["audio_tracks"]] == [2,3]
+    assert p["width"] == 96
+    settings = dict(source_sha256=digest,preview_sha256=p["preview_sha256"],
+                    fps=24,rotation="apply",audio_index=3,mix_stereo=True)
+    out, mapping = tmp_path/"out.mp4", tmp_path/"map.jsonl"
+    with pytest.raises(ValueError,match="多条画轨"):
+        codec.convert(source,out,mapping,settings)
+    with pytest.raises(ValueError,match="身份不一致"):
+        codec.convert(source,out,mapping,dict(settings,video_index=1))
+    with pytest.raises(ValueError,match="画轨"):
+        codec.preview(source,digest,3)
+    chosen = codec.preview(source,digest,1)
+    assert chosen["video_stream"]==1 and chosen["width"]==128
+    settings.update(video_index=1,preview_sha256=chosen["preview_sha256"])
+    receipt, evidence = codec.convert(source,out,mapping,settings)
+    assert receipt["audio_policy"].startswith("stereo_downmix")
+    assert receipt["settings"] == settings and receipt["input_layout"] == "5.1"
+    assert evidence["media"]["frames"]==48 and receipt["audio_logical_samples"]==96000
+    assert file_sha(source)==digest
+    with av.open(str(out)) as f:
+        first = next(f.decode(video=0)).to_ndarray(format="rgb24")
+        assert first.shape==(64,128,3) and first[...,2].mean()>230 and first[...,0].mean()<20
+    with av.open(str(out)) as f:
+        a = np.concatenate([fr.to_ndarray() for fr in f.decode(audio=0)],axis=1)
+    assert a.shape[0]==2 and .01 < np.max(np.abs(a)) < 1
+    for channel in a:
+        assert np.argmax(abs(np.fft.rfft(channel[24000:72000]))) == 953
+
+
+def test_downmix_rejects_guessing_or_changing_a_label():
+    from h3_audio_t8_pkg.director_external_convert import _fold, options
+    track = {"channels":6,"layout":None}
+    choice = dict(mix_stereo=True)
+    with pytest.raises(ValueError,match="布局未知"):
+        _fold(track, choice)
+    assert "stereo" in _fold(track, dict(choice,input_layout="5.1"))
+    with pytest.raises(ValueError,match="不一致"):
+        _fold(dict(track,layout="5.1(side)"), dict(choice,input_layout="5.1"))
+    for opts in ({"video_index":False},{"mix_stereo":"yes"},{"mix_stereo":True,"input_layout":"bad"}):
+        with pytest.raises(ValueError):
+            options(dict(source_sha256="3"*64,preview_sha256="4"*64,rotation="apply",
+                         fps=24,audio_index=1,**opts))
+
+
+def test_explicit_reference_copy_real_audio_and_idempotent_reopen(external_route):
+    camera = _camera_project(external_route, True)
+    store, output, source, body, handlers = camera
+    settings, preview = _settings(body, handlers, track=1)
+    data = {"project_id":body["project"]["id"], "asset_id":body["asset_id"], "conversion":settings}
+    route = handlers[director_routes.PREFIX + "/external-takes/conversion-reference"]
+    code, asset = dispatch(route, data)
+    assert code == 200, asset
+    assert asset["id"] != body["asset_id"] and asset["has_audio"]
+    assert dispatch(route, data) == (200,asset)
+    verified = store.asset(asset["id"],verify=True)
+    assert verified == asset
+    with av.open(str(store.input_root/asset['server_path'])) as f:
+        assert len(f.streams.audio) == len(f.streams.video) == 1
+        mono = np.concatenate([frame.to_ndarray()[0] for frame in f.decode(audio=0)])
+        assert abs(np.argmax(np.abs(np.fft.rfft(mono[:48000]))) - 919) <= 1
+    assert not list(output.rglob("*.mp4"))
+    assert file_sha(source)==preview["source_sha256"]
+    assert store.load(body['project']['id']) == body['project']
+    assert dispatch(route,{**data,"project_id":str(uuid.uuid4())})[0]!=200
+
+
+@pytest.mark.parametrize("duration,logical,copy", [("15.000", 720000, True), ("15.010", 720480, False)])
+def test_15_second_aac_counts_timeline_not_padded_decoder_output(tmp_path, duration, logical, copy):
+    from h3_audio_t8_pkg import director_external_convert as codec
+    source = tmp_path / "十五秒长镜头_立体声校时.mp4"
+    _ffmpeg("-f", "lavfi", "-i", "color=c=navy:size=896x512:rate=24:duration=15",
+            "-f", "lavfi", "-i", f"sine=frequency=779:sample_rate=48000:duration={duration}",
+            "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2", "-c:a", "aac", "-ac", "2", source)
+    before = file_sha(source)
+    preview = codec.preview(source, before)
+    track = preview["audio_tracks"][0]
+    assert track["presentation_samples"] == logical
+    opts = {"source_sha256": before, "preview_sha256": preview["preview_sha256"],
+            "fps": 24, "rotation": "apply", "audio_index": track["index"]}
+    result, evidence = codec.convert(source, tmp_path/"result.mp4", tmp_path/"frame.jsonl", opts)
+    assert result["byte_copy"] is copy
+    assert result["audio_logical_samples"] == 720000
+    assert result["audio_decoder_padding"] == evidence["decoded_clock"]["audio"]["samples"] - 720000
+    assert 0 <= result["audio_decoder_padding"] < 1024
+    assert file_sha(source) == before

@@ -154,6 +154,8 @@ def portable_project(value, *, include_radar=False):
         if seed is not None and (type(seed) is not int or not 0 <= seed <= 2**53-1):
             raise ValueError('镜头种子无法在页面精确表达，请先修正再打包')
         clean['events'] = [_pick(event, ('id', 'start', 'end', 'text')) for event in shot['events']]
+        if "castBindings" in shot:
+            clean["castBindings"] = deepcopy(shot["castBindings"])
         if KEYFRAME_FIELD in shot:
             clean[KEYFRAME_FIELD] = portable_keyframes(shot[KEYFRAME_FIELD])
         if CONTROL_FIELD in shot:
@@ -608,8 +610,9 @@ def import_bundle(store, output_root, upload_id, new_project_id):
         from .director_reference_scope import FIELD as SCOPE_FIELD
         for row in project['doc'].get(SCOPE_FIELD, []):
             row['asset_id'] = asset_map.get(row['asset_id'], row['asset_id'])
-            if 'shot_ids' in row:
-                row['shot_ids'] = [shot_map.get(sid, sid) for sid in row['shot_ids']]
+            for field in ('shot_ids', 'mute_audio_shots'):
+                if field in row:
+                    row[field] = [shot_map.get(sid, sid) for sid in row[field]]
         for shot in project['doc']['shots']:
             old_id = shot['id']
             shot['id'] = shot_map[old_id]
@@ -620,6 +623,10 @@ def import_bundle(store, output_root, upload_id, new_project_id):
                     shot[key] = asset_map[shot[key]]
             for event in shot['events']:
                 event['id'] = fresh('event', old_id+':'+event['id'])
+            for card in shot.get("castBindings", ()):
+                for key in ("face","wardrobe","prop","voice"):
+                    if card[key]:
+                        card[key] = asset_map[card[key]]
             remap_keyframes(shot, asset_map, fresh)
             remap_controls(shot, asset_map, lambda kind, row_id: fresh(kind, old_id+':'+row_id))
             if shot.get('adoptedResultId'):

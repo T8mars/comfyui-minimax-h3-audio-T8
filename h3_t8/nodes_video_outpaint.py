@@ -11,6 +11,7 @@ import re
 
 import folder_paths
 import comfy.model_management
+import comfy.utils
 from comfy_api.latest import io
 
 from .video_outpaint_audio_runtime import prepare_outpaint_audio_cache
@@ -46,6 +47,43 @@ def _interrupt():
     comfy.model_management.throw_exception_if_processing_interrupted()
 
 
+def _stage_progress(plan):
+    """Per-node work units. A resumed run includes already committed chunks.
+
+    Prepare splits the bar across video, audio and prompts. The sample node
+    counts whole windows. Compose reserves the last units for mux + checks.
+    """
+    shots = plan["shots"]
+    windows = sum(len(shot["windows"]) for shot in shots)
+    bar = comfy.utils.ProgressBar(1000)
+    last = -1
+
+    def progress(row):
+        nonlocal last
+        _interrupt()
+        stage = row["stage"]
+        if stage in ("source_video_encode", "source_audio_encode"):
+            offset, scale = (0, 600) if stage == "source_video_encode" else (600, 200)
+            value = offset + scale * row["chunks_done"] // max(1, row["chunks_total"])
+        elif stage == "encode_outpaint_prompt":
+            value = 800 + 199 * (row["shot"] + 1) // len(shots)
+        elif stage == "sample_window":
+            value = 999 * (row["window_global_index"] + 1) // max(1, windows)
+        elif stage == "decode_compose_encode":
+            value = 900 * row["frames_written"] // max(1, row["total_frames"])
+        elif stage == "mux_and_verify":
+            value = 950
+        else:
+            return
+        if value > last:
+            bar.update_absolute(value)
+            last = value
+        _interrupt()
+
+    _interrupt()
+    return progress
+
+
 class MiniMaxH3VideoOutpaintPlanT8(io.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -69,6 +107,7 @@ class MiniMaxH3VideoOutpaintPlanT8(io.ComfyNode):
             raise ValueError("cut_frames_json must be an array of absolute source frame indices")
         plan = build_outpaint_plan(source_sha256=inspection["sha256"], width=inspection["width"],
             height=inspection["height"], frame_count=inspection["frames"], source_fps=inspection["fps"],
+            rotation=inspection.get("rotation", 0),
             aspect=aspect, left=left, top=top, right=right, bottom=bottom, anchor_x=anchor_x, anchor_y=anchor_y,
             generation_megapixels=generation_megapixels, window_frames=int(window_frames), cut_frames=tuple(cuts))
         return io.NodeOutput({"plan": plan, "inspection": inspection}, canonical(plan))
@@ -85,12 +124,16 @@ class MiniMaxH3VideoOutpaintPrepareT8(io.ComfyNode):
                 io.String.Input("run_name", default="outpaint_01"),
                 io.Int.Input("audio_track", default=0, min=0, max=1000),
                 io.Int.Input("audio_block_tokens", default=64, min=1, max=128),
-                io.Boolean.Input("resume_audio", default=False), io.Vae.Input("audio_vae", optional=True)],
+                io.Boolean.Input("resume_audio", default=False), io.Vae.Input("audio_vae", optional=True),
+                *[io.Image.Input(f"ref_image_{i}", optional=True) for i in range(1,4)],
+                io.Float.Input("reference_megapixels", optional=True, default=.4, min=.01, max=64, step=.01,
+                               tooltip="每张参考图的独立预算，不改变输出画布。空槽跳过；只接第三槽也是 <Picture 1>。")],
             outputs=[PreparedIO.Output(display_name="prepared"), io.String.Output(display_name="preparation_report")])
 
     @classmethod
     def execute(cls, plan, clip, video_vae, prompt, shot_prompts_json, run_name, audio_track,
-                audio_block_tokens, resume_audio, audio_vae=None):
+                audio_block_tokens, resume_audio, audio_vae=None, ref_image_1=None, ref_image_2=None,
+                ref_image_3=None, reference_megapixels=.4):
         root = _root(plan, run_name)
         if plan["inspection"]["audio_pcm"] and audio_vae is None:
             raise ValueError("this source has audio: connect the native H3 audio VAE; audio will not be silently discarded")
@@ -102,15 +145,21 @@ class MiniMaxH3VideoOutpaintPrepareT8(io.ComfyNode):
         tracks = len(plan["inspection"]["audio_pcm"])
         if isinstance(audio_track, bool) or not isinstance(audio_track, int) or not 0 <= audio_track < max(1, tracks):
             raise ValueError("selected audio track does not exist in this source")
+        progress = _stage_progress(plan["plan"])
         source, source_report = prepare_outpaint_source_cache(video_vae, plan["inspection"], plan["plan"],
-            root / "source", interrupt_check=_interrupt)
+            root / "source", interrupt_check=_interrupt, progress=progress)
         audio, audio_report = prepare_outpaint_audio_cache(audio_vae, plan["inspection"], plan["plan"],
             root / "audio", stream_position=audio_track, block_tokens=audio_block_tokens,
-            resume=resume_audio, interrupt_check=_interrupt)
-        text = prepare_outpaint_conditioning(clip, prompts or prompt, plan["plan"], root / "text", interrupt_check=_interrupt)
+            resume=resume_audio, interrupt_check=_interrupt, progress=progress)
+        text = prepare_outpaint_conditioning(clip, prompts or prompt, plan["plan"], root / "text",
+            interrupt_check=_interrupt, progress=progress, video_vae=video_vae, reference_images=(ref_image_1, ref_image_2, ref_image_3),
+            reference_megapixels=reference_megapixels)
         handle = {**plan, "root": root, "source": source, "audio": audio, "conditioning": text}
         report = {"source": source_report, "audio": audio_report, "conditioning_sha256": text.verify(),
                   "generated_video_complete": False}
+        if text.data.get("references"):
+            report["references"] = text.data["references"]
+            report["reference_scope"] = "conditioning_only_not_source_replacement"
         return io.NodeOutput(handle, canonical(report))
 
 
@@ -132,7 +181,8 @@ class MiniMaxH3VideoOutpaintSampleT8(io.ComfyNode):
         validate_outpaint_source(prepared["inspection"], prepared["plan"])
         store, report = sample_verified_outpaint(model=model, conditioning=prepared["conditioning"],
             source_store=prepared["source"], audio=prepared["audio"], cache_root=prepared["root"] / "sampling",
-            seed=seed, steps=steps, resume=resume, interrupt_check=_interrupt, noise_algorithm=noise_algorithm)
+            seed=seed, steps=steps, resume=resume, interrupt_check=_interrupt, noise_algorithm=noise_algorithm,
+            progress=_stage_progress(prepared["plan"]))
         return io.NodeOutput({"prepared": prepared, "windows": store}, canonical(report))
 
 
@@ -161,7 +211,8 @@ class MiniMaxH3VideoOutpaintComposeT8(io.ComfyNode):
         target = root / f"{name}_{counter:05d}.mp4"
         video, report = compose_sampled_outpaint(vae=video_vae, inspection=prepared["inspection"],
             source_store=prepared["source"], window_store=sampled["windows"], output_path=target,
-            color_match=color_match, geometry_align=geometry_align, source_mode=source_mode, interrupt_check=_interrupt)
+            color_match=color_match, geometry_align=geometry_align, source_mode=source_mode, interrupt_check=_interrupt,
+            progress=_stage_progress(prepared["plan"]))
         return io.NodeOutput(video, canonical(report))
 
 

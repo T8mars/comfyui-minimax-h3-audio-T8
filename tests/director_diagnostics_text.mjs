@@ -133,3 +133,27 @@ for(const damage of ['shots-object','shots-null-row','prompt-null-node','referen
     }
     assert.deepEqual(input,before);
 });
+
+test('same window loader with repeated names validates original row ids and actual mapping only',()=>{
+    const rows=[2,4].map(n=>({name:'x/same.safetensors',row_index:n,row_id:'row'+n,strength:n/10,start_percent:0.25}));
+    const windows_json=JSON.stringify(rows);
+    const targets=rows.map(r=>({schema:'t8.h3.lora_window.v1',selected_lora_name:r.name,strength:r.strength,
+        start_percent:0.25,end_percent:1,mapped_targets:3,registration_is_execution:false,
+        mapping:{converted_unmapped_tensor_count:2},prefix_interpretation:{requested_policy:'legacy'},
+        alpha_interpretation:{requested_policy:'legacy_tensor_only'}}));
+    const envelope={windows_json,report_json:JSON.stringify({schema:'t8.h3.lora_windows.v1',runtime_verified:false,rows:targets})};
+    const ids={request_id:'r',prompt_id:'p'};
+    const frozen={...ids,complete:true,snapshot:{report:{lora_loaders:rows.map(r=>({node_id:'14',stage:'SINGLE',
+        row_index:r.row_index,row_id:r.row_id,source:'native_window_hooks'}))},
+        prompt:{'14':{class_type:'MiniMaxH3AttachLoRAWindowsT8',inputs:{windows_json}}}}};
+    const completed={...ids,state:'success',outputs:{'14':{t8_lora_windows:[envelope]}}};
+    const show=()=>configurationEvidenceText({frozen,completed});
+    assert.match(show(),/第 2 行 #14 .*× 0.2 .*映射 3 .*未映射张量 2.*不代表实际执行/);
+    assert.match(show(),/第 4 行 #14 .*× 0.4/);
+    targets.reverse();
+    envelope.report_json=JSON.stringify({schema:'t8.h3.lora_windows.v1',runtime_verified:false,rows:targets});
+    assert.match(show(),/不匹配/);
+    assert.doesNotMatch(show(),/映射 3/);
+    delete completed.outputs['14'];
+    assert.match(show(),/未观察到区间加载报告/);
+});

@@ -12,6 +12,7 @@ import uuid
 import torch
 
 from .long_video_delivery import _atomic_write_bytes, _manifest_lock
+from .video_outpaint_identity import identity_tensor_chunks
 from .video_outpaint_media import validate_outpaint_source
 from .video_outpaint_plan import canonical
 from .video_outpaint_prepare import iter_encode_outpaint_source, SequentialOutpaintFrameReader
@@ -88,16 +89,15 @@ def loaded_video_vae_identity(vae, *, interrupt_check=None):
         raise ValueError("loaded VAE tensor state is empty")
     total_bytes = 0
     for name, tensor in sorted(tensors.items()):
-        if (not isinstance(tensor, torch.Tensor) or tensor.device.type == "meta" or tensor.layout != torch.strided
-                or not tensor.is_contiguous() or tensor.is_quantized):
-            raise ValueError(f"VAE tensor {name!r} cannot be fingerprinted without an unbounded conversion")
+        try:
+            chunks = identity_tensor_chunks(tensor)
+        except ValueError as error:
+            raise ValueError(f"VAE tensor {name!r} cannot be fingerprinted: {error}") from error
         digest.update(canonical({"name": name, "shape": list(tensor.shape), "dtype": str(tensor.dtype)}).encode())
-        flat = tensor.detach().reshape(-1)
-        elements = max(1, 4 * 1024 * 1024 // tensor.element_size())
-        for offset in range(0, flat.numel(), elements):
+        for part in chunks:
             if interrupt_check:
                 interrupt_check()
-            chunk = flat[offset:offset+elements].cpu()
+            chunk = part.cpu().contiguous()
             if (chunk.is_floating_point() or chunk.is_complex()) and not bool(torch.isfinite(chunk).all()):
                 raise ValueError(f'VAE tensor {name!r} contains NaN or Inf')
             raw = chunk.view(torch.uint8).numpy().tobytes()
@@ -148,6 +148,7 @@ def prepare_outpaint_source_cache(vae, inspection, plan, cache_root, *, interrup
                 store.read_range(shot, start, stop)
             position = store.position()
             initial_position = position
+            committed = store.expected.index(position) if position is not None else len(store.expected)
             initial_stat = source.stat()
             initial_signature = (initial_stat.st_size, initial_stat.st_mtime_ns, initial_stat.st_ctime_ns)
             try:
@@ -166,7 +167,8 @@ def prepare_outpaint_source_cache(vae, inspection, plan, cache_root, *, interrup
                                 store.append(shot_index, start, tensor)
                                 encoded += 1
                                 if progress:
-                                    progress({"stage": "source_video_encode", "chunks_encoded_this_call": encoded, **report})
+                                    progress({"stage": "source_video_encode", "chunks_encoded_this_call": encoded,
+                                              "chunks_done": committed + encoded, "chunks_total": len(store.expected), **report})
             finally:
                 # A cancelled preparation must not leave mixed-identity committed chunks reusable.
                 # These final integrity checks deliberately do not take the cancellation callback.

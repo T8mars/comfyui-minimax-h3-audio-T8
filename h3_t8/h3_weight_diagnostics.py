@@ -46,7 +46,7 @@ def describe_h3_payload(keys, metadata=None):
     # Only explicit merge declarations count. A file named "turbo" is not evidence.
     for key in ("merged_loras", "merged_adapters", "t8_merged_adapters", "merge_recipe"):
         value = metadata.get(key)
-        if value is not None and any(word in str(value).lower() for word in ("turbo", "hyperflow", "fasth3", "fast_h3", "pdd")):
+        if value is not None and any(word in str(value).lower() for word in ("turbo", "hyperflow", "fasth3", "fast_h3", "pdd", "pika_h3_flex", "pika flex")):
             merge_evidence.append({"metadata_key": key, "declaration": str(value)[:2048]})
     return {
         "raw_tensor_count": len(keys),
@@ -91,6 +91,19 @@ not a prohibition on a separately selected loader.
                     or any(type(item) is not int for item in offsets)
                     or not 0 <= offsets[0] <= offsets[1] <= size - length - 8):
                 raise ValueError(f"invalid tensor offsets: {key}")
+        dtypes, projections = {}, {}
+        for key, value in header.items():
+            dtype, shape = value.get("dtype"), value["shape"]
+            if not isinstance(dtype, str) or not dtype:
+                dtype = "unknown"
+            dtypes[dtype] = dtypes.get(dtype, 0) + 1
+            if (key.endswith(("adaln_proj.linear.weight", "adaln_proj.weight"))
+                    and len(shape) == 2 and all(type(d) is int and d > 0 for d in shape)):
+                descriptor = projections.setdefault((dtype, *shape), {
+                    "example_key": key, "dtype": dtype, "shape": shape,
+                    "input_width": shape[-1], "count": 0})
+                descriptor["count"] += 1
+        report.update(dtype_counts=dtypes, adaln_projections=list(projections.values()))
         report.update(describe_h3_payload(header, metadata))
         report["recipe_card"] = recipe_from_header(header, metadata)
         report.update(status="inspected", bytes_read=length + 8, file_size_bytes=size,

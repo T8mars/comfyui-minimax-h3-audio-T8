@@ -147,6 +147,37 @@ def test_tail_state_roundtrip_is_bounded_retry_safe_and_cache_aware(monkeypatch,
         load_context_state("chain-A", 2)
 
 
+@pytest.mark.parametrize("changed", ["video", "audio"])
+def test_context_key_tracks_actual_previous_av_not_stat(monkeypatch, tmp_path, changed):
+    import os
+    import h3_audio_t8_pkg.long_video as long_video
+
+    monkeypatch.setattr(long_video.folder_paths, "get_output_directory", lambda: str(tmp_path))
+    def key(index):
+        return MiniMaxH3LongVideoContextLoadT8.fingerprint_inputs("replay", index)
+    initial = [key(i) for i in range(3)]
+    latent, _ = empty_av_latent(128, 128, 124)
+    path = Path(save_context_state(latent, "replay", 0, "test", "4-step")[0])
+    stat = path.stat()
+    pristine = path.read_bytes()
+    first = key(1)
+    assert first != initial[1]
+    save_context_state(latent, "replay", 1, "test", "4-step")
+    second = key(2)
+    assert second != initial[2]
+    video, audio = latent["samples"].unbind()
+    (video if changed == "video" else audio).fill_(1)
+    save_context_state(latent, "replay", 0, "test", "4-step")
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert path.stat().st_size == stat.st_size and path.stat().st_mtime_ns == stat.st_mtime_ns
+    assert key(1) != first and key(2) == second and key(0) == initial[0]
+    loaded = load_context_state("replay", 1)[0]
+    assert torch.all(loaded["video_tail"] == int(changed == "video"))
+    assert torch.all(loaded["audio_tail"] == int(changed == "audio"))
+    path.write_bytes(pristine)
+    assert key(1) == first
+
+
 def test_loaded_context_rejects_wrong_segment_and_canvas():
     context = make_context(source_segment_index=3)
     with pytest.raises(ValueError, match="immediately previous"):

@@ -1,0 +1,859 @@
+{
+  "id": "e11ba905-f79d-5472-b3d5-8654a58946f1",
+  "revision": 0,
+  "last_node_id": 13,
+  "last_link_id": 12,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "LoadVideo",
+      "pos": [
+        0,
+        0
+      ],
+      "size": [
+        410,
+        305.7391304347826
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "localized_name": "视频",
+          "name": "VIDEO",
+          "type": "VIDEO",
+          "links": [
+            1
+          ]
+        }
+      ],
+      "title": "Load Video",
+      "properties": {
+        "Node name for S&R": "LoadVideo",
+        "cnr_id": "comfy-core"
+      },
+      "widgets_values": [
+        "choose_your_video.mp4",
+        "image"
+      ],
+      "widgets_values_named": {
+        "file": "choose_your_video.mp4",
+        "upload": "image"
+      }
+    },
+    {
+      "id": 2,
+      "type": "MiniMaxH3VideoOutpaintPlanT8",
+      "pos": [
+        0,
+        750
+      ],
+      "size": [
+        410,
+        650
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "source_video",
+          "name": "source_video",
+          "type": "VIDEO",
+          "link": 1
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "plan",
+          "name": "plan",
+          "type": "T8_H3_OUTPAINT_PLAN",
+          "links": [
+            4
+          ]
+        },
+        {
+          "localized_name": "plan_report",
+          "name": "plan_report",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "MiniMaxH3VideoOutpaintPlanT8",
+        "cnr_id": "minimax-h3-audio-t8"
+      },
+      "widgets_values": [
+        "custom",
+        0,
+        96,
+        0,
+        96,
+        0.5,
+        0.5,
+        0.5,
+        "56",
+        "[]"
+      ],
+      "widgets_values_named": {
+        "aspect": "custom",
+        "left": 0,
+        "top": 96,
+        "right": 0,
+        "bottom": 96,
+        "anchor_x": 0.5,
+        "anchor_y": 0.5,
+        "generation_megapixels": 0.5,
+        "window_frames": "56",
+        "cut_frames_json": "[]"
+      }
+    },
+    {
+      "id": 3,
+      "type": "MiniMaxH3VideoOutpaintPrepareT8",
+      "pos": [
+        450,
+        750
+      ],
+      "size": [
+        415,
+        570
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "plan",
+          "name": "plan",
+          "type": "T8_H3_OUTPAINT_PLAN",
+          "link": 4
+        },
+        {
+          "localized_name": "clip",
+          "name": "clip",
+          "type": "CLIP",
+          "link": 3
+        },
+        {
+          "localized_name": "video_vae",
+          "name": "video_vae",
+          "type": "VAE",
+          "link": 5
+        },
+        {
+          "localized_name": "audio_vae",
+          "name": "audio_vae",
+          "shape": 7,
+          "type": "VAE",
+          "link": 2
+        },
+        {
+          "name": "ref_image_1",
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "name": "ref_image_2",
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "name": "ref_image_3",
+          "type": "IMAGE",
+          "link": 12
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "prepared",
+          "name": "prepared",
+          "type": "T8_H3_OUTPAINT_PREPARED",
+          "links": [
+            7
+          ]
+        },
+        {
+          "localized_name": "preparation_report",
+          "name": "preparation_report",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "MiniMaxH3VideoOutpaintPrepareT8",
+        "cnr_id": "minimax-h3-audio-t8"
+      },
+      "widgets_values": [
+        "Extend the room and lighting from <Picture 1> outside the original frame. Preserve edges and motion.",
+        "[]",
+        "J20_ref_01",
+        0,
+        64,
+        false,
+        0.4
+      ]
+    },
+    {
+      "id": 4,
+      "type": "MiniMaxH3VideoOutpaintSampleT8",
+      "pos": [
+        900,
+        750
+      ],
+      "size": [
+        410,
+        650
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "model",
+          "name": "model",
+          "type": "MODEL",
+          "link": 6
+        },
+        {
+          "localized_name": "prepared",
+          "name": "prepared",
+          "type": "T8_H3_OUTPAINT_PREPARED",
+          "link": 7
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "sampled",
+          "name": "sampled",
+          "type": "T8_H3_OUTPAINT_SAMPLED",
+          "links": [
+            8
+          ]
+        },
+        {
+          "localized_name": "sampling_report",
+          "name": "sampling_report",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "MiniMaxH3VideoOutpaintSampleT8",
+        "cnr_id": "minimax-h3-audio-t8"
+      },
+      "widgets_values": [
+        20260808,
+        "fixed",
+        20,
+        false,
+        "t8.outpaint.native_cpu_noise/v1"
+      ],
+      "widgets_values_named": {
+        "seed": 20260808,
+        "control_after_generate": "fixed",
+        "steps": 20,
+        "resume": false,
+        "noise_algorithm": "t8.outpaint.native_cpu_noise/v1"
+      }
+    },
+    {
+      "id": 5,
+      "type": "MiniMaxH3VideoOutpaintComposeT8",
+      "pos": [
+        1350,
+        750
+      ],
+      "size": [
+        410,
+        650
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "sampled",
+          "name": "sampled",
+          "type": "T8_H3_OUTPAINT_SAMPLED",
+          "link": 8
+        },
+        {
+          "localized_name": "video_vae",
+          "name": "video_vae",
+          "type": "VAE",
+          "link": 9
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "video",
+          "name": "video",
+          "type": "VIDEO",
+          "links": []
+        },
+        {
+          "localized_name": "delivery_report",
+          "name": "delivery_report",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "MiniMaxH3VideoOutpaintComposeT8",
+        "cnr_id": "minimax-h3-audio-t8"
+      },
+      "widgets_values": [
+        "J20_outpaint",
+        true,
+        false,
+        "preserve_source"
+      ]
+    },
+    {
+      "id": 6,
+      "type": "VAELoader",
+      "pos": [
+        450,
+        0
+      ],
+      "size": [
+        410,
+        260
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "localized_name": "VAE",
+          "name": "VAE",
+          "type": "VAE",
+          "links": [
+            5,
+            9
+          ]
+        }
+      ],
+      "title": "Load VAE",
+      "properties": {
+        "Node name for S&R": "VAELoader",
+        "cnr_id": "comfy-core"
+      },
+      "widgets_values": [
+        "minimax_h3_video_vae_fp16.safetensors"
+      ],
+      "widgets_values_named": {
+        "vae_name": "minimax_h3_video_vae_fp16.safetensors"
+      }
+    },
+    {
+      "id": 7,
+      "type": "CLIPLoader",
+      "pos": [
+        900,
+        0
+      ],
+      "size": [
+        410,
+        260
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "localized_name": "CLIP",
+          "name": "CLIP",
+          "type": "CLIP",
+          "links": [
+            3
+          ]
+        }
+      ],
+      "title": "Load CLIP",
+      "properties": {
+        "Node name for S&R": "CLIPLoader",
+        "cnr_id": "comfy-core"
+      },
+      "widgets_values": [
+        "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+        "minimax",
+        "default"
+      ],
+      "widgets_values_named": {
+        "clip_name": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+        "type": "minimax",
+        "device": "default"
+      }
+    },
+    {
+      "id": 8,
+      "type": "UNETLoader",
+      "pos": [
+        1350,
+        0
+      ],
+      "size": [
+        410,
+        260
+      ],
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "localized_name": "模型",
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            10
+          ]
+        }
+      ],
+      "title": "Load Diffusion Model",
+      "properties": {
+        "Node name for S&R": "UNETLoader",
+        "cnr_id": "comfy-core"
+      },
+      "widgets_values": [
+        "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+        "default"
+      ],
+      "widgets_values_named": {
+        "unet_name": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+        "weight_dtype": "default"
+      }
+    },
+    {
+      "id": 9,
+      "type": "MiniMaxH3LowVRAMAttentionT8Advanced",
+      "pos": [
+        0,
+        380
+      ],
+      "size": [
+        490.1421875,
+        150
+      ],
+      "flags": {},
+      "order": 8,
+      "mode": 0,
+      "showAdvanced": null,
+      "inputs": [
+        {
+          "color_off": null,
+          "color_on": null,
+          "dir": null,
+          "label": null,
+          "localized_name": "model",
+          "locked": null,
+          "name": "model",
+          "nameLocked": null,
+          "removable": null,
+          "shape": null,
+          "type": "MODEL",
+          "pos": null,
+          "link": 10
+        },
+        {
+          "color_off": null,
+          "color_on": null,
+          "dir": null,
+          "label": null,
+          "localized_name": "head_chunks",
+          "locked": null,
+          "name": "head_chunks",
+          "nameLocked": null,
+          "removable": null,
+          "shape": null,
+          "type": "INT",
+          "widget": {
+            "name": "head_chunks"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "color_off": null,
+          "color_on": null,
+          "dir": null,
+          "label": null,
+          "localized_name": "model",
+          "locked": null,
+          "name": "model",
+          "nameLocked": null,
+          "removable": null,
+          "shape": null,
+          "type": "MODEL",
+          "pos": null,
+          "slot_index": null,
+          "links": [
+            11
+          ]
+        },
+        {
+          "color_off": null,
+          "color_on": null,
+          "dir": null,
+          "label": null,
+          "localized_name": "report_json",
+          "locked": null,
+          "name": "report_json",
+          "nameLocked": null,
+          "removable": null,
+          "shape": null,
+          "type": "STRING",
+          "pos": null,
+          "slot_index": null,
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "MiniMaxH3LowVRAMAttentionT8Advanced",
+        "cnr_id": "minimax-h3-audio-t8"
+      },
+      "widgets_values": [
+        8
+      ],
+      "widgets_values_named": {
+        "head_chunks": 8
+      }
+    },
+    {
+      "id": 10,
+      "type": "VAELoader",
+      "pos": [
+        450,
+        300
+      ],
+      "size": [
+        410,
+        260
+      ],
+      "flags": {},
+      "order": 9,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "localized_name": "VAE",
+          "name": "VAE",
+          "type": "VAE",
+          "links": [
+            2
+          ]
+        }
+      ],
+      "title": "Load VAE",
+      "properties": {
+        "Node name for S&R": "VAELoader",
+        "cnr_id": "comfy-core"
+      },
+      "widgets_values": [
+        "minimax_h3_audio_vae_fp32.safetensors"
+      ],
+      "widgets_values_named": {
+        "vae_name": "minimax_h3_audio_vae_fp32.safetensors"
+      }
+    },
+    {
+      "id": 11,
+      "type": "MiniMaxH3ChunkFeedForwardT8Advanced",
+      "pos": [
+        900,
+        300
+      ],
+      "size": [
+        460.0025390625,
+        194
+      ],
+      "flags": {},
+      "order": 10,
+      "mode": 0,
+      "showAdvanced": null,
+      "inputs": [
+        {
+          "color_off": null,
+          "color_on": null,
+          "dir": null,
+          "label": null,
+          "localized_name": "model",
+          "locked": null,
+          "name": "model",
+          "nameLocked": null,
+          "removable": null,
+          "shape": null,
+          "type": "MODEL",
+          "pos": null,
+          "link": 11
+        },
+        {
+          "color_off": null,
+          "color_on": null,
+          "dir": null,
+          "label": null,
+          "localized_name": "chunks",
+          "locked": null,
+          "name": "chunks",
+          "nameLocked": null,
+          "removable": null,
+          "shape": null,
+          "type": "INT",
+          "widget": {
+            "name": "chunks"
+          },
+          "link": null
+        },
+        {
+          "color_off": null,
+          "color_on": null,
+          "dir": null,
+          "label": null,
+          "localized_name": "seq_threshold",
+          "locked": null,
+          "name": "seq_threshold",
+          "nameLocked": null,
+          "removable": null,
+          "shape": null,
+          "type": "INT",
+          "widget": {
+            "name": "seq_threshold"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "color_off": null,
+          "color_on": null,
+          "dir": null,
+          "label": null,
+          "localized_name": "model",
+          "locked": null,
+          "name": "model",
+          "nameLocked": null,
+          "removable": null,
+          "shape": null,
+          "type": "MODEL",
+          "pos": null,
+          "slot_index": null,
+          "links": [
+            6
+          ]
+        },
+        {
+          "color_off": null,
+          "color_on": null,
+          "dir": null,
+          "label": null,
+          "localized_name": "report_json",
+          "locked": null,
+          "name": "report_json",
+          "nameLocked": null,
+          "removable": null,
+          "shape": null,
+          "type": "STRING",
+          "pos": null,
+          "slot_index": null,
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "MiniMaxH3ChunkFeedForwardT8Advanced",
+        "cnr_id": "minimax-h3-audio-t8"
+      },
+      "widgets_values": [
+        8,
+        256
+      ],
+      "widgets_values_named": {
+        "chunks": 8,
+        "seq_threshold": 256
+      }
+    },
+    {
+      "id": 12,
+      "type": "MarkdownNote",
+      "pos": [
+        1820,
+        0
+      ],
+      "size": [
+        630,
+        1000
+      ],
+      "flags": {},
+      "order": 11,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "title": "使用说明 / Read first",
+      "properties": {},
+      "widgets_values": [
+        "## 拖动定位 + 第三槽参考图\n用 24 fps 恒定帧率的原片和一张参考图。支持横竖片及 90° 倍数的旋转标记；请核对预览方向。在 Plan 拖动原片或填边距。只接第三槽也使用 <Picture 1>。参考影响生成区，不替换视频。\n\n改提示、参考或源后请用新的 run_name。成片用 preserve_source；像素相同仅指有损编码前的保留区。"
+      ],
+      "widgets_values_named": {
+        "text": "## 拖动定位 + 第三槽参考图\n用 24 fps 恒定帧率的原片和一张参考图。支持横竖片及 90° 倍数的旋转标记；请核对预览方向。在 Plan 拖动原片或填边距。只接第三槽也使用 <Picture 1>。参考影响生成区，不替换视频。\n\n改提示、参考或源后请用新的 run_name。成片用 preserve_source；像素相同仅指有损编码前的保留区。"
+      },
+      "color": "#432",
+      "bgcolor": "#653"
+    },
+    {
+      "id": 13,
+      "type": "LoadImage",
+      "title": "第三槽 · 实际第一张参考图",
+      "pos": [
+        1820,
+        530
+      ],
+      "size": [
+        385,
+        410
+      ],
+      "order": 12,
+      "mode": 0,
+      "flags": {},
+      "properties": {
+        "Node name for S&R": "LoadImage"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "slot_index": 0,
+          "links": [
+            12
+          ]
+        },
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "slot_index": 1,
+          "links": []
+        }
+      ],
+      "widgets_values": [
+        "room_reference.png",
+        "image"
+      ]
+    }
+  ],
+  "links": [
+    [
+      1,
+      1,
+      0,
+      2,
+      0,
+      "VIDEO"
+    ],
+    [
+      2,
+      10,
+      0,
+      3,
+      3,
+      "VAE"
+    ],
+    [
+      3,
+      7,
+      0,
+      3,
+      1,
+      "CLIP"
+    ],
+    [
+      4,
+      2,
+      0,
+      3,
+      0,
+      "T8_H3_OUTPAINT_PLAN"
+    ],
+    [
+      5,
+      6,
+      0,
+      3,
+      2,
+      "VAE"
+    ],
+    [
+      6,
+      11,
+      0,
+      4,
+      0,
+      "MODEL"
+    ],
+    [
+      7,
+      3,
+      0,
+      4,
+      1,
+      "T8_H3_OUTPAINT_PREPARED"
+    ],
+    [
+      8,
+      4,
+      0,
+      5,
+      0,
+      "T8_H3_OUTPAINT_SAMPLED"
+    ],
+    [
+      9,
+      6,
+      0,
+      5,
+      1,
+      "VAE"
+    ],
+    [
+      10,
+      8,
+      0,
+      9,
+      0,
+      "MODEL"
+    ],
+    [
+      11,
+      9,
+      0,
+      11,
+      0,
+      "MODEL"
+    ],
+    [
+      12,
+      13,
+      0,
+      3,
+      6,
+      "IMAGE"
+    ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.55,
+      "offset": [
+        45,
+        90
+      ]
+    }
+  },
+  "version": 0.4
+}

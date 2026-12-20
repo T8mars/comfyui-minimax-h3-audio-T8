@@ -156,3 +156,61 @@ def test_mid_sample_model_mutation_cannot_commit_a_window(tmp_path):
     import json
     state = json.loads((tmp_path / "sampling/outpaint_windows.json").read_text())
     assert state["status"] == "interrupted" and state["committed"] == []
+
+
+def test_reference_slot_3_binds_first_picture_and_never_replaces_source(tmp_path):
+    from helpers import FakeVideoVAE
+    from h3_audio_t8_pkg.video_outpaint_sampling import _condition
+    from h3_audio_t8_pkg.video_outpaint_conditioning import OutpaintConditioningProvider
+    class Clip(TinyClip):
+        def tokenize(self, text, *, minimax_ref_items):
+            self.items = minimax_ref_items
+            return text
+    clip, vae = Clip(), FakeVideoVAE()
+    rgb = torch.rand(1,512,896,3)
+    plan = _plan()
+    provider = prepare_outpaint_conditioning(clip, "outpaint <Picture 1>", plan, tmp_path,
+        reference_images=(None,None,rgb), video_vae=vae, reference_megapixels=.15)
+    assert len(vae.encode_calls)==1
+    value = vae.encode_calls[0]
+    assert value is clip.items[0]["data"] and value.shape[1]*value.shape[2] <= 150000
+    item, = provider.data["references"]
+    assert item["native"]=="<Picture 1>" and item["slot"]==3
+    reopened = OutpaintConditioningProvider(tmp_path,plan)
+    assert reopened.plan == plan
+    metadata = _condition(reopened(0,0), torch.rand(1,24,2,4,4),torch.rand(1,32,2,8))[0][1]
+    assert metadata["minimax_refs"][0]["latent"].shape[-2:] == (item["height"]//16,item["width"]//16)
+    assert len(metadata["minimax_keyframes"]) == 1
+    with pytest.raises(ValueError,match="differ"):
+        prepare_outpaint_conditioning(clip,"outpaint <Picture 1>",plan,tmp_path,
+            reference_images=(None,None,1-rgb),video_vae=vae,reference_megapixels=.15)
+    assert reopened.verify()==provider.verify()
+
+
+def test_cancel_while_encoding_last_prompt_never_publishes(tmp_path):
+    clip = TinyClip()
+
+    def stop():
+        if len(clip.calls) == 2:
+            raise RuntimeError("stop after CLIP")
+
+    with pytest.raises(RuntimeError, match="stop after CLIP"):
+        prepare_outpaint_conditioning(clip, "scene", _plan(), tmp_path, interrupt_check=stop)
+    assert not (tmp_path / "outpaint_conditioning.json").exists()
+    assert prepare_outpaint_conditioning(TinyClip(), "scene", _plan(), tmp_path).verify()
+
+
+def test_node_progress_spans_resumed_source_and_mux(monkeypatch):
+    from h3_audio_t8_pkg import nodes_video_outpaint as nodes
+    values = []
+    monkeypatch.setattr(nodes.comfy.utils, "ProgressBar",
+                        lambda total: SimpleNamespace(update_absolute=values.append))
+    row = dict(chunks_done=3, chunks_total=4)
+    progress = nodes._stage_progress(_plan())
+    progress(dict(stage="source_video_encode", **row))
+    progress(dict(stage="source_audio_encode", **row))
+    progress(dict(stage="encode_outpaint_prompt", shot=1))
+    compose = nodes._stage_progress(_plan())
+    compose(dict(stage="decode_compose_encode", frames_written=32, total_frames=32))
+    compose(dict(stage="mux_and_verify"))
+    assert values == [450, 750, 999, 900, 950]

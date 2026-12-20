@@ -328,3 +328,13 @@ html:has([data-workbench="parallel"]),body:has([data-workbench="parallel"]){heig
 .w-caption-words [data-word-original],.w-caption-words [data-word-reference]{overflow-wrap:anywhere;color:#bad3e9}
 .w-caption-words [data-word-translation],.w-caption-words [data-word-text]{width:100%}
 .w-caption-words [data-word-translations] li{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem;margin:.35rem 0}
+
+#t8-obsidian-lab[data-workbench] .w-compare-tools{min-width:0;border:1px solid #465059;margin:10px 0;padding:10px;border-radius:8px}
+#t8-obsidian-lab[data-workbench] .w-compare-tools .o-row{flex-wrap:wrap;margin:6px 0;gap:10px}
+#t8-obsidian-lab[data-workbench] .w-compare-tools input{max-width:100%}
+#t8-obsidian-lab[data-workbench] .w-compare-tools [data-compare-note]{width:min(410px,58vw)}
+#t8-obsidian-lab[data-workbench] .w-compare-videos.w-wipe{position:relative;grid-template-columns:minmax(0,1fr);gap:0}
+#t8-obsidian-lab[data-workbench] .w-compare-videos.w-wipe figure{grid-area:1/1}
+#t8-obsidian-lab[data-workbench] .w-compare-videos.w-wipe figcaption{display:none}
+#t8-obsidian-lab[data-workbench] .w-compare-videos.w-wipe figure+figure{pointer-events:none;clip-path:inset(0 0 0 var(--wipe))}
+#t8-obsidian-lab[data-workbench] .w-compare-videos.w-wipe::after{content:"";position:absolute;inset:0 auto 0 var(--wipe);width:2px;transform:translateX(-1px);background:#ffdc9e;pointer-events:none}

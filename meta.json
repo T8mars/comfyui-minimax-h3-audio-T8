@@ -1,4 +1,20 @@
 {
+  "j20_audio_development": {
+    "nodes": [
+      "MiniMaxH3StereoFoldT8",
+      "MiniMaxH3AudioSpansT8",
+      "MiniMaxH3SpanMasterT8"
+    ],
+    "preserved_registered_prefix": 846,
+    "registered_nodes": 849,
+    "status": "experimental_opt_in",
+    "workflow_folder": "examples/workflows/111-j20",
+    "guide": "docs/RELEASE_1.112.0.md",
+    "release_version": "1.112.0",
+    "human_quality_accepted": true,
+    "acceptance_scope": "Only the reviewed 5 s audio spans and 2 s reference outpaint clips at 24 fps.",
+    "published": true
+  },
   "moback_turbo_development": {
     "status": "experimental_opt_in",
     "nodes": [
@@ -1640,7 +1656,7 @@
     ]
   },
   "name": "minimax-h3-audio-T8",
-  "version": "1.111.1",
+  "version": "1.112.0",
   "release_1_79_0": {
     "scope": "Dual-MODEL4+learned-upscale+4, KJ/Sol integration, official regular Topaz upscaling, R1 reliability, VDN upstream override coexistence",
     "qualification": "Reviewed two-segment8s prefix-lock sample accepted; old workflow defaults preserved.177 targetedCPU and62 VDN/Core checks passed; no GPU rerun for override gate removal.",

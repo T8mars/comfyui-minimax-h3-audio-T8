@@ -985,19 +985,19 @@ def _admission_issues(site, entry, root, routes, live_ids):
 def reviewed_dec09_reference_scope_sites(root, sites, successor):
     """D02 changes default route selection, not the set or wiring of samplers.
 
-    Reversing the one assignment and two route-variable references gives the
-    previous whole-module AST. Pin both full builder identities; neither the
-    community manifest's recalculated file SHA nor this receipt admits any
-    other builder or any further change to the sampled route.
+    The v1.111.1 D02 builder (94e44fdaecc1) now also reports the selected
+    header and scheduled row identities. The J20 reference scope adds paired
+    audio mute and voice-only visibility. Pin these two exact reviewed inputs;
+    no sampler, solver or step schedule is added or removed.
     """
     scope = Path(root) / "h3_t8/director_reference_scope.py"
     if successor is None or not scope.is_file():
         return sites
-    if scope.is_symlink() or hashlib.sha256(scope.read_bytes()).hexdigest() != "89c869e4f944c0cf9405d37367a37c6f085b3b9cc81a0a30c523a704358b9f0f":
+    if scope.is_symlink() or hashlib.sha256(scope.read_bytes()).hexdigest() != "2abd6768fdd05b699bb265ee6900ce442213f2123d358816c19348cb2eb6570a":
         raise ValueError("D02 reviewed reference scope source changed")
     base = ("h3_t8/director_generation.py", "build_director_generation_prompt",
             "<director_graph_builder>", "c42e6bae72a9c557c19c7dc70a6dcb8f42569adfab948b4baf4e70a766c8099a")
-    reviewed = "94e44fdaecc1c34b320adb66c63262206607210658960da4d856c15f40e52ceb"
+    reviewed = "b1264697f2767584f4750acffc2553196702d8dd7d6b302dde8d2217c9128604"
     if sum(_key(row) == base for row in sites) != 1:
         raise ValueError("D02 must inherit the exact previous Director builder")
     return [{**row, "call_sha256": reviewed} if _key(row) == base else row for row in sites]

@@ -25,6 +25,7 @@ def bundle_fixture(tmp_path, *, draft_flags=None, scoped=False):
     project['assets'] = [media]
     project['doc']['sharedRefs'] = [media['id']]
     first = project['doc']['shots'][0]
+    first["castBindings"] = [dict(name="林",appearance="on_camera",face=media["id"],voice=None,prop=None,wardrobe=None)]
     first.update(mode='refs', refs=[media['id']], tray=[media['id']], selected=media['id'],
                  simplePrompt='@image1 微笑', seed=0, filmTrim={'in_frame': 2, 'out_frame': 10})
     first['events'] = [{'id': str(uuid.uuid4()), 'start': 0, 'end': 1, 'text': '保留未激活草稿 @image1'}]
@@ -74,6 +75,7 @@ def test_bundle_migrates_real_media_into_fresh_store_without_overwriting_origina
     saved = target.load(new_id)
     assert saved['id'] != project['id']
     assert saved['assets'][0]['id'] != project['assets'][0]['id']
+    assert saved['doc']['shots'][0]['castBindings'][0]['face'] == saved['assets'][0]['id']
     first = saved['doc']['shots'][0]
     assert first['id'] != project['current'] and first['simplePrompt'] == '@image1 微笑' and first['seed'] == 0
     assert first['refs'] == saved['doc']['sharedRefs'] == [saved['assets'][0]['id']]

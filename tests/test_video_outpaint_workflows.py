@@ -28,7 +28,10 @@ def test_independent_frontend_is_deterministic_and_preserves_native_noise_color_
     nodes = {node["type"]: node for node in first["nodes"]}
     assert nodes[STAGES[2]]["widgets_values"] == [20260808, "fixed", 20, False, "t8.outpaint.native_cpu_noise/v1"]
     assert nodes[STAGES[3]]["widgets_values"] == ["outpaint", True, False, "joint_decode"]
-    assert {i["name"] for i in nodes[STAGES[1]]["inputs"]} == {"plan", "clip", "video_vae", "audio_vae"}
+    ports = nodes[STAGES[1]]["inputs"]
+    assert [p["name"] for p in ports] == [
+        "plan", "clip", "video_vae", "audio_vae", "ref_image_1", "ref_image_2", "ref_image_3"]
+    assert all(p["type"] == "IMAGE" and not p.get("link") for p in ports[4:])
     assert "SaveVideo" not in nodes and "MarkdownNote" in nodes
     assert not any("widget" in i for node in first["nodes"] for i in node["inputs"])
     assert execution_signature(first)

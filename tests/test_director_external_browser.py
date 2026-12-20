@@ -76,7 +76,7 @@ def actual_browser(external_route):
             observed.append(('POST', path, deepcopy(body)))
             path = path.removeprefix('/api').removeprefix(director_routes.PREFIX)
             api_path = director_routes.PREFIX + path
-            if api_path in handlers and path.endswith(('/external-takes', '/films/prepare', '/conversion-preview')):
+            if api_path in handlers and path.endswith(('/external-takes', '/films/prepare', '/conversion-preview', '/conversion-reference', '/reshoot-plan')):
                 code, result = dispatch(handlers[api_path], body)
                 return self.reply(result, code)
             if path.startswith('/external-takes/') and path.endswith('/withdraw'):
@@ -277,3 +277,37 @@ def test_actual_ui_converts_after_preview_and_withdraws_without_mutation(externa
         assert store.load(before['id'])==before and page.evaluate(DRAFT)==before
         assert not director_routes.director_project_results(store,before['id'],output_root=output)['results']
         assert len(list(output.rglob('*.mp4')))==1 and source.read_bytes()==source_bytes
+
+
+def test_ui_new_reference_preserves_original_clip_no_take_or_queue(external_route):
+    from test_director_external_convert import _camera_project
+    camera = _camera_project(external_route, True)
+    store, _, source, original, _ = camera
+    before = source.read_bytes()
+    with actual_browser(camera) as (page, observed, errors):
+        open_registration(page)
+        page.locator('[data-service="preview-external-conversion"]').click()
+        page.locator('[data-normalize-rotation]').select_option('apply')
+        page.locator('[data-normalize-audio]').select_option('2')
+        page.locator('[data-service="copy-normalized-reference"]').click()
+        expect(page.locator('[data-external-label]')).not_to_be_visible(timeout=20000)
+        edited = page.evaluate(DRAFT)
+        shot = edited['doc']['shots'][0]
+        assert len(shot['tray']) == 2 and shot['tray'][0] == original['asset_id']
+        assert shot['selected'] == shot['tray'][1] and not shot['refs']
+        assert store.asset(shot['selected'],verify=True)['has_audio']
+        assert not [p for m,p,_ in observed if m=='POST' and p.endswith(('/external-takes','/prompt'))]
+        assert not errors
+        assert source.read_bytes() == before
+
+
+def test_reshoot_preview_reads_actual_project_and_never_queues(external_route):
+    with actual_browser(external_route) as (page, observed, errors):
+        page.locator('[data-service="reshoot-preview"]').evaluate('b=>b.click()')
+        expect(page.locator('[data-reshoot-id]').first).to_be_visible(timeout=15000)
+        expect(page.locator('[data-service="reshoot-verify"]')).to_be_visible()
+        assert any(path.endswith('/reshoot-plan') for _,path,_ in observed)
+        page.locator('[data-dialog]').evaluate('d=>d.close()')
+        page.route("**/reshoot-plan", lambda route: route.abort())
+        page.locator('[data-service="reshoot-preview"]').evaluate('b=>b.click()')
+        expect(page.locator('[data-reshoot-wait]')).not_to_be_visible(timeout=15000)

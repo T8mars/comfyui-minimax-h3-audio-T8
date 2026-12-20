@@ -107,3 +107,17 @@ def test_loader_report_preserves_unknown_data_as_warning_and_zero_strength(tmp_p
     assert report["mapping_diagnostics"]["converted_unmapped_keys"] == ["custom.new_kind"]
     assert any("zero" in warning for warning in report["warnings"])
     assert output.attachments["t8_h3_lora_compat_report"]["full_algorithm_verified"] is False
+
+
+def test_j20_mixed_adaln_projection_shapes_are_hints_only(tmp_path):
+    from safetensors.torch import save_file
+    import torch
+    path = tmp_path / "plain.safetensors"
+    save_file({"blocks.0.adaln_proj.linear.weight":torch.zeros(3,8,dtype=torch.bfloat16),
+               "blocks.1.adaln_proj.linear.weight":torch.zeros(3,2688),
+               "other.weight":torch.zeros(3,8)},str(path),metadata={"merged_adapters":"pika_h3_flex_v1"})
+    report = inspect_h3_weight_file(path)
+    assert report["dtype_counts"] == {"BF16":1,"F32":2}
+    assert {r["input_width"] for r in report["adaln_projections"]} == {8,2688}
+    assert report["merged_acceleration"]["declared"] and not report["merged_acceleration"]["verified"]
+    assert report["bytes_read"] < path.stat().st_size and not report["tensor_values_loaded"]

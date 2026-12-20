@@ -29,8 +29,13 @@ class PreviewSettings:
     frames: int = 12
     fps: int = 12
     jpeg_quality: int = 75
+    inspection: str = "prefix"
+    seam_frame: int = 0
 
     def validate(self):
+        if (self.inspection not in {"prefix", "start_middle_end", "seam"} or
+                type(self.seam_frame) is not int or self.seam_frame < 0):
+            raise ValueError("Invalid sampling inspection or seam position")
         if self.phase not in {'low', 'high', 'all'} or self.latent_prefix not in {2, 7, 12}:
             raise ValueError('Invalid preview phase/prefix')
         bounds = ((self.update_every_steps, 1, 1000), (self.min_interval_ms, 0, 60000),
@@ -77,6 +82,71 @@ def bounded_prefix(video, settings):
     return value, dict(latent_prefix=prefix, original_video_shape=list(video.shape),
         observer_shape=list(value.shape), spatially_resampled=(nh, nw) != (h, w),
         coverage='contiguous first temporal prefix, not the full clip', approximate=True)
+
+
+def _clock(token):
+    cycles, remainder = divmod(token, 5)
+    return 17*cycles + (1+4*(remainder-1) if remainder else 0)
+
+
+def inspection_frames(video, decoder, settings):
+    """Decode separate, 5-token-aligned snippets, never concatenate distant latents.
+
+    Pixel-frame positions are local to the actual observed window. They are
+    not promised as final delivery indices after stitching or trimming.
+    """
+    count = video.size(2)
+    if not count:
+        raise ValueError("Empty preview timeline")
+    end = _clock(count)
+    if settings.inspection == "seam":
+        if settings.seam_frame >= end:
+            raise ValueError("指定接缝超出本采样窗口，未改用其它位置")
+        targets = [settings.seam_frame+delta for delta in (-1,0,1)
+                   if 0 <= settings.seam_frame+delta < end]
+        if settings.frames == 1:
+            targets = [settings.seam_frame]
+    else:
+        targets = sorted({0,end//2,end-1})
+    if len(targets)>settings.frames:
+        targets = [targets[0],targets[-1]] if settings.frames==2 else targets[:1]
+    temporal = getattr(decoder, "family", None) != "independent_2d_latent_frames"
+    n = min(count, settings.latent_prefix)
+    n = 1 if n == 1 else 2 + (n-2)//5*5
+    start_max = (count-n)//5*5
+    groups = {}
+    for target in targets:
+        center = (target-_clock(n)/2)/17
+        start = min(start_max, max(0, round(center)*5))
+        groups.setdefault(start, []).append(target)
+    pictures, numbers, spans, actual = [], [], [], []
+    for start, choices in sorted(groups.items()):
+        _check()
+        prefix, info = bounded_prefix(video[:,:,start:start+n], settings)
+        images = decoder.decode(prefix)
+        _check()
+        if not len(images):
+            raise ValueError("Preview decoder returned no frames")
+        spans.append([start,start+n])
+        for target in choices:
+            relative = target-_clock(start)
+            if temporal:
+                idx = min(len(images)-1, _clock(n)-1, max(0,relative))
+                number = _clock(start)+idx
+            else:
+                idx = min(range(min(n,len(images))), key=lambda j:abs(_clock(j)-relative))
+                number = start+idx
+            if number not in numbers:
+                numbers.append(number)
+                actual.append(target)
+                pictures.append(images[idx].clone())
+        del prefix, images
+    frames, _ = _jpeg_frames(torch.stack(pictures), settings, (video.shape[-1], video.shape[-2]))
+    info.update(coverage="independent bounded inspection windows, not continuous video",
+                inspection=settings.inspection, latent_windows=spans,
+                requested_local_frames=targets, frame_index_unit="frame_24fps" if temporal else "latent",
+                sampled_targets=actual, index_scope="sampling_window_zero_based")
+    return frames, numbers, info
 
 
 class TinyDecoder:
@@ -202,8 +272,8 @@ class TAEH3PreviewWrapper:
 
         if phase not in {'unidentified', settings.phase} and settings.phase != 'all':
             return executor(*args, **kwargs)
-        emit('start', active=True, fps=settings.fps,
-             note='Approximate contiguous-prefix x0 preview; not final VAE/audio/media. Unidentified stage is not assumedLOW.')
+        emit('start', active=True, fps=settings.fps if settings.inspection == 'prefix' else 1, inspection=settings.inspection,
+             note='Approximate bounded x0 preview; not final VAE/audio/media. Unidentified stage is not assumedLOW.')
         original = args[5] if len(args) > 5 else kwargs.get('callback')
 
         def observe(step, prediction, state, total):
@@ -215,24 +285,32 @@ class TAEH3PreviewWrapper:
             _check()
             now = time.monotonic()
             final = step + 1 == total
-            if stopped or (not final and (step % settings.update_every_steps or (now-last)*1000 < settings.min_interval_ms)):
+            interval = settings.min_interval_ms if settings.inspection == "prefix" else max(500,settings.min_interval_ms)
+            if stopped or (not final and (step % settings.update_every_steps or (now-last)*1000 < interval)):
                 return
             try:
                 video = video_prediction(prediction, shapes)
-                prefix, info = bounded_prefix(video, settings)
                 _check()
                 if decoder is None:
-                    decoder = TinyDecoder(settings.model_path, video.device)
-                images = decoder.decode(prefix)
-                _check()
-                frames, indices = _jpeg_frames(images, settings, (video.shape[-1], video.shape[-2]))
+                    # Load CPU layers without advancing the caller's random stream.
+                    with torch.random.fork_rng(devices=[]):
+                        decoder = TinyDecoder(settings.model_path, video.device)
+                if settings.inspection == 'prefix':
+                    prefix, info = bounded_prefix(video, settings)
+                    images = decoder.decode(prefix)
+                    _check()
+                    frames, indices = _jpeg_frames(images, settings, (video.shape[-1], video.shape[-2]))
+                    decoded_length = len(images)
+                else:
+                    frames, indices, info = inspection_frames(video, decoder, settings)
+                    decoded_length = None
                 _check()
                 family = getattr(decoder, 'family', 'temporal_taehv')
                 two_dimensional = family == 'independent_2d_latent_frames'
-                if two_dimensional:
+                if two_dimensional and settings.inspection == 'prefix':
                     info['coverage'] = 'independent latent frames in the first prefix, not reconstructed pixel-frame timing'
                 emit('frames', frames=frames, decoded_frame_indices=indices,
-                     decoded_prefix_frames=len(images), source_prefix_fps=None if two_dimensional else 24,
+                     decoded_prefix_frames=decoded_length, source_prefix_fps=None if two_dimensional or decoded_length is None else 24,
                      decoder_family=family,
                      decoded_latent_frame_indices=indices if two_dimensional else None,
                      display_aspect_restored=True, source_aspect=[video.shape[-1], video.shape[-2]],

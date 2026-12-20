@@ -516,8 +516,14 @@ class _MoBackExtension(_MotionReferenceSteerExtension):
         return [*(await super().get_node_list()), *NODES]
 
 
+class _AudioSpansExtension(_MoBackExtension):
+    async def get_node_list(self):
+        from .h3_t8.nodes_audio_spans import NODES
+        return [*(await super().get_node_list()), *NODES]
+
+
 def comfy_entrypoint():
-    return _MoBackExtension()
+    return _AudioSpansExtension()
 
 
 WEB_DIRECTORY = "./web"

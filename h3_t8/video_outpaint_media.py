@@ -124,7 +124,9 @@ def inspect_outpaint_source(source_video, *, interrupt_check=None):
         raise ValueError("current outpaint file route requires 24fps CFR; no implicit retiming")
     if path != checked_path or initial_sha != _sha256_file(path):
         raise ValueError("source file changed during inspection")
+    rotation = info.get("ffprobe", {}).get("rotation", 0)
     return _seal({
+        **({"rotation": rotation} if rotation else {}),
         "schema": SCHEMA, "path": str(path), "sha256": initial_sha, "bytes": path.stat().st_size,
         "width": info["width"], "height": info["height"], "frames": info["frame_count"], "fps": "24/1",
         "cfr": info["cfr"], "sdr": info["sdr"], "audio_packets": info["audio_packets"],
@@ -139,7 +141,8 @@ def validate_outpaint_source(inspection, plan):
     if data.get("schema") != SCHEMA or _seal(data)["inspection_sha256"] != digest:
         raise ValueError("source inspection integrity mismatch")
     checked = validate_outpaint_plan(plan)
-    if any(data.get(key) != value for key, value in checked["source"].items()):
+    if (data.get("rotation", 0) != checked["source"].get("rotation", 0)
+            or any(data.get(key) != value for key, value in checked["source"].items())):
         raise ValueError("source inspection does not match the outpaint plan")
     path = Path(data["path"]).resolve(strict=True)
     if not path.is_file() or path.stat().st_size != data["bytes"] or _sha256_file(path) != data["sha256"]:

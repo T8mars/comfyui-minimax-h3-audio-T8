@@ -35,10 +35,15 @@ app.registerExtension({
             const animate = () => {
                 stopTimer();
                 if (!frames.length) return;
-                image.src = frames[index % frames.length];
+                const display = () => {
+                    image.src = frames[index % frames.length];
+                    image.title = current?.positions?.[index] == null ? "" : "窗口内"+current.unit+" "+current.positions[index];
+                    image.alt = image.title || "采样预览";
+                };
+                display();
                 if (!paused && frames.length > 1) timer = setInterval(() => {
                     index = (index + 1) % frames.length;
-                    image.src = frames[index];
+                    display();
                 }, 1000 / Math.max(1, Math.min(24, current?.fps ?? 12)));
             };
             const matches = (bound) => !disposed && current?.prompt === bound.prompt && current?.run === bound.run;
@@ -52,15 +57,19 @@ app.registerExtension({
                     current = { epoch, sequence: d.sequence, prompt: d.prompt_id, run: d.run_id, fps: d.fps, phase: d.phase, active: true };
                     frames = []; index = 0; stopTimer(); image.removeAttribute("src");
                     cancel.disabled = false;
-                    status.textContent = `阶段：${d.phase}；请求：${d.prompt_id}\n开头连续片段近似预览；不是最终画质／声音。`;
+                    status.textContent = `阶段：${d.phase}；请求：${d.prompt_id}\n${d.inspection&&d.inspection!=="prefix"?"局部抽查":"开头连续片段"}近似预览；不是最终画质／声音。`;
                     return;
                 }
                 if (!current || d.prompt_id !== current.prompt || d.run_id !== current.run || epoch !== current.epoch || d.sequence <= current.sequence) return;
                 current.sequence = d.sequence;
                 if (d.kind === "frames") {
                     if (!Array.isArray(d.frames) || d.frames.length > 24 || !d.frames.every(f => typeof f === "string" && f.startsWith("data:image/jpeg;base64,") && f.length < 1500000) || d.frames.reduce((sum, f) => sum + f.length, 0) > 1500000) return;
+                    current.positions = Array.isArray(d.decoded_frame_indices)?d.decoded_frame_indices:null;
+                    current.unit = d.decoder_family === 'independent_2d_latent_frames'?'潜帧':'帧';
                     frames = d.frames; index = 0; animate();
-                    const coverage = d.decoder_family === "independent_2d_latent_frames"
+                    const coverage = d.inspection && current.positions
+                        ? `${d.inspection==='seam'?'接缝':'首中尾'}抽查 · 窗口内${current.unit}号（从 0 开始）${current.positions.join(' / ')}；独立解码，不是连续成片。`
+                        : d.decoder_family === "independent_2d_latent_frames"
                         ? `2D逐潜帧预览：开头 ${d.decoded_prefix_frames} 张；不是连续24fps视频，播放速度不是源时间。`
                         : `时序TAEH3：仅开头 ${d.decoded_prefix_frames} 帧（原生24fps）。`;
                     status.textContent = `阶段：${d.phase}；实际步 ${d.step}/${d.steps}${d.global_step != null ? `；本段累计步 ${d.global_step}/${d.global_total}` : ""}\n${coverage} 预览播放${current.fps}fps；可能缩小，不代表最终细节。\n请求：${current.prompt}`;

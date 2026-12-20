@@ -176,10 +176,14 @@ class SequentialOutpaintFrameReader:
                 frame = next(self.iterator)
             except StopIteration as error:
                 raise ValueError("source ended before the planned frame range") from error
-            if (frame.width, frame.height) != (source["width"], source["height"]):
+            turns = source.get("rotation", 0) // 90
+            display_size = (frame.height, frame.width) if turns % 2 else (frame.width, frame.height)
+            if display_size != (source["width"], source["height"]):
                 raise ValueError("source geometry changed during preparation")
             if self.next_frame >= start:
                 pixels = torch.from_numpy(frame.to_ndarray(format="rgb24"))
+                if turns:
+                    pixels = torch.rot90(pixels, turns, dims=(0, 1)).contiguous()
                 self.last = pixels
                 frames.append(pixels)
             self.next_frame += 1

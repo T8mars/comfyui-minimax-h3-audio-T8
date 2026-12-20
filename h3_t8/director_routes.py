@@ -834,6 +834,35 @@ def register_director_routes():
         return web.json_response({"schema": "t8.director.batch_features.v1", "selection_version": 2,
                                   "preview_take_protocol": 1})
 
+    def _reshoot_plan(store, project, verify):
+        import folder_paths
+        from .director_reshoot import plan
+
+        project = validate_project(project)
+        output = folder_paths.get_output_directory()
+        ids = [row["id"] for row in project["doc"]["shots"]]
+        records = director_project_results(store, project["id"], shot_ids=ids, output_root=output)
+        seeds = {row["id"]: row.get("seed", 26091901) for row in project["doc"]["shots"]}
+
+        def build(sid):
+            return build_director_generation_prompt({**project, "current": sid}, sid, store,
+                seed=exact_generation_seed(seeds[sid]))
+
+        return plan(project, records["results"], Path(output).resolve(), build,
+                    lambda rid: director_result_snapshot(store, project["id"], rid),
+                    _resolve_director_resource, verify)
+
+    @routes.post(PREFIX + "/reshoot-plan")
+    @guarded
+    async def reshoot_plan(request):
+        body = await request.json()
+        verify = body.get("verify_weights", False)
+        if type(verify) is not bool:
+            raise ValueError("权重核对选项无效")
+        async with _GENERATE_LOCK:
+            result = await asyncio.to_thread(_reshoot_plan, get_store(), body["project"], verify)
+        return web.json_response(result)
+
     @routes.post(PREFIX + "/batches")
     @guarded
     async def start_batch(request):
@@ -868,6 +897,16 @@ def register_director_routes():
                 if not same_request(existing):
                     raise ValueError("批次身份已用于不同的项目或生成配置")
                 return web.json_response({"id": existing["id"], "project_id": existing["project_id"], "fingerprint": existing["fingerprint"]})
+            if "reshoot_guard" in body:
+                guard = body["reshoot_guard"]
+                if not isinstance(guard, dict) or type(guard.get("verify_weights")) is not bool:
+                    raise ValueError("补拍预览凭据缺失，请重新预览")
+                plan = await asyncio.to_thread(_reshoot_plan, store, project, guard["verify_weights"])
+                ready = {r["shot_id"] for r in plan["rows"] if r["ready"]}
+                if (plan["plan_sha256"] != guard.get("plan_sha256")
+                        or not set(seeds) <= ready
+                        or any(seeds[s["id"]] != exact_generation_seed(s.get("seed", 26091901)) for s in shots)):
+                    raise ValueError("依赖或补拍范围已变化，请重新预览；未创建批次")
             prepared = []
             for shot in shots:
                 shot_project = {**project, "current": shot["id"]}
@@ -924,9 +963,12 @@ def register_director_routes():
             await asyncio.to_thread(
                 verify_resources, store, batch["resources"], _resolve_director_resource,
             )
+            from .director_batch import record_model_digests
+            attempt = attempt_generation(item, batch["project_id"])
+            record_model_digests(attempt, batch["resources"])
             result, code = await _submit_director_request_locked(
                 store, project, item["shot_id"], item["seed"],
-                item["request_id"], body.get("client_id"), built=attempt_generation(item, batch["project_id"]),
+                item["request_id"], body.get("client_id"), built=attempt,
             )
         return web.json_response({**result, "shot_id": item["shot_id"], "batch_id": batch["id"],
                                   "cursor": cursor}, status=code)
@@ -1579,10 +1621,20 @@ def register_director_routes():
     async def external_conversion_preview(request):
         from .director_external import conversion_preview
         body = await request.json()
-        if not isinstance(body, dict) or set(body) != {"project_id", "asset_id"}:
-            raise ValueError("转换预览只接收已保存项目和视频素材的身份。")
+        if not isinstance(body, dict) or set(body) - {"video_index"} != {"project_id", "asset_id"}:
+            raise ValueError("转换预览只接收已保存项目、视频素材及可选画轨索引。")
         return web.json_response(await asyncio.to_thread(
-            conversion_preview, get_store(), body["project_id"], body["asset_id"]))
+            conversion_preview, get_store(), body["project_id"], body["asset_id"], body.get("video_index")))
+
+    @routes.post(PREFIX + "/external-takes/conversion-reference")
+    @guarded
+    async def external_reference_copy(request):
+        from .director_external import conversion_reference
+        body = await request.json()
+        if not isinstance(body, dict) or set(body) != {"project_id", "asset_id", "conversion"}:
+            raise ValueError("另存参考副本需要已保存项目、视频素材及明确的转换选择。")
+        return web.json_response(await asyncio.to_thread(
+            conversion_reference, get_store(), body["project_id"], body["asset_id"], body["conversion"]))
 
     @routes.get(PREFIX + "/external-takes/{project_id}/{take_id}/frame-map")
     @guarded

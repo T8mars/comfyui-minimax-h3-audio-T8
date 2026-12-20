@@ -98,7 +98,9 @@ def prepare_outpaint_audio_cache(vae, inspection, plan, cache_root, *, stream_po
                                     replayed += 1
                                 if progress:
                                     progress({"stage": "source_audio_encode", "shot": shot, "start_token": start,
-                                              "new_chunks": new_chunks, "replayed_prefix_chunks": replayed})
+                                              "new_chunks": new_chunks, "replayed_prefix_chunks": replayed,
+                                              "chunks_done": committed + int(next_position is not None and (shot, start) == next_position[:2]),
+                                              "chunks_total": len(store.expected)})
         except BaseException as error:
             if store is not None:
                 store.mark_interrupted()

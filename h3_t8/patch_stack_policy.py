@@ -191,6 +191,80 @@ def _execution_selection(value):
         return result
 
 
+def bind_native_forward_dispatch(model, identity):
+    """Project only exact Core aliases and authenticated T8 methods into a live snapshot.
+
+    This does not change MODEL or permit portable cache reuse.
+    """
+    import inspect
+    from types import MethodType
+
+    # Core unpatch_model restores an inherited forward with set_attr. That
+    # leaves an instance alias of the SAME class method, not a new execution
+    # owner. Bind the actual class dispatch (including live code/defaults) on
+    # both sides, then normalize only that exact bound alias. Never omit a
+    # foreign method, different owner, hook, selected patch or class mutation.
+    # This is execution-local equivalence, not portable cache certification.
+    network = identity["execution_selection"]["network_execution"]
+    class_dispatch = {}
+    for module_path, module in model.model.named_modules():
+        native_forward = inspect.getattr_static(type(module), "forward")
+        class_dispatch[module_path] = _execution_selection({
+            "forward": native_forward, "code": getattr(native_forward, "__code__", None),
+            "defaults": getattr(native_forward, "__defaults__", None),
+            "kwdefaults": getattr(native_forward, "__kwdefaults__", None),
+        })
+        current = vars(module).get("forward")
+        if (type(current) is MethodType and current.__self__ is module
+                and current.__func__ is native_forward):
+            pre_hooks, hooks = module._forward_pre_hooks, module._forward_hooks
+            if pre_hooks or hooks:
+                network[module_path] = _execution_selection({
+                    "forward": None, "pre_hooks": pre_hooks, "hooks": hooks,
+                })
+            else:
+                network.pop(module_path, None)
+    identity["execution_selection"]["native_class_forward_dispatch"] = class_dispatch
+    # Core installs selected T8 memory forwards only when the network first
+    # loads. They are not a new user patch. Suppress only methods authenticated
+    # by this MODEL's own memory receipt, after checking the exact live bound
+    # method; every unknown forward or hook remains in the mutation snapshot.
+    from .h3_memory_advanced import inspect_t8_memory_composition
+    active_wrapper_keys = tuple(key for group in model.wrappers.values()
+                                for key, values in group.items() if values)
+    memory = inspect_t8_memory_composition(model, allowed_wrapper_keys=active_wrapper_keys)
+    if memory is not None:
+        modules = dict(model.model.named_modules())
+        network = identity["execution_selection"]["network_execution"]
+        for patch_path, expected_method in memory["methods"].items():
+            module_path = patch_path.removesuffix(".forward")
+            if module_path not in network:
+                continue
+            module = modules.get(module_path)
+            current = None if module is None else vars(module).get("forward")
+            native_forward = None if module is None else inspect.getattr_static(type(module), "forward")
+            native_pending = module is not None and (current is None or (
+                type(current) is MethodType and current.__self__ is module
+                and current.__func__ is native_forward))
+            installed = (isinstance(current, MethodType) and current.__self__ is module
+                         and current.__func__ is expected_method.__func__)
+            if not native_pending and not installed:
+                # A pre-existing user forward is not a sampling-time mutation.
+                # Preserve its exact snapshot; the before/after comparison below
+                # still detects real changes without certifying this selection.
+                identity.setdefault("unverified_memory_forwards", []).append(module_path)
+                continue
+            # Only the authenticated forward is derived from load-time
+            # installation. Live hooks remain execution inputs even here.
+            pre_hooks, hooks = module._forward_pre_hooks, module._forward_hooks
+            if pre_hooks or hooks:
+                network[module_path] = _execution_selection({
+                    "forward": None, "pre_hooks": pre_hooks, "hooks": hooks,
+                })
+            else:
+                network.pop(module_path)
+
+
 def model_identity_matches(expected, current):
     """Within-run check only: nonce remains in persisted cache keys."""
     if isinstance(expected, dict) and isinstance(current, dict):

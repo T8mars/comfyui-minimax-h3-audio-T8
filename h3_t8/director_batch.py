@@ -97,6 +97,32 @@ _MODEL_INPUTS = {
 }
 
 
+def model_selections(prompt):
+    """Yield all actually requested files, including rows in a shared hook loader."""
+    for node in prompt.values():
+        kind = node.get("class_type")
+        if kind == "MiniMaxH3AttachLoRAWindowsT8":
+            from .lora_windows import _active_rows
+            for row in _active_rows(json.loads(node["inputs"]["windows_json"])):
+                yield "loras", row["name"]
+        elif kind in _MODEL_INPUTS:
+            field, folder = _MODEL_INPUTS[kind]
+            name = node["inputs"][field]
+            if folder == "loras" and name == "disabled":
+                continue
+            yield folder, name
+
+
+def record_model_digests(plan, resources):
+    # Do not include local model paths in portable snapshots. Only list files
+    # in this shot, not every model used by other shots of the same batch.
+    models = resources["models"]
+    relevant = {f"{folder}:{name}" for folder, name in model_selections(plan["prompt"])}
+    if relevant and relevant.issubset(models) and isinstance(plan.get("report"), dict):
+        plan["report"]["selected_weight_sha256"] = {
+            key: models[key]["sha256"] for key in sorted(relevant)}
+
+
 def capture_resources(store, project, built, resolve_model, *, evidence_context=None):
     """Hash actual selected weight files and referenced assets once per batch.
 
@@ -105,12 +131,7 @@ def capture_resources(store, project, built, resolve_model, *, evidence_context=
     """
     models = {}
     for plan in built:
-        for node in plan["prompt"].values():
-            spec = _MODEL_INPUTS.get(node.get("class_type"))
-            if spec is None:
-                continue
-            field, folder = spec
-            name = node["inputs"][field]
+        for folder, name in model_selections(plan["prompt"]):
             key = f"{folder}:{name}"
             if key in models:
                 continue

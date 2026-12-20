@@ -286,6 +286,10 @@ def compose_sampled_outpaint(
                     source_mode=mode, source_reconstructed=True,
                     reconstructed_source_rgb_sha256=receipt.pop("pasted_rgb_sha256"))
             receipt["receipt_sha256"] = hashlib.sha256(canonical(receipt).encode()).hexdigest()
+            if progress:
+                progress({"stage": "mux_and_verify", "frames_written": delivered,
+                          "total_frames": checked["source"]["frames"]})
+            checkpoint()
             video, report = finalize_outpaint_file(temporary, inspection, checked, target,
                 interrupt_check=interrupt_check, pixel_receipt=receipt, source_mode=mode, delivery_metadata={
                     "color_match_enabled": color_match if preserve_source else False,

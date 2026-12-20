@@ -97,13 +97,18 @@ def _display(video):
     return int(angle), matrix
 
 
-def _source(path):
+def _source(path, video_index=None):
     _, ffprobe = _tools()
     streams = _probe(ffprobe, ["-show_streams"], path)["streams"]
     usable = [s for s in streams if s["codec_type"] == "video" and not s.get("disposition", {}).get("attached_pic", 0)]
-    if len(usable) != 1:
-        raise ValueError("转换要求唯一主画轨；请先明确另存选定视频轨。")
-    video = usable[0]
+    if not usable:
+        raise ValueError("原片没有可用的主画轨（封面不能作为主画面）。")
+    if video_index is not None and type(video_index) is not int:
+        raise ValueError("画轨索引必须是整数。")
+    video = usable[0] if video_index is None else next(
+        (s for s in usable if s["index"] == video_index), None)
+    if video is None:
+        raise ValueError("画轨不在当前原片中或是封面。")
     rotation, matrix = _display(video)
     sar_raw = video.get("sample_aspect_ratio")
     sar = Fraction(1) if sar_raw in (None, "N/A", "0:1") else Fraction(sar_raw.replace(":", "/"))
@@ -136,7 +141,13 @@ def _source(path):
     tracks = []
     for row in streams:
         if row["codec_type"] == "audio":
-            tracks.append({"index": row["index"], "codec": row.get("codec_name"), "channels": row.get("channels"),
+            duration = row.get("duration_ts")
+            logical = None
+            if duration not in (None, "N/A") and row.get("time_base") and row.get("sample_rate"):
+                samples = int(duration) * Fraction(row["time_base"]) * int(row["sample_rate"])
+                if samples >= 0 and samples.denominator == 1:
+                    logical = int(samples)
+            tracks.append({"presentation_samples": logical, "index": row["index"], "codec": row.get("codec_name"), "channels": row.get("channels"),
                            "layout": row.get("channel_layout"), "sample_rate": int(row.get("sample_rate") or 0),
                            "language": row.get("tags", {}).get("language"), "title": row.get("tags", {}).get("title"),
                            "reported_first_pts": row.get("start_pts"), "time_base": row.get("time_base")})
@@ -150,6 +161,12 @@ def _source(path):
               "width": vw, "height": vh, "sar": rational(sar), "rotation_degrees": rotation,
               "display_matrix": matrix, "pixel_format": video.get("pix_fmt"),
               "bit_depth": _depth(video), "colour": colour, "audio_tracks": tracks}
+    # Preserve the old preview identity for ordinary single-stream assets.
+    if len(usable) > 1:
+        detail["video_tracks"] = [
+            {"index": s["index"], "width": s.get("width"), "height": s.get("height"),
+             "codec": s.get("codec_name"), "title": s.get("tags", {}).get("title")}
+            for s in usable]
     return detail, pts, streams
 
 
@@ -183,10 +200,10 @@ def _audio_matches(source, streams, track, frames, fps):
             and not any(s.get("skip_samples") for s in packets[0].get("side_data_list", [])))
 
 
-def preview(path, expected_sha):
+def preview(path, expected_sha, video_index=None):
     if file_sha(path) != expected_sha:
         raise ValueError("原片身份已改变，请重新预览。")
-    meta, _, _ = _source(path)
+    meta, _, _ = _source(path) if video_index is None else _source(path, video_index)
     if file_sha(path) != expected_sha:
         raise ValueError("原片在预览期间改变，没有保存转换件。")
     data = _preview_data(meta, expected_sha)
@@ -195,7 +212,8 @@ def preview(path, expected_sha):
 
 
 def options(value):
-    if not isinstance(value, dict) or set(value) != {"source_sha256", "preview_sha256", "fps", "rotation", "audio_index"}:
+    if (not isinstance(value, dict) or set(value) - {"video_index", "mix_stereo", "input_layout"}
+            != {"source_sha256", "preview_sha256", "fps", "rotation", "audio_index"}):
         raise ValueError("请先预览，再明确帧率、旋转与音轨。")
     if any(not isinstance(value[k], str) or not re.fullmatch("[0-9a-f]{64}", value[k])
            for k in ("source_sha256", "preview_sha256")):
@@ -205,7 +223,39 @@ def options(value):
             (value["audio_index"] is not None and
              (type(value["audio_index"]) is not int or value["audio_index"] < 0))):
         raise ValueError("转换只使用明确选择的帧率、显示方向和音轨（或静音）。")
+    if "video_index" in value and (type(value["video_index"]) is not int or value["video_index"] < 0):
+        raise ValueError("请选择有效画轨。")
+    if type(value.get("mix_stereo", False)) is not bool:
+        raise ValueError("请明确是否下混为立体声。")
+    if "input_layout" in value and (not value.get("mix_stereo") or not isinstance(value["input_layout"], str)
+                                    or value["input_layout"] not in _LAYOUTS):
+        raise ValueError("请核对声道布局。")
     return dict(value)
+
+
+_LAYOUTS = {"3.0": 3, "4.0": 4, "quad": 4, "5.0": 5, "5.0(side)": 5,
+            "5.1": 6, "5.1(side)": 6, "7.0": 7, "7.1": 8}
+
+
+def _fold(track, selection):
+    if not selection.get("mix_stereo"):
+        return ""
+    if not track or track.get("channels", 0) not in _LAYOUTS.values():
+        raise ValueError("请选择多声道音轨后再下混。")
+    layout = track.get("layout")
+    declared = selection.get("input_layout")
+    if declared and layout not in (None, "", "unknown", declared):
+        raise ValueError("手选布局与源音轨标签不一致。")
+    layout = declared or layout
+    if _LAYOUTS.get(layout) != track["channels"]:
+        raise ValueError("声道布局未知；请按原片标注指定布局，不会猜测中置位置。")
+    # Set the layout before conversion, while the channel ordering is known.
+    # swresample normalizes the matrix including centre and surround channels.
+    # aformat alone can implicitly rematrix unlabelled input before the user
+    # supplied its layout. Bind each source channel by index instead.
+    indices = "|".join(map(str, range(track["channels"])))
+    return (f"channelmap=map={indices}:channel_layout={layout},"
+            "aresample=out_chlayout=stereo:rematrix_maxval=1,")
 
 
 def _exact(pair):
@@ -243,19 +293,23 @@ def convert(source, target, mapping, selected):
     expected = selected["source_sha256"]
     if file_sha(source) != expected:
         raise ValueError("源素材已改变，请重新预览。")
-    meta, pts, streams = _source(source)
+    meta, pts, streams = (_source(source, selected["video_index"])
+                          if "video_index" in selected else _source(source))
+    if "video_tracks" in meta and "video_index" not in selected:
+        raise ValueError("原片含多条画轨，请先明确选择主画轨。")
     prior = _preview_data(meta, expected)
     if sha(prior) != selected["preview_sha256"]:
         raise ValueError("当前轨道/时钟与预览身份不一致。")
     track = next((r for r in meta["audio_tracks"] if r["index"] == selected["audio_index"]), None)
     if selected["audio_index"] is not None and (track is None or track["sample_rate"] <= 0):
         raise ValueError("明确选择的音轨不在原片中。")
+    fold = _fold(track, selected)
     fps, begin = selected["fps"], pts[0]
     orientation = meta["rotation_degrees"] if selected["rotation"] == "apply" else 0
     sar = _exact(meta["sar"])
     width, height = _pixels(meta["width"], meta["height"], sar, orientation)
     # A strict lossless byte path for already matching ordinary CFR files.
-    plain = (not meta["variable_rate"] and _exact(meta["nominal_average_rate"]) == fps
+    plain = (not fold and not meta["variable_rate"] and _exact(meta["nominal_average_rate"]) == fps
              and begin == 0 and sar == 1 and not meta["rotation_degrees"] and
              meta["display_matrix"] is None and (width, height) == (meta["width"], meta["height"])
              and len(meta["audio_tracks"]) == (1 if track else 0)
@@ -282,7 +336,7 @@ def convert(source, target, mapping, selected):
             tag = {"color_range": "-color_range", "color_space": "-colorspace",
                    "color_transfer": "-color_trc", "color_primaries": "-color_primaries"}
             _run(ffmpeg, ["-v", "error", "-nostdin", "-n", "-copyts",
-                           "-threads", "1", "-noautorotate", "-display_rotation:v:0", "0", *_input(source),
+                           "-threads", "1", "-noautorotate", f"-display_rotation:{meta['video_stream']}", "0", *_input(source),
                            "-map", f"0:{meta['video_stream']}", "-an", "-map_metadata", "-1",
                            "-vf", ",".join(filters), "-fps_mode", "passthrough", "-c:v", "libx264",
                            "-crf", "16", "-bf", "0", "-pix_fmt", pix_fmt, "-threads:v", "2",
@@ -298,7 +352,7 @@ def convert(source, target, mapping, selected):
                 # Public policy: align selected audio to the first displayed
                 # video PTS, pad only absent samples and truncate at the
                 # normalized picture endpoint, then account for AAC padding.
-                audio_filter = (f"asetpts=PTS-({begin.numerator}/{begin.denominator})/TB,"
+                audio_filter = (f"{fold}asetpts=PTS-({begin.numerator}/{begin.denominator})/TB,"
                                 f"aresample={rate}:async=1:first_pts=0,"
                                 f"apad=whole_len={audio_expected},atrim=end_sample={audio_expected}")
                 _run(ffmpeg, ["-v", "error", "-nostdin", "-n", "-copyts",
@@ -320,9 +374,16 @@ def convert(source, target, mapping, selected):
     padding = None
     if track:
         audio = read["audio"]
-        if _exact(audio["first_time"]) != 0 or audio["channels"] != track["channels"] or audio["sample_rate"] != track["sample_rate"]:
+        if _exact(audio["first_time"]) != 0 or audio["channels"] != (2 if fold else track["channels"]) or audio["sample_rate"] != track["sample_rate"]:
             raise ValueError("转换后的音频起点、采样率或声道不符；未登记。")
-        if audio_expected is not None:
+        if plain:
+            # This is the MP4 presentation clock. A copied legacy file may still
+            # contain an untrimmed priming packet; don't attribute it to tail pad.
+            audio_expected = track["presentation_samples"]
+            if (audio_expected == round(Fraction(len(rows)*track["sample_rate"],fps))
+                    and track["codec"] == "aac" and 0 <= audio["samples"] - audio_expected < 1024):
+                padding = audio["samples"] - audio_expected
+        elif audio_expected is not None:
             padding = audio["samples"] - audio_expected
             aout = next(row for row in actual if row["codec_type"] == "audio")
             tick = Fraction(aout["time_base"])
@@ -344,4 +405,7 @@ def convert(source, target, mapping, selected):
                "output_depth": _depth(vout), "output_colour": colour,
                "audio_policy": "unchanged" if plain else "aligned_to_picture_aac" if track else "explicit_silence",
                "audio_logical_samples": audio_expected, "audio_decoder_padding": padding}
+    if fold:
+        receipt["audio_policy"] = "stereo_downmix_aligned_to_picture_aac"
+        receipt["input_layout"] = selected.get("input_layout") or track["layout"]
     return receipt, evidence

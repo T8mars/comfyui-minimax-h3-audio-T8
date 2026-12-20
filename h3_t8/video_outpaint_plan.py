@@ -143,7 +143,7 @@ def build_outpaint_plan(
     left: int = 0, top: int = 0, right: int = 0, bottom: int = 0,
     anchor_x: float = 0.5, anchor_y: float = 0.5,
     generation_megapixels: float = 0.5, window_frames: int = 73,
-    cut_frames: tuple[int, ...] = (),
+    cut_frames: tuple[int, ...] = (), rotation: int = 0,
 ) -> dict:
     """Plan exact output pixels; custom margins are literal, never silently rounded.
 
@@ -219,6 +219,10 @@ def build_outpaint_plan(
                      "automatic_accept": False, "vram_safe": None},
         "shots": [_shot_windows(a, b, window_frames) for a, b in zip(bounds, bounds[1:])],
     }
+    if type(rotation) is not int or rotation not in (0, 90, 180, 270):
+        raise ValueError("expected an integral quarter turn for source display")
+    if rotation:
+        plan["request"]["rotation"] = plan["source"]["rotation"] = rotation
     plan["plan_sha256"] = hashlib.sha256(canonical(plan).encode()).hexdigest()
     return plan
 

@@ -47,7 +47,7 @@ def _withdrawn(store, receipt):
     return True
 
 
-def conversion_preview(store, project_id, asset_id):
+def conversion_preview(store, project_id, asset_id, video_index=None):
     project_id, asset_id = identity(project_id), identity(asset_id)
     if not any(row["id"] == asset_id for row in store.load(project_id)["assets"]):
         raise ValueError("先保存工程；转换素材须属于此工程。")
@@ -55,7 +55,70 @@ def conversion_preview(store, project_id, asset_id):
     if asset["kind"] != "video":
         raise ValueError("先上传实拍视频。")
     from .director_external_convert import preview
-    return preview(contained(store.input_root, asset["server_path"]), asset["sha256"])
+    return preview(contained(store.input_root, asset["server_path"]), asset["sha256"], video_index)
+
+
+def conversion_reference(store, project_id, asset_id, settings):
+    """Produce an explicit, reusable input, not a take, queue item or adoption."""
+    import tempfile
+    from .director_external_convert import convert, options
+
+    project_id, asset_id = identity(project_id), identity(asset_id)
+    settings = options(settings)
+    asset = store.asset(asset_id, verify=True)
+    if asset["kind"] != "video" or asset["sha256"] != settings["source_sha256"]:
+        raise ValueError("参考副本与原片预览不一致，请重新预览。")
+    source = contained(store.input_root, asset["server_path"])
+    key = {"version": "t8-reference-v1", "project_id": project_id,
+           "asset_id": asset_id, "conversion": settings}
+    aid = str(uuid.uuid5(uuid.NAMESPACE_URL, sha(key)))
+    root = contained(store.input_root, "t8_director")
+    root.mkdir(exist_ok=True, parents=True)
+    destination = contained(root, aid)
+    def still_bound():
+        project = store.load(project_id)
+        if not any(a["id"] == asset_id and a.get("sha256") == asset["sha256"]
+                   for a in project["assets"]):
+            raise ProjectConflict("参考原片不再属于该已保存项目。")
+
+    with _take_lock(aid):
+        still_bound()
+        if destination.exists():
+            info = json.loads((destination / "selection.json").read_text(encoding="utf-8"))
+            previous = store.asset(aid, verify=True)
+            if (info.get("request") != key or previous["sha256"] != info.get("output_sha256")
+                    or file_sha(destination / "frame-map.jsonl") != info.get("map_sha256")):
+                raise ValueError("参考副本绑定或帧映射不一致，未覆盖。")
+            return previous
+        with tempfile.TemporaryDirectory(dir=root, prefix=".reference-") as temp:
+            stage = Path(temp)
+            receipt, evidence = convert(source, stage/"source.mp4", stage/"frame-map.jsonl", settings)
+            if (stage/"source.mp4").stat().st_size > MAX_BYTES:
+                raise ValueError("参考副本超过导演台单个上传文件限制。")
+            if evidence["media"]["audio_channels"] > 2:
+                raise ValueError("H3 参考伴音最多使用双声道，请选立体声下混或不带音轨。原片不变。")
+            atomic_json(stage/"selection.json", {"request": key,
+                "output_sha256": receipt["converted_sha256"], "map_sha256": receipt["map_sha256"],
+                "stream": receipt["source"]["video_stream"], "audio_policy": receipt["audio_policy"]})
+            name = f"参考 · 画轨 {receipt['source']['video_stream']} · "
+            name += ("静音" if settings["audio_index"] is None else
+                     f"音轨 {settings['audio_index']}" + (" 下混" if settings.get("mix_stereo") else ""))
+            with PROJECT_LOCK:
+                still_bound()
+                if file_sha(source) != asset["sha256"]:
+                    raise ValueError("原片已改变，请重新预览。")
+                # Move the complete set together. The temporary directory is
+                # still owned by the context manager if registration fails.
+                ready = stage/"ready"
+                ready.mkdir()
+                for f in ("source.mp4", "frame-map.jsonl", "selection.json"):
+                    (stage/f).rename(ready/f)
+                ready.rename(destination)
+                try:
+                    return store.register_asset(destination/"source.mp4", aid, name+" · "+asset["name"])
+                except Exception:
+                    destination.rename(ready)
+                    raise
 
 
 def browser_project_sha(project):

@@ -91,3 +91,44 @@ def test_snapshot_response_exposes_its_actual_request_and_prompt_not_current_dra
     assert response["project_id"] == project
     assert response["prompt_id"] == receipt["prompt_id"]
     assert response["snapshot"] == receipt["snapshot"]
+
+
+def test_j20_window_reports_bind_duplicates_and_content_cache(tmp_path, monkeypatch):
+    from h3_audio_t8_pkg.nodes_lora_windows import MiniMaxH3AttachLoRAWindowsT8 as Multi, MiniMaxH3LoRAWindowT8 as One
+    import os
+    import math
+    path = tmp_path / "same.safetensors"
+    state, _ = direct_pair(alpha=8.)
+    save_file(state, str(path))
+    stamp = path.stat()
+    def resolve(_kind, name):
+        assert name == path.name
+        return str(path)
+    monkeypatch.setattr(folder_paths, "get_full_path_or_raise", resolve)
+    rows = [{"name": path.name, "strength": 0.25, "end_percent": 0.7},
+            {"name": "missing", "enabled": False},
+            {"name": path.name, "strength": -0.8, "start_percent": 0.4}]
+    text = json.dumps(rows)
+    def identities():
+        return (Loader.fingerprint_inputs(lora_name=path.name),
+                One.fingerprint_inputs(lora_name=path.name),
+                Multi.fingerprint_inputs(windows_json=text))
+    before = identities()
+    assert before[2] == before[0]*2 == before[1]*2
+    assert Loader.fingerprint_inputs(lora_name="disabled") == ("disabled",)
+    assert math.isnan(Multi.fingerprint_inputs(windows_json="broken"))
+    result = Multi.execute(tiny_model(), [], text)
+    out, ui, _ = execution.get_output_from_returns([result], Multi)
+    envelope, = ui["t8_lora_windows"]
+    assert envelope == {"windows_json": text, "report_json": out[1][0]}
+    report = json.loads(envelope["report_json"])
+    assert [r["strength"] for r in report["rows"]] == [0.25, -0.8]
+    assert all(r["mapped_targets"] > 0 and r["selected_lora_name"] == path.name for r in report["rows"])
+    assert all(r["prefix_interpretation"]["requested_policy"] == "legacy" for r in report["rows"])
+    assert report["runtime_verified"] is False
+    del result, out
+    state, _ = direct_pair(alpha=4.)
+    save_file(state, str(path))
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert (stamp.st_size, stamp.st_mtime_ns) == (path.stat().st_size, path.stat().st_mtime_ns)
+    assert all(a != b for a, b in zip(before, identities()))

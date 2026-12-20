@@ -223,7 +223,7 @@ export function createDirectorWorkbench(ctx) {
     const tasksButton=document.createElement('button');tasksButton.type='button';tasksButton.dataset.service='task-list';tasksButton.textContent='任务列表';footerActions.prepend(tasksButton);
     footerActions.prepend($('[data-action="generate-all"]'));
     const batchMenu=menu('选择生成','w-batch-menu');
-    batchMenu.querySelector('.w-menu-body').innerHTML='<button type="button" data-service="generate-selected">生成选中的镜头</button><button type="button" data-service="generate-ungenerated">生成尚无成片的镜头</button><button type="button" data-service="generate-modified">生成配置已修改的镜头</button><p class="o-tip">按镜头列表顺序生成。旧版本无完整快照时不猜测改动，请手动勾选。</p>';
+    batchMenu.querySelector('.w-menu-body').innerHTML='<button type="button" data-service="reshoot-preview">补拍预览 · 只重做必要镜头</button><button type="button" data-service="generate-selected">生成选中的镜头</button><button type="button" data-service="generate-ungenerated">生成尚无成片的镜头</button><button type="button" data-service="generate-modified">生成配置已修改的镜头</button><p class="o-tip">按镜头列表顺序生成。旧版本无完整快照时不猜测改动，请手动勾选。</p>';
     footerActions.prepend(batchMenu);
     const mobileShots = document.createElement('button');
     mobileShots.className = 'w-mobile-shots'; mobileShots.textContent = '镜头列表';

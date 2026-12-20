@@ -134,3 +134,29 @@ def test_loaded_memory_dispatch_retains_real_hook_and_owner_mutations(mutation):
         assert mutation == 'foreign_forward' and 'memory forward changed' in str(error)
     else:
         assert not model_identity_matches(before, after)
+
+
+def test_outpaint_t8_memory_before_applied_and_restored_are_the_same_selection():
+    from h3_audio_t8_pkg.video_outpaint_identity import native_stock_model_identity
+
+    selected = configure_low_vram_attention(model(), 2)[0]
+    selected = configure_chunk_feed_forward(selected, 2, 256)[0]
+    first = native_stock_model_identity(selected)
+    assert first["portable_cache_reuse"] is False
+    selected.patch_model(torch.device('cpu'), load_weights=False)
+    try:
+        applied = native_stock_model_identity(selected)
+    finally:
+        selected.unpatch_model(unpatch_weights=False)
+    restored = native_stock_model_identity(selected)
+    assert first["sha256"] != applied["sha256"] != restored["sha256"]
+    assert model_identity_matches(first, restored)
+    assert model_identity_matches(first, applied)
+    mlp = selected.model.diffusion_model.blocks[0].mlp
+    hook = mlp.register_forward_hook(lambda *args: None)
+    assert not model_identity_matches(first, native_stock_model_identity(selected))
+    hook.remove()
+    assert model_identity_matches(first, native_stock_model_identity(selected))
+    owner = selected.model.diffusion_model.blocks[0].attn
+    mlp.forward = MethodType(type(mlp).forward, owner)
+    assert not model_identity_matches(first, native_stock_model_identity(selected))

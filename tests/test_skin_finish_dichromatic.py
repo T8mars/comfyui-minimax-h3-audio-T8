@@ -192,6 +192,9 @@ def test_dichromatic_node_is_append_only_and_safe_by_default():
         node.define_schema().node_id
         for node in asyncio.run(comfy_entrypoint().get_node_list())
     ]
-    assert len(ids) == 340
+    # The historical 340-node prefix must remain exact; newer releases append nodes.
+    import hashlib
+    assert len(ids) == len(set(ids)) >= 340
+    assert hashlib.sha256("\n".join(ids[:340]).encode()).hexdigest() == "6443c7764adebdf1195b24c9f53a17383135039773316f7093c0bb13f2e9d7ad"
     assert ids[209] == "MiniMaxH3SkinFinishSurfaceT8Advanced"
     assert ids[210] == "MiniMaxH3SkinFinishDichromaticT8Advanced"

@@ -2085,7 +2085,7 @@ def _validate_audio_identity(
     }
 
 
-def _file_source_contract(source_video) -> tuple[Path, dict[str, Any]]:
+def _file_source_contract(source_video, *, outpaint_display=False) -> tuple[Path, dict[str, Any]]:
     from .skin_finish_p1 import _file_video_source_path, _validate_sdr_video_stream
 
     source_path = _file_video_source_path(source_video)
@@ -2140,15 +2140,26 @@ def _file_source_contract(source_video) -> tuple[Path, dict[str, Any]]:
             raise ValueError(
                 "cropped VIDEO metadata is outside the first DLSS-NR file contract"
             )
+    # DLSS callers retain the exact original unrotated contract. The isolated
+    # outpaint reader can apply validated quarter-turns without resampling.
+    display_rotation = 0
+    if outpaint_display:
+        from .director_external_convert import _display
+        display_rotation, _ = _display(probe_stream)
+        coded = (int(probe_stream["width"]), int(probe_stream["height"]))
+        visible = coded[::-1] if display_rotation in (90, 270) else coded
+        if (width, height) not in (coded, visible):
+            raise ValueError("source dimensions do not match coded or displayed geometry")
+        width, height = coded
     rotate_tag = str(probe_stream.get("tags", {}).get("rotate", "0"))
-    if rotate_tag not in {"", "0", "0.0"}:
+    if not outpaint_display and rotate_tag not in {"", "0", "0.0"}:
         raise ValueError("rotated VIDEO is outside the first DLSS-NR file contract")
     for side_data in probe_stream.get("side_data_list", []) or []:
         try:
             rotation = float(side_data.get("rotation", 0) or 0)
         except (TypeError, ValueError):
             rotation = 1.0
-        if rotation != 0.0:
+        if rotation != 0.0 and (not outpaint_display or rotation % 360 != display_rotation):
             raise ValueError("rotated VIDEO is outside the first DLSS-NR file contract")
     if str(probe_stream.get("sample_aspect_ratio", "1:1")) not in {"1:1", "N/A"}:
         raise ValueError(
@@ -2167,7 +2178,7 @@ def _file_source_contract(source_video) -> tuple[Path, dict[str, Any]]:
         stream = container.streams.video[0]
         if (int(stream.width), int(stream.height)) != (width, height):
             raise ValueError("ComfyUI VIDEO geometry differs from its encoded stream")
-        if getattr(stream, "rotation", 0):
+        if getattr(stream, "rotation", 0) and (not outpaint_display or stream.rotation % 360 != display_rotation):
             raise ValueError("rotated VIDEO is outside the first DLSS-NR file contract")
         sar = getattr(stream, "sample_aspect_ratio", None)
         if sar is not None and Fraction(sar) != Fraction(1, 1):
@@ -2226,7 +2237,7 @@ def _file_source_contract(source_video) -> tuple[Path, dict[str, Any]]:
                 int(probe_stream.get(field, 0) or 0)
                 for field in ("crop_top", "crop_bottom", "crop_left", "crop_right")
             ],
-            "rotation": 0,
+            "rotation": display_rotation,
         },
     }
 

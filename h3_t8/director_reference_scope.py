@@ -27,14 +27,23 @@ def validate_scopes(value, identity):
         aid = identity(row["asset_id"])
         if aid in out:
             raise ValueError("同一参考素材不能重复设置生效范围")
-        if "shot_ids" in row and set(row) == {"asset_id", "shot_ids"}:
+        # Keep the original audio slot for literal prompt remapping.
+        keys = set(row) - {"mute_audio_shots"}
+        if "mute_audio_shots" in row:
+            muted = row["mute_audio_shots"]
+            if (not isinstance(muted, list) or not muted
+                    or len({identity(s) for s in muted}) != len(muted)):
+                raise ValueError("视频伴音的静音镜头须为不重复的镜头 ID 列表")
+        if keys == {"asset_id"} and "mute_audio_shots" in row:
+            pass
+        elif keys == {"asset_id", "shot_ids"}:
             ids = row["shot_ids"]
             if not isinstance(ids, list) or not ids:
                 raise ValueError("请选择至少一个镜头；如需不限范围请删除规则")
             checked = [identity(sid) for sid in ids]
             if len(set(checked)) != len(checked):
                 raise ValueError("参考范围内的镜头不得重复")
-        elif "ranges" in row and set(row) == {"asset_id", "ranges"}:
+        elif keys == {"asset_id", "ranges"}:
             ranges = row["ranges"]
             if not isinstance(ranges, list) or not ranges:
                 raise ValueError("请输入全片帧区间；如需不限范围请删除规则")
@@ -83,7 +92,7 @@ def interval_state(ranges, start, end):
     return "partial" if intersects else "outside"
 
 
-def apply_reference_scopes(media, scopes, sid, window, *, keep_voice=None):
+def apply_reference_scopes(media, scopes, sid, window, *, keep_voice=None, hidden=()):
     """Retain grouped video + embedded audio and renumber actual used slots."""
     counters = Counter()
     actual, remap, decisions = [], {}, []
@@ -92,15 +101,18 @@ def apply_reference_scopes(media, scopes, sid, window, *, keep_voice=None):
         old = entry["native"]
         row = scopes.get(aid) if role in REFERENCE_ROLES else None
         state = "always"
-        if row:
+        if aid in hidden and role == "ref_image":
+            state = "voice_only"
+        elif row:
             if role == "ref_audio" and aid == keep_voice:
                 state = "selected_voice"
             elif "shot_ids" in row:
                 state = "active" if sid in row["shot_ids"] else "outside"
-            elif window is None:
-                state = "clock_unavailable"
-            else:
-                state = interval_state(row["ranges"], *window)
+            elif "ranges" in row:
+                state = interval_state(row["ranges"], *window) if window is not None else "clock_unavailable"
+            if (role == "ref_video_audio" and state in ("always", "active")
+                    and sid in row.get("mute_audio_shots", ())):
+                state = "muted"
         new = None
         if state in ("always", "active", "selected_voice"):
             key = _KINDS[role]
@@ -108,7 +120,7 @@ def apply_reference_scopes(media, scopes, sid, window, *, keep_voice=None):
             new = f"<{key} {counters[key]}>"
             actual.append({**entry, "native": new})
         remap[old] = new
-        if row:
+        if row or state == "voice_only":
             decisions.append({"asset_id": aid, "role": role, "state": state,
                               "saved_slot": old, "effective_slot": new})
     return actual, remap, decisions

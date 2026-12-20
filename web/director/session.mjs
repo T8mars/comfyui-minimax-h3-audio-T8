@@ -116,7 +116,7 @@ export function directorShotInputKey(doc, shot, assets = []) {
     if(activeSampling.lora_mode==='none')activeSampling.loras=[];
     if(generation.lora_mode==='none')generation.loras=[];
     const controlMode=controlSamplingMode(doc,shot);
-    const ids = [...new Set([...(doc.sharedRefs || []),...(shot.tray || []),shot.first,shot.last,...(shot.refs || []),shot.audio,...middleAssetIds(shot,true),...controlAssetIds(shot,true,controlMode)].filter(Boolean))];
+    const ids = [...new Set([...(doc.sharedRefs || []),...(shot.tray || []),shot.first,shot.last,...(shot.refs || []),shot.audio,...middleAssetIds(shot,true),...(shot.castBindings||[]).flatMap(c=>[c.face,c.wardrobe,c.prop,c.voice]),...controlAssetIds(shot,true,controlMode)].filter(Boolean))];
     const media = new Map(assets.map(item=>[item.id,item]));
     const value = {
         global:doc.global || '', sharedRefs:doc.sharedRefs || [], mode:shot.mode, sound:shot.sound,
@@ -132,6 +132,7 @@ export function directorShotInputKey(doc, shot, assets = []) {
         d3:shot.d3Inherit===false?shot.d3:doc.d3 || shot.d3,
         assets:ids.map(id=>{const a=media.get(id)||{};return {id,sha256:a.sha256,kind:a.kind,width:a.width,height:a.height,duration:a.duration,has_audio:a.has_audio};}),
     };
+    if(shot.castBindings?.length)value.castBindings=shot.castBindings;
     const scopeRules = doc.referenceScope || [];
     if (scopeRules.length) {
         value.referenceScope = scopeRules;
@@ -564,7 +565,7 @@ export function makeDirectorServices(ctx) {
         // Changing project, shot or draft invalidates this preview, not the new context.
         if (epoch !== projectEpoch || sequence !== compileRequest || snapshot !== JSON.stringify(envelope())) return result;
         assertMiddleProtocol(p,result,[p.current]);
-        assertControlProtocol(p,result,[p.current]);
+        assertControlProtocol(p,result,[p.current]);assertCast(p,result,[p.current]);
         const shot = result.shots?.find(s => s.id === p.current);
         if (!shot?.canvas) throw Error("预检响应缺少请求镜头的画布信息，请重试。");
         latest = result;
@@ -587,15 +588,110 @@ export function makeDirectorServices(ctx) {
             ${submission.content_sha256 ? `<small title="${esc(submission.content_sha256)}">本次素材与提示词身份 ${esc(submission.content_sha256.slice(0,12))}</small>` : ''}</details>` : "";
         const window = shot.reference_scope;
         const states = {active:'本镜生效',outside:'本镜不生效',partial:'只覆盖部分镜头，不能提交',
-            clock_unavailable:'全片帧坐标待修复',selected_voice:'指定声线，保持使用'};
+            clock_unavailable:'全片帧坐标待修复',voice_only:'仅旁白不送图',muted:'本镜停用参考伴音',selected_voice:'指定声线，保持使用'};
         const scopeInputs = window ? `<details open data-reference-scope-report><summary>参考生效范围</summary>
             <p>${window.window ? `全片帧 [${esc(window.window[0])}, ${esc(window.window[1])}) · 24fps` : '全片帧坐标暂不可计算'} · 不裁参考源。</p>
             <ul>${window.decisions.map(row=>`<li>${esc(ctx.assets().get(row.asset_id)?.name||row.asset_id)} · ${esc(roleNames[row.role]||row.role)} · ${esc(states[row.state]||row.state)}${row.effective_slot?` · ${esc(row.effective_slot)}`:''}</li>`).join('')}</ul>
             ${window.delivery_audio_asset_id ? '<p>交付原音仍单独使用所选录音，不受参考范围影响。</p>' : ''}
             <button data-service="reference-scope">修改生效范围</button></details>` : "";
-        showDialog("当前镜头编译预检", `<p data-preflight-status role="status">${latest.ready ? "项目与素材检查通过" : "请先解决当前镜头的问题"} · 不代表依赖、GPU 或画质已验收。</p>${geometry}${issues ? `<ul class="w-preflight-issues">${issues}</ul>` : ""}${warnings ? `<details open><summary>提醒（不等于禁止生成）</summary><ul>${warnings}</ul></details>` : ""}${inputs}${scopeInputs}${currentInputs}<p>其他镜头的未完成草稿不会阻止当前镜头。</p><details><summary>技术详情与原始报告</summary><pre>${esc(JSON.stringify({ errors: latest.errors, warnings: latest.warnings, current_shot: shot, compilation_sha256: latest.compilation_sha256 }, null, 2))}</pre></details>`);
+        showDialog("当前镜头编译预检", `<p data-preflight-status role="status">${latest.ready ? "项目与素材检查通过" : "请先解决当前镜头的问题"} · 不代表依赖、GPU 或画质已验收。</p>${geometry}${issues ? `<ul class="w-preflight-issues">${issues}</ul>` : ""}${warnings ? `<details open><summary>提醒（不等于禁止生成）</summary><ul>${warnings}</ul></details>` : ""}${inputs}${scopeInputs}${castSummary(shot)}${currentInputs}<p>其他镜头的未完成草稿不会阻止当前镜头。</p><details><summary>技术详情与原始报告</summary><pre>${esc(JSON.stringify({ errors: latest.errors, warnings: latest.warnings, current_shot: shot, compilation_sha256: latest.compilation_sha256 }, null, 2))}</pre></details>`);
         notify(latest.ready ? "当前镜头预检通过，可生成这一镜。" : "当前镜头预检未通过，素材和草稿仍保留。");
         return latest;
+    }
+    function assertCast(p,report,ids){
+        if(p.doc.shots.some(s=>ids.includes(s.id)&&s.castBindings?.length)&&report.extensions?.cast_v1!==1)
+            throw Error('当前 Core 还不能读取角色绑定，请重启更新后的 Core 再试。');
+    }
+    const castFields={face:'人物脸',wardrobe:'服装',prop:'道具',voice:'声音'};
+    function castSummary(shot){
+        const cast=shot.cast;
+        if(!cast?.cards?.length)return '';
+        const cards=cast.cards.map(c=>{
+            const assigned=Object.entries(c.slots).map(([k,r])=>esc(castFields[k])+'：'+
+                esc(ctx.assets().get(r.asset_id)?.name||'未重连')+' · '+esc(r.state==='voice_only'?'旁白不送图':r.native.join(' / ')||'未生效')+
+                (r.source==='shared'?'（共享）':'')).join('；');
+            return `<li><b>${esc(c.name)}</b> · ${c.appearance==='voice_only'?'仅旁白':'出镜'}<br>${assigned||'未绑定素材'}</li>`;
+        }).join('');
+        const stacks=Object.entries(cast.lora_config).flatMap(([key,rows])=>rows.map(r=>
+            (key==='low_loras'?'一采':key==='high_loras'?'二采':'单采')+' · '+r.name+' × '+r.strength+' ['+r.start+', '+r.end+']'));
+        const anchors=cast.anchors.map(row=>({first_frame:'首帧',middle_keyframe:'中间帧',last_frame:'尾帧'})[row.role]+' '+row.native);
+        return `<details open data-cast-summary><summary>本镜角色与实际输入</summary><ul>${cards}</ul>
+            <p>画面锚点：${esc(anchors.join(' / ')||'无')}（不是剪点）</p>
+            <p>${cast.lora_source==='shot'?'本镜设置':'继承全片'} · 内容 LoRA 作用于整镜，不隔离角色：${esc(stacks.join('；')||'未指定内容 LoRA')}</p></details>`;
+    }
+    function openCast(){
+        const target=ctx.doc().shots.find(s=>s.id===ctx.current());
+        const origin=contextToken(), initial=stableJSON(envelope()), dialog=$('[data-dialog]');
+        showDialog('本镜角色 · '+target.name,`<p>选择角色用到的图片和声音。仅旁白会停用该角色的图，但不会改写文案、替换驱动录音或保证画面无人。声音作为参考，最终原声仍由声音设置决定。</p>
+            <form data-cast-form><div data-cast-list></div><div class="o-row">
+            <button type="button" data-cast-add>＋ 角色</button><button type="button" data-cast-preview>预览编号与提示词</button>
+            <button type="submit">应用到本镜</button></div><div data-cast-note role="status"></div></form>`);
+        const form=$('[data-cast-form]'), list=$('[data-cast-list]'), note=$('[data-cast-note]');
+        let sequence=0;
+        const current=()=>dialog.open&&form.isConnected&&contextToken()===origin&&initial===stableJSON(envelope())&&ctx.doc().shots.includes(target);
+        const invalidate=()=>{sequence++;note.replaceChildren();};
+        function add(card={}){
+            const box=document.createElement('fieldset');box.dataset.castCard='';
+            box.innerHTML=`<div class="o-row"><label>角色名 <input data-cast="name" required placeholder="如：小林"></label>
+              <select aria-label="出镜方式" data-cast="appearance"><option value="on_camera">出镜</option><option value="voice_only">仅旁白</option></select>
+              <button type="button" data-cast-remove>移除角色</button></div><div class="o-grid"></div>`;
+            box.querySelector('input').value=card.name||'';
+            box.querySelector('select').value=card.appearance||'on_camera';
+            for(const [key,title] of Object.entries(castFields)){
+                const label=document.createElement('label'), choice=document.createElement('select');
+                choice.dataset.cast=key;label.textContent=title+' ';
+                choice.append(new Option('不绑定',''));
+                for(const [aid,asset] of ctx.assets())if(asset.kind===(key==='voice'?'audio':'image'))
+                    choice.append(new Option(asset.name+' · '+aid.slice(0,8),aid));
+                if(card[key]&&![...choice.options].some(o=>o.value===card[key]))choice.append(new Option('待重连 · '+card[key].slice(0,8),card[key]));
+                choice.value=card[key]||'';label.append(choice);box.querySelector('.o-grid').append(label);
+            }
+            box.querySelector('[data-cast-remove]').onclick=()=>{box.remove();invalidate();};
+            list.append(box);invalidate();
+        }
+        for(const c of target.castBindings||[])add(c);
+        if(!target.castBindings?.length)add();
+        form.oninput=invalidate;
+        form.querySelector('[data-cast-add]').onclick=()=>add();
+        async function apply(save){
+            if(!current())throw Error('草稿已改变，请重新打开角色设置。');
+            const seq=++sequence, p=envelope(),s=p.doc.shots.find(row=>row.id===p.current);
+            const before=[s.prompt,s.simplePrompt,p.doc.global,...(s.events||[]).map(e=>e.text)]
+                .some(text=>/<(Picture|Audio|Video) [0-9]+>/.test(text))?structuredClone(p):null;
+            const cards=[...list.children].map(box=>Object.fromEntries([...box.querySelectorAll('[data-cast]')].map(el=>[el.dataset.cast,el.value.trim()||null])));
+            if(cards.length)s.castBindings=cards;else delete s.castBindings;
+            const old=p.aliasMaps[s.id], next=Object.fromEntries([...ctx.tokenMap(s)].map(([aid,alias])=>[alias,aid]));
+            for(const text of [s.prompt,s.simplePrompt,p.doc.global,...(s.events||[]).map(e=>e.text)])
+                for(const tag of String(text||'').match(/@(image|audio|video)\d+\b/g)||[])
+                    if(old[tag]&&old[tag]!==next[tag])throw Error('角色变更会改变 '+tag+' 的对象，请先保留对应素材到本镜素材栏，或修改引用。');
+            p.aliasMaps[s.id]=next;
+            note.textContent='核对实际素材编号中…';
+            let report;
+            try{
+                report=await request('compile',{project:p,shot_id:s.id});
+                if(before&&seq===sequence&&current()){
+                    const prior=await request('compile',{project:before,shot_id:s.id});
+                    const mapped=r=>r.shots.find(a=>a.id===s.id)?.literal_slots||{};
+                    const nextSlots=mapped(report);
+                    for(const [tag,aid] of Object.entries(mapped(prior)))
+                        if(nextSlots[tag]!==aid)throw Error('角色变更会改变 '+tag+' 的对象，请先保留对应素材到本镜素材栏，或修改引用。');
+                }
+            }
+            catch(error){if(seq===sequence&&current())throw error;return;}
+            if(seq!==sequence||!current())return;
+            assertCast(p,report,[s.id]);
+            const shot=report.shots.find(a=>a.id===s.id);
+            note.innerHTML=castSummary(shot)+'<p>普通提示词（编译预览，不改原文）</p><pre style="white-space:pre-wrap">'+esc(shot.prompt)+'</pre>'+
+                [...(report.errors||[]),...(report.warnings||[])].map(row=>'<p>'+esc(row.message)+'</p>').join('');
+            if(!save||!report.ready)return;
+            ctx.checkpoint();
+            if(cards.length)target.castBindings=cards;else delete target.castBindings;
+            target.rev=(target.rev||0)+1;
+            editEpoch++;ctx.render();draft();dialog.close();notify('本镜角色已应用，可撤销；未生成。');
+        }
+        const run=save=>apply(save).catch(e=>{note.textContent=e.message;});
+        form.querySelector('[data-cast-preview]').onclick=()=>run(false);
+        form.onsubmit=e=>{e.preventDefault();run(true);};
     }
     function openReferenceScope() {
         const doc = ctx.doc(), token = contextToken();
@@ -618,12 +714,15 @@ export function makeDirectorServices(ctx) {
         });
         const kindNames = {image:'图',video:'视频',audio:'音频'};
         const options = ids.map(id=>{const a=ctx.assets().get(id)||{};return `<option value="${esc(id)}">${esc(a.name || '已移除素材')} · ${esc(kindNames[a.kind] || '参考')} · ${esc(id.slice(0,8))}${rules.has(id)?' · 已设范围':''}</option>`;}).join('');
-        showDialog('参考生效范围', `<p>只限制已用为参考的素材，不设置新用途。按镜头或全片帧区间选；只在完整镜头生效，不能在单次采样中途切换。视频配对声随视频，首尾／关键帧、指定声线和原音照常。</p>
+        showDialog('参考生效范围', `<p>只限制已用为参考的素材，不设置新用途。按镜头或全片帧区间选；只在完整镜头生效，不能在单次采样中途切换。视频伴音默认随视频，可按镜关闭。不会静音驱动录音或最终原声。</p>
             ${options ? `<form data-ref-scope-form><label>素材 <select data-ref-scope-asset>${options}</select></label>
             <label>生效方式 <select data-ref-scope-mode><option value="all">不限范围（默认）</option><option value="shots">只在指定镜头</option><option value="frames">按全片帧区间</option></select></label>
             <fieldset data-ref-scope-shots hidden><legend>选择镜头</legend><div class="o-grid">${shotRows.map(row=>`<label><input type="checkbox" data-ref-scope-shot="${esc(row.id)}"> 第 ${row.index} 镜 ${esc(row.name)} · ${esc(row.span)}</label>`).join('')}</div></fieldset>
             <div data-ref-scope-frame-box hidden><label>全片帧区间（24 fps，每行一段，含开始不含结束）<textarea rows="4" data-ref-scope-frames placeholder="0-96&#10;192-288"></textarea></label>
             <details><summary>查看各镜帧边界</summary><ol>${shotRows.map(row=>`<li>${esc(row.name)} · ${esc(row.span)}</li>`).join('')}</ol></details></div>
+            <fieldset hidden data-ref-audio-box><legend>参考视频伴音 · 勾选的镜头才使用（画面范围不变）</legend>
+                <div class="o-grid">${shotRows.map(row=>'<label><input type="checkbox" data-ref-audio-shot="'+esc(row.id)+'"> 第 '+row.index+' 镜 '+esc(row.name)+'</label>').join('')}</div>
+            </fieldset>
             <p data-ref-scope-note role="status"></p><button type="submit">应用范围</button> <small>先应用再切换素材；应用后可撤销，不提交生成。</small></form>`
             : '<p>暂无已分配的参考素材。先在镜头素材或参考板里分配用途。</p>'}`);
         const form = $('[data-ref-scope-form]');
@@ -631,13 +730,18 @@ export function makeDirectorServices(ctx) {
         const input = form.querySelector('[data-ref-scope-asset]'), mode = form.querySelector('[data-ref-scope-mode]');
         const frames = form.querySelector('[data-ref-scope-frames]'), note = form.querySelector('[data-ref-scope-note]');
         const checks = [...form.querySelectorAll('[data-ref-scope-shot]')];
+        const soundBox = form.querySelector('[data-ref-audio-box]');
+        const sounds = [...soundBox.querySelectorAll('[data-ref-audio-shot]')];
         function display() {
             form.querySelector('[data-ref-scope-shots]').hidden = mode.value !== 'shots';
             form.querySelector('[data-ref-scope-frame-box]').hidden = mode.value !== 'frames';
         }
         function loadRule() {
             const row = rules.get(input.value);
-            mode.value = !row ? 'all' : row.shot_ids ? 'shots' : 'frames';
+            const asset = ctx.assets().get(input.value);
+            soundBox.hidden = asset?.kind !== 'video' || !asset.has_audio;
+            for (const el of sounds) el.checked = !row?.mute_audio_shots?.includes(el.dataset.refAudioShot);
+            mode.value = row?.shot_ids ? 'shots' : row?.ranges ? 'frames' : 'all';
             frames.value = (row?.ranges || []).map(([a,b])=>`${a}-${b}`).join('\n');
             for (const item of checks) item.checked = !!row?.shot_ids?.includes(item.dataset.refScopeShot);
             note.textContent = !activeIds.has(input.value) ? '此素材目前未分配参考用途；可清除旧规则，不会删素材。'
@@ -667,6 +771,8 @@ export function makeDirectorServices(ctx) {
                     });
                     row = {asset_id:input.value,ranges};
                 }
+                const muted = soundBox.hidden ? [] : sounds.filter(el=>!el.checked).map(el=>el.dataset.refAudioShot);
+                if (muted.length) row = {...(row || {asset_id:input.value}),mute_audio_shots:muted};
                 const next = (doc.referenceScope || []).filter(previous=>previous.asset_id!==input.value);
                 if (row) next.push(row);
                 ctx.checkpoint();
@@ -934,7 +1040,7 @@ export function makeDirectorServices(ctx) {
         if(context!==contextToken()||shotId!==ctx.current()||snapshot!==JSON.stringify(envelope()))return null;
         const failed=films.find(film=>!film.ready);
         if(failed)throw Error((failed.errors||[]).map(error=>error.message).join('；')||'无法固定对比媒体');
-        return films.map(film=>film.entries[0]);
+        return films.map(film=>({...film.entries[0],comparison_project_id:original.id}));
     }
     async function prepareFrame(key) {
         const project=envelope(),context=contextToken(),snapshot=JSON.stringify(project),shotId=ctx.current();
@@ -1140,15 +1246,18 @@ export function makeDirectorServices(ctx) {
         return ticket&&ticket===externalTakeDialog&&ticket.context===contextToken()&&ticket.shotId===ctx.current()&&
             $('[data-dialog]').open&&ticket.labelElement===$('[data-external-label]')&&ticket.categoryElement===$('[data-external-category]');
     }
-    async function previewExternalConversion() {
+    async function previewExternalConversion(videoIndex = null) {
         const ticket=externalTakeDialog;
         if(!externalTakeCurrent(ticket)||ticket.pending)throw Error('转换窗口已过时，请重新打开');
         if(ticket.snapshot!==JSON.stringify(envelope()))throw Error('请先保存当前工程，再从视频素材预览转换');
         const panel=$('[data-normalize-panel]');
         panel.textContent='正在读取原片的实际画轨、音轨与逐帧时间…';
+        const epoch = ticket.previewEpoch = (ticket.previewEpoch || 0) + 1;
         try {
-            const p=await request('external-takes/conversion-preview',{project_id:ticket.project.id,asset_id:ticket.assetId});
-            if(!externalTakeCurrent(ticket)||panel!==$('[data-normalize-panel]'))return;
+            ticket.preview = null;
+            const p=await request('external-takes/conversion-preview',{project_id:ticket.project.id,asset_id:ticket.assetId,
+                ...(videoIndex === null ? {} : {video_index:videoIndex})});
+            if(!externalTakeCurrent(ticket)||epoch!==ticket.previewEpoch||panel!==$('[data-normalize-panel]'))return;
             const asset=ticket.project.assets.find(row=>row.id===ticket.assetId);
             if(!p||p.source_sha256!==asset?.sha256||!/^[a-f0-9]{64}$/.test(p.preview_sha256||'')||!Array.isArray(p.audio_tracks))
                 throw Error('源素材与预览身份不符，未创建转换件');
@@ -1157,12 +1266,49 @@ export function makeDirectorServices(ctx) {
             panel.innerHTML=`<p><strong>转换预览：</strong>${esc(p.width)} × ${esc(p.height)} · ${esc(p.bit_depth)} 位 · ${esc(flags.join(' / '))} · ${esc(p.frames)} 帧 · 首帧 ${esc(first.num)}/${esc(first.den)} 秒</p>
                 <p>只写新的衍生件，可稍后撤回。帧可能重复或丢弃，会保存实际映射；选定音轨对齐画面起点、补缺／截尾并重新封装为 AAC。已经匹配的普通 24 fps MP4 可保留原字节。</p>
                 ${p.bit_depth===10?'<p class="o-warn">另存保留 10 位色彩。部分浏览器无法播放 10 位 H.264；遇到这种情况请下载用本地播放器查看原精度，整片标准导出仍是 8 位。</p>':''}
+                ${p.video_tracks?.length ? `<label>主画轨<select required data-normalize-video>
+                    <option value="">请选择画轨，切换后重新检测帧时钟</option>
+                    ${p.video_tracks.map(t=>`<option value="${esc(t.index)}" ${videoIndex===t.index?'selected':''}>轨道 ${esc(t.index)} · ${esc(t.width)}×${esc(t.height)} · ${esc(t.title||t.codec||'')}</option>`).join('')}
+                </select></label>` : ''}
                 <label>目标固定帧率<select data-normalize-fps><option value="24">24 fps（与标准整片兼容）</option><option value="48">48 fps</option><option value="72">72 fps</option></select></label>
                 <label>显示方向<select data-normalize-rotation required>${p.rotation_degrees?'<option value="">请选择方向</option>':''}<option value="apply">按相机显示方向</option><option value="ignore">保留编码画面的方向</option></select></label>
                 <label>唯一交付音轨<select data-normalize-audio required>${p.audio_tracks.length?'<option value="">请选择音轨</option>':''}<option value="silent">不带音轨</option>${p.audio_tracks.map(t=>`<option value="${esc(t.index)}">轨道 ${esc(t.index)} · ${esc(t.language||'语言未标')} ${esc(t.title||'')} · ${esc(t.channels)} 声道</option>`).join('')}</select></label>
-                <p><button data-service="register-normalized-take">确认另存并登记为新版</button></p>`;
+                <div data-mix-box hidden>
+                    <label>多声道处理<select data-mix-mode>
+                        <option value="original">保留原声道</option>
+                        <option value="stereo">下混为立体声，保留中置对白</option>
+                    </select></label>
+                    <label hidden data-layout-box>原片布局未标明，请根据原片选择<select data-layout></select></label>
+                    <small data-mix-status></small>
+                </div>
+                <p><button data-service="copy-normalized-reference">另存为本镜参考素材</button> <button data-service="register-normalized-take">确认另存并登记为新版</button></p>
+                <small>参考副本可单独试听、设为参考，不替换已有引用，不创建成片版本。多声道参考请选下混或静音。</small>`;
+            const video = panel.querySelector('[data-normalize-video]');
+            if (video) video.onchange = () => {
+                if (video.value) previewExternalConversion(Number(video.value)).catch(e=>notify(e.message));
+            };
+            const audio = panel.querySelector('[data-normalize-audio]');
+            const mode = panel.querySelector('[data-mix-mode]'), layout = panel.querySelector('[data-layout]');
+            const layouts = {3:['3.0'],4:['4.0','quad'],5:['5.0','5.0(side)'],6:['5.1','5.1(side)'],7:['7.0'],8:['7.1']};
+            const refresh = () => {
+                const track = p.audio_tracks.find(t=>String(t.index)===audio.value);
+                const multi = track?.channels > 2;
+                const choices = layouts[track?.channels] || [];
+                const unknown = !track?.layout || track.layout==='unknown';
+                panel.querySelector('[data-mix-box]').hidden=!multi;
+                mode.options[1].disabled = !choices.length || (!unknown && !choices.includes(track.layout));
+                if(!multi || mode.options[1].disabled) mode.value='original';
+                layout.required = multi && unknown && mode.value==='stereo';
+                panel.querySelector('[data-layout-box]').hidden=!layout.required;
+                layout.replaceChildren(new Option('请选择，不自动猜测',''),...choices.map(v=>new Option(v,v)));
+                panel.querySelector('[data-mix-status]').textContent = '原始布局：'+(track?.layout||'未标明')+'。原片不变。';
+            };
+            audio.onchange=()=>{ mode.value='original'; refresh(); };
+            mode.onchange=refresh;
+            refresh();
         }catch(error){
-            if(externalTakeCurrent(ticket)&&panel===$('[data-normalize-panel]'))panel.textContent='未取得转换预览：'+error.message;
+            if(!externalTakeCurrent(ticket)||epoch!==ticket.previewEpoch||panel!==$('[data-normalize-panel]'))return;
+            panel.textContent='未取得转换预览：'+error.message;
             throw error;
         }
     }
@@ -1178,20 +1324,44 @@ export function makeDirectorServices(ctx) {
         await loadResults(ticket.project,false);
         notify('已撤回此转换件；原片、映射与已保存的文件未删除。');
     }
-    async function registerExternalTake(convert = false) {
+    async function registerExternalTake(convert = false, reference = false) {
         const ticket=externalTakeDialog;
         if(!ticket||ticket.context!==contextToken()||ticket.shotId!==ctx.current()||!$('[data-dialog]').open||ticket.labelElement!==$('[data-external-label]')||ticket.categoryElement!==$('[data-external-category]'))throw Error('登记窗口已过时，请重新打开');
         if(!ticket.pending&&ticket.snapshot!==JSON.stringify(envelope()))throw Error('草稿已改变，保留当前编辑，请关闭后重新登记');
-        const label=$('[data-external-label]');if(!label.reportValidity())return;
+        const label=$('[data-external-label]');if(!reference&&!label.reportValidity())return;
+        if(reference&&ticket.pending)throw Error('请先核对上次外片登记结果');
         let pending=ticket.pending;
         if(!pending){
             let conversion=null;
             if(convert){
                 const fps=$('[data-normalize-fps]'),rotation=$('[data-normalize-rotation]'),audio=$('[data-normalize-audio]');
                 if(!ticket.preview||!fps||!rotation||!audio)throw Error('先读取实拍转换预览');
-                if(!rotation.reportValidity()||!audio.reportValidity())return;
+                const video=$('[data-normalize-video]'), mode=$('[data-mix-mode]'), layout=$('[data-layout]');
+                if((video&&!video.reportValidity())||!rotation.reportValidity()||!audio.reportValidity()||
+                    (layout?.required&&!layout.reportValidity()))return;
                 conversion={source_sha256:ticket.preview.source_sha256,preview_sha256:ticket.preview.preview_sha256,
-                    fps:Number(fps.value),rotation:rotation.value,audio_index:audio.value==='silent'?null:Number(audio.value)};
+                    fps:Number(fps.value),rotation:rotation.value,audio_index:audio.value==='silent'?null:Number(audio.value),
+                    ...(video?{video_index:Number(video.value)}:{}),
+                    ...(mode?.value==='stereo'?{mix_stereo:true}:{}),
+                    ...(layout?.required?{input_layout:layout.value}:{})};
+            }
+            if (reference) {
+                const copy = await request('external-takes/conversion-reference',
+                    {project_id:ticket.project.id,asset_id:ticket.assetId,conversion});
+                if (!externalTakeCurrent(ticket) || ticket.snapshot!==JSON.stringify(envelope())) {
+                    notify('已生成参考副本，当前镜头有变化，未覆盖草稿。使用相同选择可再次取回。');
+                    return;
+                }
+                if (!copy?.id || copy.kind!=='video'||!copy.sha256) throw Error('参考副本未能核实');
+                const shot=ctx.doc().shots.find(s=>s.id===ticket.shotId);
+                ctx.checkpoint();
+                ctx.assets().set(copy.id,materialize(copy));
+                if(!shot.tray.includes(copy.id))shot.tray.push(copy.id);
+                shot.selected=copy.id;
+                editEpoch++; draft(); ctx.render();
+                $('[data-dialog]').close(); externalTakeDialog=null;
+                notify('参考副本已加入本镜素材。请试听并按需设为参考；原来的引用和成片未改变。');
+                return;
             }
             pending={input:{project:structuredClone(ticket.project),shot_id:ticket.shotId,asset_id:ticket.assetId,
                 take_id:id(),label:label.value,provenance_category:$('[data-external-category]').value,...(conversion?{conversion}:{})}};
@@ -1266,10 +1436,10 @@ export function makeDirectorServices(ctx) {
             pendingRequests.set(key,pending);
             const cached = storageWrite('sessionStorage',key,JSON.stringify(pending));
             if (!cached) notify('无法持久保护生成请求；本页内仍可安全重试，请勿刷新，任务 ID 将在响应后显示。');
-            if(requiresMiddleProtocol(pending.input.project,[shotId])||requiresControlProtocol(pending.input.project,[shotId])){
+            if(requiresMiddleProtocol(pending.input.project,[shotId])||requiresControlProtocol(pending.input.project,[shotId])||pending.input.project.doc.shots.some(s=>s.id===shotId&&s.castBindings?.length)){
                 const report=await request('compile',{project:pending.input.project,shot_id:shotId});
                 assertMiddleProtocol(pending.input.project,report,[shotId]);
-                assertControlProtocol(pending.input.project,report,[shotId]);
+                assertControlProtocol(pending.input.project,report,[shotId]);assertCast(pending.input.project,report,[shotId]);
                 if(submissionOrigin!==contextToken())throw Error('项目已切换，没有提交原关键帧任务；原请求身份保留。');
             }
             const data = await request('generate', {...pending.input,client_id:tab,request_id:pending.request_id});
@@ -1395,11 +1565,53 @@ export function makeDirectorServices(ctx) {
             notify("批次执行暂停，未自动重试提交：" + error.message);
         } finally { busy = false; activeBatch = null; pauseButton.hidden = true; await refreshBatchButton(); }
     }
-    async function generateAll({fresh = false, scope = 'all'} = {}) {
+    let reshootTicket=null, reshootEpoch=0;
+    async function previewReshoot(verify=false){
+        const origin=contextToken(), batch=envelope(), key=stableJSON(batch), epoch=++reshootEpoch;
+        reshootTicket=null;
+        const dialog=$('[data-dialog]');
+        showDialog('补拍预览','<p data-reshoot-wait>正在核对成片、来源帧、当前输入与已采用版本…不会提交任务。</p>');
+        let plan;
+        try {
+            plan=await request('reshoot-plan',{project:batch,verify_weights:verify});
+        } catch (error) {
+            if(epoch!==reshootEpoch||!dialog.open||!dialog.querySelector('[data-reshoot-wait]'))return;
+            dialog.close();
+            throw error;
+        }
+        if(epoch!==reshootEpoch||!dialog.open||!dialog.querySelector('[data-reshoot-wait]'))return;
+        if(origin!==contextToken()||stableJSON(envelope())!==key){dialog.close();notify('项目已变化，请重新预览补拍。');return;}
+        if(plan.schema!=='t8.director.reshoot.v1'||plan.project_id!==batch.id||
+           !Array.isArray(plan.rows)||plan.rows.length!==batch.doc.shots.length||
+           plan.rows.some((r,i)=>r.shot_id!==batch.doc.shots[i].id)||!/^[0-9a-f]{64}$/.test(plan.plan_sha256)){
+            dialog.close();throw Error('补拍结果与工程不一致，未提交任务。');
+        }
+        const labels={keep:'可保留',rebuild:'需重算',unknown:'尚不能确定',missing:'缺片'};
+        const rows=plan.rows.map((r,i)=>`<article class="o-asset"><label><input type="checkbox" data-reshoot-id="${esc(r.shot_id)}"
+            ${r.ready?'checked':'disabled'}> 第 ${i+1} 镜 · ${esc(batch.doc.shots[i].name||'未命名')} · <b>${esc(labels[r.state]||labels.unknown)}</b></label>
+            <p>${esc(r.reasons.join('；'))}</p></article>`).join('');
+        const note=verify?'按原快照核对模型文件摘要；缺摘要时不推断一致。':'按编译输入判断，可保留只指现有成片，不是缓存命中。未读取大模型全文件。';
+        showDialog('补拍预览',`<p>${note} 依赖旧取帧的镜头待上游确认后再补拍。提交只生成候选，不替换已采用版本。</p>
+            <div class="o-grid">${rows}</div><div class="o-row">
+            ${verify?'':'<button data-service="reshoot-verify">另核对模型内容（较慢）</button>'}
+            <button data-service="reshoot-submit" ${plan.rows.some(r=>r.ready)?'':'disabled'}>补拍勾选镜头</button></div>`);
+        reshootTicket={origin,key,epoch,guard:{plan_sha256:plan.plan_sha256,verify_weights:verify},
+            ready:new Set(plan.rows.filter(r=>r.ready).map(r=>r.shot_id))};
+    }
+    async function submitReshoot(){
+        const t=reshootTicket, dialog=$('[data-dialog]');
+        if(!dialog.open||!t||t.epoch!==reshootEpoch||t.origin!==contextToken()||t.key!==stableJSON(envelope()))
+            throw Error('工程已变化，请重新预览补拍。');
+        const ids=[...dialog.querySelectorAll('[data-reshoot-id]:checked')].map(row=>row.dataset.reshootId);
+        if(!ids.length||ids.some(sid=>!t.ready.has(sid)))throw Error('请勾选可补拍的镜头。');
+        reshootTicket=null;dialog.close();
+        await generateAll({scope:'selected',reshoot:{...t,ids}});
+    }
+    async function generateAll({fresh = false, scope = 'all', reshoot = null} = {}) {
         if (busy) { showActiveJob(); return; }
         busy = true;
         const batch = envelope();
-        const selectedIds = new Set(ctx.selectedShotIds?.() || []);
+        const selectedIds = new Set(reshoot?.ids || ctx.selectedShotIds?.() || []);
         const frozenVersions = structuredClone(ctx.versions?.() || []);
         let shots = [...batch.doc.shots];
         let batchId = null, comparisonNote = '';
@@ -1443,7 +1655,7 @@ export function makeDirectorServices(ctx) {
             const report = scope==='all' ? await request("compile", { project: batch }) : await request("compile", { project: batch, shot_ids });
             if(origin!==contextToken()){notify('项目已切换，尚未提交批次。');return;}
             assertMiddleProtocol(batch,report,shot_ids);
-            assertControlProtocol(batch,report,shot_ids);
+            assertControlProtocol(batch,report,shot_ids);assertCast(batch,report,shot_ids);
             if (!report.ready) {
                 const issues = report.errors.map(error => {
                     const index = batch.doc.shots.findIndex(shot => shot.id === error.shot_id);
@@ -1453,10 +1665,11 @@ export function makeDirectorServices(ctx) {
                 notify("全片尚有未完成镜头，未提交任何生成任务；可以单独生成当前镜头。");
                 return;
             }
+            if(reshoot&&(origin!==contextToken()||reshoot.key!==stableJSON(envelope())))throw Error('补拍期间项目已切换或草稿变化，请重新核对。');
             batchId = id();
             saveBatchId(batch.id, batchId);
             const seed = 26091901;
-            await request("batches", { batch_id: batchId, project: batch, seed, shot_ids, seed_map });
+            await request("batches", { batch_id: batchId, project: batch, seed, shot_ids, seed_map, ...(reshoot?{reshoot_guard:reshoot.guard}:{}) });
             if(comparisonNote)notify(comparisonNote);
         } catch (error) {
             notify("批次创建未确认；已保留批次 ID，可核对后继续，未自动重发：" + error.message);
@@ -1544,7 +1757,7 @@ export function makeDirectorServices(ctx) {
     $(".o-footer .o-row").insertAdjacentHTML("beforeend", '<button data-service="resume-batch" hidden>继续剩余镜头</button>');
     $(".o-footer .o-row").insertAdjacentHTML("beforeend", '<button data-service="pause-batch" hidden>本镜完成后暂停</button>');
     $(".o-project .o-row").insertAdjacentHTML("beforeend", '<button data-service="reconnect" title="重新关联缺失的图片、视频或录音；不会删除文件或成品">重连素材</button>');
-    $(".o-project .o-row").insertAdjacentHTML("beforeend", '<button data-service="reference-scope">参考生效范围</button>');
+    $(".o-project .o-row").insertAdjacentHTML("beforeend", '<button data-service="reference-scope">参考生效范围</button><button data-service="shot-cast">本镜角色</button>');
     const importer = document.createElement("input"); importer.type = "file"; importer.accept = ".json"; importer.hidden = true; ctx.root.append(importer);
     importer.onchange = async () => {
         const ticket = beginProjectLoad();
@@ -1584,10 +1797,10 @@ export function makeDirectorServices(ctx) {
             else if (action === "copy-version") await copyVersion(b);
             else if (action === "preview-external-conversion") { b.disabled=true; try { await previewExternalConversion(); } finally { b.disabled=false; } }
             else if (action === "withdraw-external-conversion") { b.disabled=true; try { await withdrawExternalConversion(b); } finally { b.disabled=false; } }
-            else if (action === "register-external-take" || action === "register-normalized-take") {
-                const buttons=[...$('[data-dialog]').querySelectorAll('[data-service="register-external-take"],[data-service="register-normalized-take"],[data-service="preview-external-conversion"]')];
+            else if (action === "register-external-take" || action === "register-normalized-take" || action === "copy-normalized-reference") {
+                const buttons=[...$('[data-dialog]').querySelectorAll('[data-service="register-external-take"],[data-service="register-normalized-take"],[data-service="copy-normalized-reference"],[data-service="preview-external-conversion"]')];
                 for(const button of buttons)button.disabled=true;
-                try { await registerExternalTake(action==="register-normalized-take"); } finally { for(const button of buttons)button.disabled=false; }
+                try { await registerExternalTake(action!=="register-external-take",action==="copy-normalized-reference"); } finally { for(const button of buttons)button.disabled=false; }
             }
             else if (action === "locate-task") {
                 if(!ctx.doc().shots.some(shot=>shot.id===b.dataset.taskShot)){notify('该镜头不在当前草稿，冻结任务仍保留。');return;}
@@ -1606,6 +1819,8 @@ export function makeDirectorServices(ctx) {
                 if(issue.field==="referenceScope") openReferenceScope();
             }
             else if (b.dataset.action === "generate-all") await generateAll();
+            else if (action === "reshoot-preview" || action === "reshoot-verify") await previewReshoot(action==='reshoot-verify');
+            else if (action === "reshoot-submit") await submitReshoot();
             else if (action === "generate-selected") await generateAll({scope:'selected'});
             else if (action === "generate-ungenerated") await generateAll({scope:'ungenerated'});
             else if (action === "generate-modified") await generateAll({scope:'modified'});
@@ -1720,6 +1935,7 @@ export function makeDirectorServices(ctx) {
             else if (action === "split-workflow") await exportEditableSplit();
             else if (action === "import") { importer.value = ""; importer.click(); }
             else if (action === "original") downloadBytes(importFile.name, importFile.bytes);
+            else if (action === "shot-cast") openCast();
             else if (action === "reference-scope") openReferenceScope();
             else if (action === "reconnect") showDialog("按文件内容重连素材", `<p>先选本项目的原素材，再选择一个文件。改名或移到别处不影响原件核对；同名但内容不同会单独提示。不会覆盖旧文件，可撤销。</p><div class="o-grid">${[...ctx.assets().values()].map(a => `<button data-reconnect-asset="${a.id}">${esc(a.name)} · ${a.id.slice(0,8)}${a.missing?' · 缺失':''}</button>`).join("")}</div>`);
         } catch (error) { notify(error.message); if (error.data?.report) showDialog("导出未完成 · 可以修正后重试", `<pre>${esc(JSON.stringify(error.data.report.errors, null, 2))}</pre>`); }
@@ -1761,6 +1977,7 @@ export function makeDirectorServices(ctx) {
                 const before = stableJSON(s), audioReplaced = s.audio === target.id;
                 for (const key of ["first", "last", "audio", "selected"]) if (s[key] === target.id) s[key] = next.id;
                 for (const key of ["refs", "tray"]) s[key] = remap(s[key] || []);
+                for(const c of s.castBindings||[])for(const key of Object.keys(castFields))if(c[key]===target.id)c[key]=next.id;
                 remapMiddleAsset(s,target.id,next.id);
                 remapControlAsset(s,target.id,next.id);
                 if (audioReplaced && s.end > next.duration && check.relation !== "exact") audioRangeNeedsReview = true;

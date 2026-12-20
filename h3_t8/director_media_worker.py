@@ -345,8 +345,12 @@ def metadata(path):
 
     asset = {'width': 0, 'height': 0}
     with av.open(str(path)) as media:
-        video = list(media.streams.video)
+        streams = list(media.streams.video)
+        video = [track for track in streams if not int(getattr(track, "disposition", 0)) & 1024]
         audio = list(media.streams.audio)
+        if (len(video) > 1 or len(audio) > 1 or (video and len(video) != len(streams))
+                or any((track.channels or 0) > 2 for track in audio)):
+            asset['stream_notice'] = True
         if not video and not audio:
             raise ValueError('素材不是可读取的图片、视频或音频')
         asset['kind'] = 'video' if video else 'audio'

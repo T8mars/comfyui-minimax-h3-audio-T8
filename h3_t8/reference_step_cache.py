@@ -96,7 +96,7 @@ def parameter_versions(network):
 def module_contract(network):
     """Bind executable structure, not verified Core VBAR residency metadata.
 
-    Only the three fields written by Core's cast resolver are transport state.
+    Core cast views, signature and the Boolean relayout flag track residency.
     Unknown owners retain their complete scalar contract; this classification
     never selects/replaces a model, callable, LoRA, or its execution path.
     """
@@ -114,7 +114,10 @@ def module_contract(network):
                           and module_call_native(module) and source_current(forward, ops))
         attributes = {key: value for key, value in vars(module).items()
                       if type(value) in (str, bool, int, float, type(None))
-                      and key != "training" and not (core_transport and key in transport)}
+                      and key != "training"
+                      and not (core_transport and (key in transport or (
+                          key == "_v_relayout" and type(value) is bool
+                          and "_v_signature" in vars(module) and "_v_weight" in vars(module))))}
         result.append((name, id(module), id(function), id(getattr(function, "__code__", None)), attributes))
     return result
 

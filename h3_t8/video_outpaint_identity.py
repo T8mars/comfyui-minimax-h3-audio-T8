@@ -16,34 +16,42 @@ from .video_outpaint_plan import canonical
 from .video_outpaint_model_patches import inspect_outpaint_model_patches_advisory, verify_instance_forward
 
 
+def identity_tensor_chunks(value):
+    """Logical tensor views of at most 4 MiB, including Core CUDA Conv3d storage."""
+    if not isinstance(value, torch.Tensor):
+        raise ValueError("a tensor is required for identity")
+    if value.device.type == "meta" or value.layout != torch.strided or value.is_quantized:
+        raise ValueError("execution tensor requires an unsupported materializing conversion")
+    if value.is_contiguous():
+        # Preserve the original byte order and identity for every previously
+        # supported input; never reshape a non-contiguous whole checkpoint.
+        flat = value.detach().reshape(-1)
+        stride = max(1, 4*1024*1024//value.element_size())
+        chunks = (flat[start:start+stride] for start in range(0, flat.numel(), stride))
+    elif (type(value) in (torch.Tensor, torch.nn.Parameter) and value.ndim == 5
+            and value.dtype in (torch.float16, torch.bfloat16, torch.float32)
+            and value.is_contiguous(memory_format=torch.channels_last_3d)):
+        # Native Core CausalConv3d changes CUDA weight storage to NDHWC.
+        # Hash logical NCDHW values, not that transient physical ordering.
+        # Each leading-axis slab is <=4MiB before either CPU copy/reorder.
+        row_bytes = math.prod(value.shape[1:]) * value.element_size()
+        if not 0 < row_bytes <= 4*1024*1024:
+            raise ValueError("NDHWC identity row exceeds bounded materialization budget")
+        rows = max(1, 4*1024*1024 // row_bytes)
+        detached = value.detach()
+        chunks = (detached[start:start+rows] for start in range(0, value.shape[0], rows))
+    else:
+        # A transpose, arbitrary stride, quantized view or foreign tensor
+        # subclass still needs its own audited adapter, not this VAE case.
+        raise ValueError("execution tensor requires an unsupported materializing conversion")
+    return chunks
+
+
 def value_identity(value, *, interrupt_check=None):
     """Hash tensor bytes in <=4MiB copies without repr/address-based identities."""
     if isinstance(value, torch.Tensor):
-        if value.device.type == "meta" or value.layout != torch.strided or value.is_quantized:
-            raise ValueError("execution tensor requires an unsupported materializing conversion")
         digest = hashlib.sha256()
-        if value.is_contiguous():
-            # Preserve the original byte order and identity for every previously
-            # supported input; never reshape a non-contiguous whole checkpoint.
-            flat = value.detach().reshape(-1)
-            stride = max(1, 4*1024*1024//value.element_size())
-            chunks = (flat[start:start+stride] for start in range(0, flat.numel(), stride))
-        elif (type(value) in (torch.Tensor, torch.nn.Parameter) and value.ndim == 5
-                and value.dtype in (torch.float16, torch.bfloat16, torch.float32)
-                and value.is_contiguous(memory_format=torch.channels_last_3d)):
-            # Native Core CausalConv3d changes CUDA weight storage to NDHWC.
-            # Hash logical NCDHW values, not that transient physical ordering.
-            # Each leading-axis slab is <=4MiB before either CPU copy/reorder.
-            row_bytes = math.prod(value.shape[1:]) * value.element_size()
-            if not 0 < row_bytes <= 4*1024*1024:
-                raise ValueError("NDHWC identity row exceeds bounded materialization budget")
-            rows = max(1, 4*1024*1024 // row_bytes)
-            detached = value.detach()
-            chunks = (detached[start:start+rows] for start in range(0, value.shape[0], rows))
-        else:
-            # A transpose, arbitrary stride, quantized view or foreign tensor
-            # subclass still needs its own audited adapter, not this VAE case.
-            raise ValueError("execution tensor requires an unsupported materializing conversion")
+        chunks = identity_tensor_chunks(value)
         for part in chunks:
             if interrupt_check:
                 interrupt_check()
@@ -70,8 +78,17 @@ def native_stock_model_identity(model, *, interrupt_check=None):
     try:
         return _audited_native_stock_model_identity(model, interrupt_check=interrupt_check)
     except UnverifiedModelStack as error:
-        from .patch_stack_policy import nonportable_model_identity
-        return nonportable_model_identity(model, str(error), schema="t8.h3.outpaint/user_stack_v1")
+        from .h3_memory_advanced import ATTACHMENT_KEY
+        from .patch_stack_policy import bind_native_forward_dispatch, nonportable_model_identity
+        identity = nonportable_model_identity(model, str(error), schema="t8.h3.outpaint/user_stack_v1")
+        # The first load can install the selected T8 attention / FFN methods;
+        # Core may restore native bound aliases on unload. Match Stage semantics.
+        get_attachment = getattr(model, "get_attachment", None)
+        receipt = (get_attachment(ATTACHMENT_KEY) if callable(get_attachment)
+                   else (getattr(model, "attachments", None) or {}).get(ATTACHMENT_KEY))
+        if receipt is not None and "network_execution" in identity["execution_selection"]:
+            bind_native_forward_dispatch(model, identity)
+        return identity
 
 
 def _audited_native_stock_model_identity(model, *, interrupt_check=None):

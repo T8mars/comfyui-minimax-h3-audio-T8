@@ -195,3 +195,40 @@ def test_jpeg_restores_source_aspect_only_not_sampler_or_decoded_images(monkeypa
     for frame in frames:
         with Image.open(BytesIO(base64.b64decode(frame.split(',', 1)[1]))) as picture:
             assert picture.size == expected and max(picture.size) <= 128
+
+
+@pytest.mark.parametrize("mode,frames", [("start_middle_end",[0,62,123]),("seam",[50,51,52])])
+def test_inspection_preserves_rng_and_distinct_actual_windows(mode,frames,environment,monkeypatch):
+    class Decoder:
+        def __init__(self,*args):
+            torch.rand(4)  # model constructor must not perturb sampling
+        def decode(self,value):
+            assert value.shape[2]==7
+            return torch.full((22,8,8,3),float(value[0,0,0,0,0])/37)
+    monkeypatch.setattr(preview,'TinyDecoder',Decoder)
+    source = torch.arange(37).reshape(1,1,37,1,1).expand(1,24,37,8,8).float()
+    rng,before=torch.get_rng_state(),source.clone()
+    def run(*args,callback=None):
+        callback(0,source,source,1)
+        return source
+    result=preview.TAEH3PreviewWrapper(settings(inspection=mode,seam_frame=51),'p')(run)
+    assert result is source and torch.equal(source,before) and torch.equal(rng,torch.get_rng_state())
+    event=environment[1][1]
+    assert event['kind']=='frames' and event['decoded_frame_indices']==frames
+    assert event['frame_index_unit']=='frame_24fps' and len(event['frames'])<=3
+    assert all(end-start==7 and start%5==0 for start,end in event["latent_windows"])
+    assert event["decoded_prefix_frames"] is None
+
+
+def test_latent_frames_never_labeled_as_output_frames_or_rounded_outside(monkeypatch):
+    class TwoD:
+        family='independent_2d_latent_frames'
+        def decode(self, value):
+            return torch.zeros(value.shape[2],8,8,3)
+    monkeypatch.setattr(preview,'_check',lambda:None)
+    video=torch.zeros(1,24,37,4,6)
+    _, indices, info = preview.inspection_frames(video,TwoD(),settings(inspection="start_middle_end"))
+    assert info["frame_index_unit"]=="latent"
+    assert indices[0]==0 and indices[-1]==36
+    with pytest.raises(ValueError,match="接缝超出"):
+        preview.inspection_frames(video,TwoD(),settings(inspection="seam",seam_frame=124))
