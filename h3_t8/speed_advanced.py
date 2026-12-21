@@ -1869,6 +1869,13 @@ def _nested_parts(value: Any) -> tuple[torch.Tensor, torch.Tensor]:
     return parts[0], parts[1]
 
 
+def _continuation_target(target: Any, carried: Any) -> Any:
+    """The original empty latent can be on CPU after Core returned a CUDA state."""
+    video, audio = _nested_parts(target)
+    raw_video, raw_audio = _nested_parts(carried)
+    return comfy.nested_tensor.NestedTensor((video.to(raw_video), audio.to(raw_audio)))
+
+
 @torch.no_grad()
 def execute_speed_sampling(
     model,
@@ -1879,6 +1886,9 @@ def execute_speed_sampling(
     seed: int,
     execution_scope: str,
     dct_chunk_size: int,
+    reduce_dense_references: bool = False,
+    adaptive_threshold: float | None = None,
+    measure_stages: bool = False,
 ) -> tuple[dict[str, Any], Any, str, str, str]:
     if speed_plan.get("schema") != SPEED_PLAN_SCHEMA:
         raise ValueError("speed_plan is not a T8 H3 SPEED plan")
@@ -1923,6 +1933,24 @@ def execute_speed_sampling(
             }
         ]
 
+    def timestamp():
+        if not measure_stages:
+            return None
+        import time
+        if torch.cuda.is_initialized():
+            torch.cuda.synchronize()
+        return time.perf_counter()
+
+    references = None
+    if reduce_dense_references and len(stages) > 1:
+        from .speed_references import StageReferences
+        references = StageReferences(speed_source, stages[-1], dct_chunk_size, _build_stage)
+
+    def build_stage(shape):
+        if references is not None:
+            return references.stage(shape["width"], shape["height"])
+        return _build_stage(speed_source, shape["width"], shape["height"])
+
     headroom_token = None
     headroom_report = None
     output_nested = None
@@ -1935,9 +1963,7 @@ def execute_speed_sampling(
         headroom_token, headroom_report = _apply_speed_scoped_headroom()
         initial_residency_release = _release_h3_residency_between_stages(model)
         for stage_index, (shape, segment) in enumerate(zip(stages, segments)):
-            stage = pending_stage or _build_stage(
-                speed_source, shape["width"], shape["height"]
-            )
+            stage = pending_stage or build_stage(shape)
             pending_stage = None
             final_stage = stage
             video, audio = nested_av_parts(stage.latent)
@@ -1971,16 +1997,40 @@ def execute_speed_sampling(
                 raise RuntimeError("SPEED did not construct the next stage noise state")
             segment_sigmas = torch.tensor(segment["sigmas"], dtype=torch.float32)
             denoise_mask = stage.latent.get("noise_mask")
-            output_nested = guider.sample(
-                noise,
-                stage.latent["samples"],
-                sampler,
-                segment_sigmas,
-                denoise_mask=denoise_mask,
-                callback=None,
-                disable_pbar=False,
-                seed=int(seed),
-            )
+            probe = None
+            if (adaptive_threshold is not None and stage_index == 0 and len(stages) == 2
+                    and segments[1]["nfe"] > 1 and denoise_mask is None
+                    and speed_source.get("audio_mode") == "native"
+                    and speed_source.get("first_frame") is None and speed_source.get("last_frame") is None):
+                from .speed_policy import DetailProbe
+                probe = DetailProbe(video, adaptive_threshold)
+            sample_start = timestamp()
+            # The same Core call handles either a single fixed segment or an
+            # optional continuation of exactly one original flow interval.
+            for part in (0, 1):
+                output_nested = guider.sample(
+                    noise,
+                    stage.latent["samples"],
+                    sampler,
+                    segment_sigmas,
+                    denoise_mask=denoise_mask,
+                    callback=probe.callback if probe and part == 0 else None,
+                    disable_pbar=False,
+                    seed=int(seed),
+                )
+                if part or probe is None or not probe.delay():
+                    break
+                from .speed_policy import move_boundary
+                boundary_sigma = float(transitions[0]["sigma"])
+                segment, segments[1], transitions[0] = move_boundary(
+                    segment, segments[1], transitions[0], speed_plan["full_sigmas"])
+                carried = recover_raw_flow_state(output_nested, sigma=boundary_sigma, audio_scale=audio_scale)
+                target = _continuation_target(stage.latent["samples"], carried)
+                noise = solve_segment_noise(carried, target, sigma=boundary_sigma,
+                                            audio_scale=audio_scale, noise_scale=noise_scale)
+                segment_sigmas = torch.tensor(segment["sigmas"][-2:], dtype=torch.float32)
+                del carried, target
+            sample_end = timestamp()
             record: dict[str, Any] = {
                 "stage_index": stage_index,
                 "canvas": [shape["width"], shape["height"]],
@@ -1990,9 +2040,16 @@ def execute_speed_sampling(
                 "nfe": int(segment["nfe"]),
                 "conditioning_report": stage.report,
                 "conditioning_route": stage.route,
+                **({"reference_reduction": references.records[-1]} if references is not None else {}),
                 "audio_scale": audio_scale,
                 "noise_scale": noise_scale,
             }
+            if adaptive_threshold is not None and stage_index == 0:
+                record["online_switch"] = probe.report() if probe else {"reason": "fixed_schedule_preserved"}
+            if measure_stages:
+                from .speed_policy import packed_cost
+                record["packed_cost"] = packed_cost(stage, video, audio, record["nfe"])
+                record["sampling_seconds"] = sample_end - sample_start
             has_transition = stage_index < len(transitions)
             if has_transition:
                 transition = transitions[stage_index]
@@ -2002,6 +2059,7 @@ def execute_speed_sampling(
                 )
                 raw_video, raw_audio = _nested_parts(desired_raw)
                 next_shape = stages[stage_index + 1]
+                transform_start = timestamp()
                 expanded_video, sigma_to, dct_report = dct_expand_official(
                     raw_video,
                     next_shape["latent_height"],
@@ -2011,6 +2069,8 @@ def execute_speed_sampling(
                     seed=int(seed) + (stage_index + 1) * 10_000,
                     chunk_size=int(dct_chunk_size),
                 )
+                if measure_stages:
+                    record["dct_seconds"] = timestamp() - transform_start
                 if not math.isclose(
                     sigma_to, float(transition["aligned_sigma"]), rel_tol=0.0, abs_tol=1e-7
                 ):
@@ -2026,9 +2086,7 @@ def execute_speed_sampling(
                         stage,
                     )
                 else:
-                    next_stage = _build_stage(
-                        speed_source, next_shape["width"], next_shape["height"]
-                    )
+                    next_stage = build_stage(next_shape)
                 next_video_target, next_audio_target = nested_av_parts(next_stage.latent)
                 next_video_target = next_video_target.to(
                     device=raw_video.device, dtype=raw_video.dtype

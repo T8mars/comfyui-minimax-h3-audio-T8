@@ -8,7 +8,7 @@ from safetensors.torch import save_file
 from h3_audio_t8_pkg import h3_fun_control_advanced as fun
 
 
-@pytest.mark.parametrize('encoding', ['legacy', 'native'])
+@pytest.mark.parametrize('encoding', ['legacy', 'native', 'prefixed', 'both'])
 def test_real_native_w4a8_weight_load_and_forward_cpu(tmp_path, encoding):
     from comfy_kitchen.tensor.w4a8_int8 import quantize_w4a8_int8_weight, w4a8_int8_linear
     from comfy_kitchen.tensor import QuantizedTensor
@@ -23,9 +23,10 @@ def test_real_native_w4a8_weight_load_and_forward_cpu(tmp_path, encoding):
         state['control.weight_codebook'] = codebook
     config = {'format': 'asym_w4a8_int8', 'group_size': 16, 'convrot': True, 'convrot_groupsize': 256}
     metadata = {}
-    if encoding == 'legacy':
-        metadata['_quantization_metadata'] = json.dumps({'layers': {'control': config}})
-    else:
+    if encoding != 'native':
+        name = 'model.diffusion_model.control' if encoding in ('prefixed', 'both') else 'control'
+        metadata['_quantization_metadata'] = json.dumps({'layers': {name: config}})
+    if encoding in ('native', 'both'):
         state['control.comfy_quant'] = torch.tensor(list(json.dumps(config).encode()), dtype=torch.uint8)
     path = tmp_path / 'small_payload.safetensors'
     save_file(state, str(path), metadata=metadata)

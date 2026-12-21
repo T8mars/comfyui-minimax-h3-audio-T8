@@ -91,16 +91,44 @@ def read(root):
     return row
 
 
+# T21: bind the delivery-only buffer lifetime change, the optional SPEED
+# callback and the two new helpers. No new site and no media re-acceptance.
+T21_DELIVERY = "h3_t8/h3_av_delivery.py"
+T21_PARENT = "aca1985bd3bf762e030e733b207cd71d1433dd8b2a9a17de6fe7d50943130a58"
+T21_SOURCE = {
+    T21_DELIVERY: "0c11d94caab005501dbe8ae9ea4e0f1ded63e38fb6263bfb6d9bde9940f720f1",
+    "h3_t8/speed_advanced.py": "b24005d8f0ec44275da2dd0563d9a15d8327a56949db4e11df08b4148fd97cd3",
+    "h3_t8/speed_policy.py": "994aad40800ca44cdf02a2edcfc04d74ee48ce63fa944e9ddc71df7f4feea381",
+    "h3_t8/speed_references.py": "657d5d94462889ab0bed81c9c58cfe74e0374f42a94548e2c640d39b4b2b7124",
+}
+T21_SPEED_PARENT = ("h3_t8/speed_advanced.py", "execute_speed_sampling", "guider.sample",
+                    "274bf327d728701da1111002d68c6e5680e40d5b1bb377c5f48552bd2803a5dd")
+T21_SPEED_CALL = "eb486484df6ce445e2b8f23caab96e4969f51528a4a7b49d699e6146d1dd7ff1"
+
+
+def _terminal(relative, current):
+    if relative != T21_DELIVERY:
+        return current
+    if current != T21_PARENT:
+        raise ValueError("T21 requires the exact previous delivery source")
+    return T21_SOURCE[relative]
+
+
 def current_source(row, relative, historical):
     updated = row and row["replacements"].get(relative)
     if not updated:
         return historical
     if updated["previous"] != historical:
         raise ValueError("Community review cannot replace a different historical source: " + relative)
-    return updated["current"]
+    return _terminal(relative, updated["current"])
 
 
 def layout_hash(row, basename, historical):
+    if row and basename == "speed_advanced.py":
+        if (basename in row["layouts"]
+                or historical != "5dd593781c12e69fca3a7552155a63fb5abf3aa6a192b017a43576b16e6e663c"):
+            raise ValueError("T21 cannot replace a different SPEED module")
+        return "5b81d0f22198704447602caae45c03169b73ca9ad48f8512942d477b6e43d915"
     updated = row and row["layouts"].get(basename)
     if not updated:
         return historical
@@ -121,7 +149,10 @@ def effective_sites(row, sites):
     reviewed = [r for r in sites if key(r) not in prior] + row["reviewed_sites"]
     if any(r["path"] == MOBACK_VAE for r in reviewed):
         raise ValueError("MoBack VAE must not replace a historical sampling identity")
-    return [*reviewed, MOBACK_POSTERIOR.copy()]
+    if sum(key(r) == T21_SPEED_PARENT for r in reviewed) != 1:
+        raise ValueError("T21 requires exactly the previous SPEED guider call")
+    updated = [dict(r, call_sha256=T21_SPEED_CALL) if key(r) == T21_SPEED_PARENT else r for r in reviewed]
+    return [*updated, MOBACK_POSTERIOR.copy()]
 
 
 def verify_inputs(root, row, graph, reaches):
@@ -132,7 +163,9 @@ def verify_inputs(root, row, graph, reaches):
     counts = {}
     for names, error in (
         (row["history"], "Community historical fixture changed"),
-        ({k: d["current"] for k, d in row["replacements"].items()}, "Community reviewed terminal source changed"),
+        ({k: _terminal(k, d["current"]) for k, d in row["replacements"].items()},
+         "Community reviewed terminal source changed"),
+        (T21_SOURCE, "T21 sampling or delivery source changed"),
         (row["additional_inputs"], "Community reviewed input changed"),
         (MOBACK_SOURCES, "MoBack reviewed source changed"),
     ):

@@ -279,6 +279,15 @@ def _normalize_fun_quantization(state_dict, metadata):
                 raise ValueError("Expected nonempty quantization layers")
         except (ValueError, TypeError, KeyError) as error:
             raise ValueError("Invalid Fun Control legacy quantization metadata") from error
+    if legacy:
+        from .quantization_layout import align_legacy
+        aligned = align_legacy(legacy, state_dict)
+        if aligned.keys() != legacy.keys():
+            # Only the local metadata sent to Core changes. Do not rename
+            # actual weights, scales or overwrite the caller's metadata.
+            metadata = dict(metadata)
+            metadata["_quantization_metadata"] = json.dumps(dict(payload, layers=aligned))
+        legacy = aligned
     for layer, config in [*native.items(), *legacy.items()]:
         if (not isinstance(layer, str) or layer + ".weight" not in state_dict
                 or not isinstance(config, dict) or not isinstance(config.get("format"), str)):
@@ -296,12 +305,17 @@ def _normalize_fun_quantization(state_dict, metadata):
             raise ValueError("Quantized diffusers Fun Control requires native packed-key conversion first")
         if layer in native and layer in legacy and native[layer] != legacy[layer]:
             raise ValueError("Conflicting native/legacy Fun Control quantization metadata: " + layer)
-    if not legacy:
+    if not legacy or legacy.keys() <= native.keys():
         return state_dict, metadata
     convert = getattr(comfy.utils, "convert_old_quants", None)
     if not callable(convert):
         raise RuntimeError("This Core lacks convert_old_quants required by legacy Fun Control quantization metadata")
     converted, converted_metadata = convert(dict(state_dict), metadata=dict(metadata))
+    # Core may synthesize markers for all legacy entries, including native
+    # ones already proven equivalent. Preserve their exact original objects.
+    for layer in native.keys() & legacy.keys():
+        marker_key = layer + ".comfy_quant"
+        converted[marker_key] = state_dict[marker_key]
     if any(converted.get(key) is not value for key, value in state_dict.items() if not key.endswith(".comfy_quant")):
         raise RuntimeError("Fun Control quantization normalization changed checkpoint tensor objects")
     for layer, config in legacy.items():

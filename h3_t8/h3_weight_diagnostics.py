@@ -10,6 +10,7 @@ from pathlib import Path
 import struct
 
 from .model_recipe_cards import recipe_from_header
+from .quantization_layout import describe_quantization
 
 
 def describe_h3_payload(keys, metadata=None):
@@ -105,6 +106,7 @@ not a prohibition on a separately selected loader.
                 descriptor["count"] += 1
         report.update(dtype_counts=dtypes, adaln_projections=list(projections.values()))
         report.update(describe_h3_payload(header, metadata))
+        report["quantization"] = describe_quantization(header, metadata)
         report["recipe_card"] = recipe_from_header(header, metadata)
         report.update(status="inspected", bytes_read=length + 8, file_size_bytes=size,
                       tensor_values_loaded=False)

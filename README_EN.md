@@ -2,9 +2,9 @@
 
 MiniMax H3 video/audio nodes for ComfyUI: reference control, two-pass and long-video workflows, speech and singing, camera editing, and optional enhancement.
 
-[简体中文](README.md) | English · Current version: **1.112.0** · [Changelog](CHANGELOG.md)
+[简体中文](README.md) | English · Current version: **1.113.0** · [Changelog](CHANGELOG.md)
 
-[Release notes](docs/RELEASE_1.112.0.md) · [Audio spans and reference outpainting](examples/workflows/111-j20/README.md) · [H3 Motion Q-Norm](docs/RELEASE_1.108.0.md) · [22 reviewed creation workflows](examples/workflows/98-nov12-reviewed/README.md)
+[Release notes](docs/RELEASE_1.113.0.md) · [Audio spans and reference outpainting](examples/workflows/111-j20/README.md) · [H3 Motion Q-Norm](docs/RELEASE_1.108.0.md) · [22 reviewed creation workflows](examples/workflows/98-nov12-reviewed/README.md)
 
 [MoBack Turbo (experimental)](docs/MOBACK.md) replaces backgrounds and relights footage in four steps. Connect a video or decoded H3 frames, then guide the edit with text, a background image or an edited keyframe. [Sample workflows](examples/workflows/110-moback/).
 

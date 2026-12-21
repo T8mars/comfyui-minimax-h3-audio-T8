@@ -153,7 +153,12 @@ def _run_isolated_ffmpeg(
         if returncode == 0:
             return
         normalized_returncode = returncode & 0xFFFFFFFF
-        if attempt == 0 and normalized_returncode in _RETRYABLE_FFMPEG_NATIVE_EXIT_CODES:
+        # A Windows FFmpeg process exited with 0xC0000025 during strict
+        # read-back. Retry the exact same validation once, never publication
+        # or an encoder, and only a completed validation can release the file.
+        decode_crash = (operation in ("strict AV decode", "strict video decode")
+                        and normalized_returncode == 0xC0000025)
+        if attempt == 0 and (decode_crash or normalized_returncode in _RETRYABLE_FFMPEG_NATIVE_EXIT_CODES):
             _interruption_check()
             continue
         raise _ffmpeg_failure(log_path, operation, returncode, attempt + 1)

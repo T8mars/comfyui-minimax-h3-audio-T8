@@ -11,7 +11,9 @@ def test_only_finished_stage_loaded_clones_are_released(monkeypatch):
     original = SimpleNamespace(model=base, load_device='cuda:0')
     clone = SimpleNamespace(model=base, load_device='cuda:0', partially_unload_ram=lambda amount: freed.append(amount) or 123)
     unrelated = SimpleNamespace(model=other, load_device='cuda:0', partially_unload_ram=lambda _: (_ for _ in ()).throw(AssertionError()))
-    first, keep = SimpleNamespace(model=clone, device='cuda:0'), SimpleNamespace(model=unrelated, device='cuda:0')
+    # Core weakref finalizers may run while this test drives the clone release.
+    first = SimpleNamespace(model=clone, device='cuda:0', real_model=lambda: base)
+    keep = SimpleNamespace(model=unrelated, device='cuda:0', real_model=lambda: other)
     monkeypatch.setattr(residency.mm, 'current_loaded_models', [first, keep])
     calls = []
     monkeypatch.setattr(residency.mm, 'free_memory', lambda amount, device, keep_loaded: calls.append((device, keep_loaded)))
