@@ -2,9 +2,9 @@
 
 用于 ComfyUI 的 MiniMax H3 视频与声音节点：参考图／音频、双采与长视频、人物口型、运镜编辑，以及可选高清后处理。
 
-简体中文 | [English](README_EN.md) · 当前版本：**1.113.0** · [更新日志](CHANGELOG.md)
+简体中文 | [English](README_EN.md) · 当前版本：**1.114.0** · [更新日志](CHANGELOG.md)
 
-[版本说明](docs/RELEASE_1.113.0.md) · [分段保音与参考扩画](examples/workflows/111-j20/README.md) · [H3 动作增强](docs/RELEASE_1.108.0.md) · [22套已审创作工作流](examples/workflows/98-nov12-reviewed/README.md)
+[版本说明](docs/RELEASE_1.114.0.md) · [Tela 独立生成](docs/TELA.md) · [分段保音与参考扩画](examples/workflows/111-j20/README.md) · [H3 动作增强](docs/RELEASE_1.108.0.md) · [22套已审创作工作流](examples/workflows/98-nov12-reviewed/README.md)
 
 [MoBack 四步换景（实验）](docs/MOBACK.md)：用文字、背景图或编辑好的关键帧给视频换景并重打光。接原片或 H3 解码结果；[三套示例](examples/workflows/110-moback/)。
 

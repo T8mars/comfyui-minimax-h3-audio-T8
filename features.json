@@ -1,4 +1,19 @@
 {
+  "tela_optional_backend": {
+    "preserved_registered_prefix": 849,
+    "registered_nodes": 854,
+    "release_version": "1.114.0",
+    "status": "experimental_opt_in",
+    "guide": "docs/TELA.md",
+    "backends": ["tela_local", "tela_service", "native"],
+    "nodes": [
+      "MiniMaxH3TelaCheckT8", "MiniMaxH3TelaRefsT8", "MiniMaxH3TelaLoRAT8",
+      "MiniMaxH3TelaOptionsT8", "MiniMaxH3TelaVideoT8"
+    ],
+    "bundled_engine": false,
+    "automatic_model_patch_conversion": false,
+    "tests": ["tests/test_tela_client.py", "tests/test_tela_media.py", "tests/test_tela_nodes.py"]
+  },
   "j20_audio_development": {
     "nodes": [
       "MiniMaxH3StereoFoldT8",

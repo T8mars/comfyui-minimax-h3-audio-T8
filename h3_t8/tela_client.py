@@ -1,0 +1,212 @@
+"""Opt-in local Tela transport. No downloads, launcher, global cleanup or fallback."""
+from __future__ import annotations
+
+import http.client
+import json
+import logging
+import math
+import os
+import re
+import time
+from typing import Callable
+
+log = logging.getLogger(__name__)
+
+
+class TelaError(RuntimeError):
+    """A transport or job error. Never includes request headers or media."""
+
+
+def _finite(value):
+    return type(value) is int or (type(value) is float and math.isfinite(value))
+
+
+def _safe(value, secret):
+    if isinstance(value, dict):
+        return {_safe(k, secret): _safe(v, secret) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_safe(v, secret) for v in value]
+    if isinstance(value, str):
+        if secret:
+            value = value.replace(secret, "[redacted]")
+        return re.sub(r"data:[^\s]+", "[media]", value, flags=re.IGNORECASE)
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
+
+
+def _message(body, secret):
+    details = body.get("error") if isinstance(body, dict) else None
+    message = details.get("message") if isinstance(details, dict) else details
+    if not isinstance(message, str):
+        return "未返回错误详情"
+    if secret:
+        message = message.replace(secret, "[redacted]")
+    message = re.sub(r"data:[^\s]+|[a-zA-Z0-9+/=]{80,}", "[media]", message)
+    detail = " ".join(message.split())[:400]
+    if "cannot upgrade shared ledger gate" in detail:
+        detail += "；服务读取参考素材时锁冲突。请使用已修复的 Tela 服务（见 docs/TELA.md），或手动选择 tela_local。未自动重试。"
+    return detail
+
+
+def _parse(raw):
+    try:
+        d = json.loads(raw)
+    except (ValueError, UnicodeError):
+        d = None
+    if not isinstance(d, dict):
+        raise TelaError("服务未返回 Tela JSON 对象；请检查本机端口。")
+    return d
+
+
+def _select(d, names):
+    return {key: d[key] for key in names.split() if key in d}
+
+
+class TelaClient:
+    """Endpoint and secret belong to the operator, never a shared graph."""
+
+    def __init__(self, *, timeout=3600, poll=0.65, interrupt: Callable = lambda: None):
+        port = os.getenv("T8_TELA_PORT", "8765")
+        if not re.fullmatch("[0-9]{1,5}", port) or not 0 < int(port) < 65536:
+            raise ValueError("T8_TELA_PORT 应是有效的本机 TCP 端口。")
+        self.port = int(port)
+        self._key = os.getenv("T8_TELA_API_KEY", "")
+        if self._key and not re.fullmatch(r"[!-~]+", self._key):
+            raise ValueError("T8_TELA_API_KEY 格式无效，请检查环境变量。")
+        if not _finite(timeout) or timeout <= 0 or not _finite(poll) or poll <= 0:
+            raise ValueError("timeout and poll must be finite and positive")
+        self.timeout, self.poll, self.interrupt = timeout, poll, interrupt
+
+    def _check(self, deadline):
+        self.interrupt()
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TelaError("Tela 请求超时。")
+        return left
+
+    def _call(self, method, path, *, deadline=None, body=None, content=False):
+        # A new direct socket per call. No redirects, environment proxies or POST retries.
+        left = self._check(deadline) if deadline is not None else 5.0
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=min(left, 30.0))
+        headers = {"Accept": "video/mp4" if content else "application/json"}
+        if self._key and path != "/health":
+            headers["Authorization"] = "Bearer " + self._key
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        try:
+            conn.request(method, path, body, headers)
+            res = conn.getresponse()
+            if res.status not in (200, 201, 202):
+                try:
+                    error = _parse(res.read(32768))
+                except TelaError:
+                    error = {}
+                detail = _message(error, self._key)
+                hint = {401: "请检查 T8_TELA_API_KEY", 409: "服务忙或不支持在运行中取消",
+                        413: "素材超过服务端的请求体限制"}.get(res.status, "")
+                raise TelaError(f"Tela HTTP {res.status} {method} {path} {hint}: {detail}")
+            if content:
+                if res.getheader("Content-Type", "").split(";")[0].lower() not in (
+                        "video/mp4", "application/octet-stream"):
+                    raise TelaError("下载结果不是 MP4。")
+                length = res.length
+                chunks = bytearray()
+                while True:
+                    self._check(deadline)
+                    part = res.read(1024 * 1024)
+                    if not part:
+                        break
+                    chunks.extend(part)
+                if not chunks or (length is not None and len(chunks) != length):
+                    raise TelaError("Tela 成片下载不完整。")
+                return bytes(chunks)
+            return _parse(res.read())
+        except (OSError, http.client.HTTPException) as e:
+            note = "提交状态未知，请确认服务端队列后再试。" if method == "POST" else "检查 tela serve 进程。"
+            raise TelaError(f"Tela 127.0.0.1:{self.port} {method} {path}: {type(e).__name__}；{note}") from None
+        finally:
+            conn.close()
+
+    def health(self, deadline=None):
+        data = self._call("GET", "/health", deadline=deadline)
+        if data.get("ok") is not True or not isinstance(data.get("ready"), bool):
+            raise TelaError("端口未返回有效的 Tela /health 信息。")
+        return _safe(_select(data, "status ready version abi_version gpu vram_free_mb vram_total_mb "
+                            "vram_loaded jobs_queued jobs_in_progress renders residency perf"), self._key)
+
+    def inspect(self):
+        end = time.monotonic() + self.timeout
+        state = self.health(end)
+        result = dict(port=self.port, health=state, models=[], authenticated_route_checked=False)
+        # Warn about stock 0.6.1, but never reject a compatible fork on its version string.
+        if state.get("version") in ("0.6.1", "v0.6.1"):
+            result["reference_warning"] = (
+                "原版 Tela 0.6.1 服务加载参考图或视频可能报锁冲突。"
+                "已回移修复的版本可继续使用；配置说明见 docs/TELA.md。"
+            )
+        if state["ready"]:
+            listing = self._call("GET", "/v1/models", deadline=end).get("data")
+            if not isinstance(listing, list):
+                raise TelaError("Tela 没有返回可读的模型列表。")
+            result.update(models=[_select(x, "id capabilities upscaler") for x in listing if isinstance(x, dict)],
+                          authenticated_route_checked=True)
+        return _safe(result, self._key)
+
+    def _delete(self, jid):
+        try:
+            response = self._call("DELETE", "/v1/videos/" + jid)
+            if response.get("id") == jid and response.get("deleted") is True:
+                return True
+            log.warning("Tela did not confirm removal of %s", jid)
+        except TelaError as e:
+            log.warning("Tela job %s may remain on the server: %s", jid, e)
+        return False
+
+    def render(self, payload, decode, progress=lambda value: None):
+        started = time.monotonic()
+        end = started + self.timeout
+        state = self.health(end)
+        if not state["ready"]:
+            raise TelaError("Tela 正在加载或停止，尚未就绪，未提交任务。")
+        raw = json.dumps(payload, allow_nan=False, ensure_ascii=False, separators=(",", ":")).encode()
+        job = self._call("POST", "/v1/videos", deadline=end, body=raw)
+        del raw
+        jid = job.get("id")
+        if not isinstance(jid, str) or not re.fullmatch(r"vid_[A-Za-z0-9_-]+", jid):
+            raise TelaError("Tela 未返回合法任务 ID，不会重发或删除未知任务。")
+        path = "/v1/videos/" + jid
+        last = -1
+        try:
+            while True:
+                self._check(end)
+                if job.get("id") != jid:
+                    raise TelaError("Tela 轮询任务 ID 不一致。")
+                status = job.get("status")
+                if status == "completed":
+                    break
+                if status not in ("queued", "in_progress"):
+                    detail = _message(job, self._key)
+                    raise TelaError(f"Tela {jid} 未完成: {detail}")
+                n = job.get("progress", 0)
+                if _finite(n) and 0 <= n <= 100 and min(99, int(n)) > last:
+                    last = min(99, int(n))
+                    progress(last)
+                wait = min(end, time.monotonic() + self.poll)
+                while time.monotonic() < wait:
+                    self._check(end)
+                    time.sleep(max(0, min(0.2, wait - time.monotonic())))
+                job = self._call("GET", path, deadline=end)
+            blob = self._call("GET", path + "/content", deadline=end, content=True)
+            self._check(end)
+            video, info = decode(blob)
+            self._check(end)
+            report = dict(backend="tela", job_id=jid, engine_version=state.get("version"),
+                          gpu=state.get("gpu"), elapsed_s=round(time.monotonic()-started, 4),
+                          result=info, server=_safe(_select(job, "model size frames width height seconds elapsed_s tela"), self._key))
+            progress(100)
+        finally:
+            # Only a job created by this execution. A rejected cancel is not success.
+            removed = self._delete(jid)
+        report["job_removed"] = removed
+        return video, report

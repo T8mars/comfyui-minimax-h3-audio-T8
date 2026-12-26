@@ -522,8 +522,14 @@ class _AudioSpansExtension(_MoBackExtension):
         return [*(await super().get_node_list()), *NODES]
 
 
+class _TelaExtension(_AudioSpansExtension):
+    async def get_node_list(self):
+        from .h3_t8.nodes_tela import NODES
+        return [*(await super().get_node_list()), *NODES]
+
+
 def comfy_entrypoint():
-    return _AudioSpansExtension()
+    return _TelaExtension()
 
 
 WEB_DIRECTORY = "./web"

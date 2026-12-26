@@ -106,7 +106,24 @@ T21_SPEED_PARENT = ("h3_t8/speed_advanced.py", "execute_speed_sampling", "guider
 T21_SPEED_CALL = "eb486484df6ce445e2b8f23caab96e4969f51528a4a7b49d699e6146d1dd7ff1"
 
 
+# The optional external job runner appends five nodes after the original
+# entrypoint. Pin that transition and both transports, not new native samplers.
+TELA_PARENT = "5fd1a482effc56f261685fa3f1658c3dc88232bc9de3786b0efbfe39909d4728"
+TELA_SOURCE = {
+    "__init__.py": "a1ba5355b04f8b890b54e7c07ea512815f2bc63f4b5287c21946a82b23ac0bff",
+    "h3_t8/nodes_tela.py": "91ca9261928827402c94160f376f1e64afaf4e7b753851afc911fd579060448b",
+    "h3_t8/tela_client.py": "fa1379277c59942db5e2bd9ebbf78b70b088a7492fe81d22c2dd51086c119322",
+    "h3_t8/tela_local.py": "61e40ed67c785a92b023a66544d8944e377173c6f48831497852fcf2a9be9973",
+    "h3_t8/tela_media.py": "b6c0c235d08286dd947ea06f8812761d17089688a7913d25a6081f53976e0728",
+    "h3_t8/tela_plan.py": "c94d4d0241b147d75accbea8d4d9c98bf74db44d01b1dff5043e09e73f4e13cd",
+}
+
+
 def _terminal(relative, current):
+    if relative == "__init__.py":
+        if current != TELA_PARENT:
+            raise ValueError("Tela requires the exact previous T8 entrypoint")
+        return TELA_SOURCE[relative]
     if relative != T21_DELIVERY:
         return current
     if current != T21_PARENT:
@@ -165,6 +182,7 @@ def verify_inputs(root, row, graph, reaches):
         (row["history"], "Community historical fixture changed"),
         ({k: _terminal(k, d["current"]) for k, d in row["replacements"].items()},
          "Community reviewed terminal source changed"),
+        (TELA_SOURCE, "Tela entrypoint or external job source changed"),
         (T21_SOURCE, "T21 sampling or delivery source changed"),
         (row["additional_inputs"], "Community reviewed input changed"),
         (MOBACK_SOURCES, "MoBack reviewed source changed"),

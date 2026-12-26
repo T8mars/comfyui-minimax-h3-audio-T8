@@ -1,4 +1,19 @@
 {
+  "tela_optional_backend": {
+    "preserved_registered_prefix": 849,
+    "registered_nodes": 854,
+    "release_version": "1.114.0",
+    "status": "experimental_opt_in",
+    "guide": "docs/TELA.md",
+    "backends": ["tela_local", "tela_service", "native"],
+    "nodes": [
+      "MiniMaxH3TelaCheckT8", "MiniMaxH3TelaRefsT8", "MiniMaxH3TelaLoRAT8",
+      "MiniMaxH3TelaOptionsT8", "MiniMaxH3TelaVideoT8"
+    ],
+    "bundled_engine": false,
+    "automatic_model_patch_conversion": false,
+    "tests": ["tests/test_tela_client.py", "tests/test_tela_media.py", "tests/test_tela_nodes.py"]
+  },
   "j20_audio_development": {
     "nodes": [
       "MiniMaxH3StereoFoldT8",
@@ -1656,7 +1671,7 @@
     ]
   },
   "name": "minimax-h3-audio-T8",
-  "version": "1.113.0",
+  "version": "1.114.0",
   "release_1_79_0": {
     "scope": "Dual-MODEL4+learned-upscale+4, KJ/Sol integration, official regular Topaz upscaling, R1 reliability, VDN upstream override coexistence",
     "qualification": "Reviewed two-segment8s prefix-lock sample accepted; old workflow defaults preserved.177 targetedCPU and62 VDN/Core checks passed; no GPU rerun for override gate removal.",
