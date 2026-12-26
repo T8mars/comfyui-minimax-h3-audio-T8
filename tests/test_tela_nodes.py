@@ -295,6 +295,46 @@ def test_real_worker_counters_are_not_requested_switches(tmp_path):
                                        sample_ms=29526.26, decode_ms=12.5)
 
 
+def test_cold_worker_retries_only_version_with_remaining_budget(operator, monkeypatch):
+    calls = []
+
+    def probe(cmd, **kwargs):
+        assert cmd[-1] == "--version"
+        calls.append(kwargs["timeout"])
+        if len(calls) == 1:
+            raise subprocess.TimeoutExpired(cmd, 30)
+        return SimpleNamespace(stdout=b"sfumato tela 0.6.1")
+
+    monkeypatch.setattr(subprocess, "run", probe)
+    monkeypatch.setattr(local, "time", SimpleNamespace(monotonic=lambda: 43.5))
+    settings = local._render_settings(10, 50, lambda: None)
+    assert settings["version_check_retried"] and settings["version"] == "sfumato tela 0.6.1"
+    assert calls == [30, 16.5]
+
+
+@pytest.mark.parametrize("reason", ["expired", "cancelled", "other", "timeout_twice"])
+def test_no_render_after_cold_probe_failure(operator, monkeypatch, reason):
+    calls = []
+
+    def probe(cmd, **kwargs):
+        assert cmd[-1] == "--version"
+        calls.append(kwargs["timeout"])
+        if reason == "other":
+            raise OSError("worker is missing")
+        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+    def interrupt():
+        if calls and reason == "cancelled":
+            raise InterruptedError("cancelled between probes")
+
+    monkeypatch.setattr(subprocess, "run", probe)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("started rendering"))
+    monkeypatch.setattr(local, "time", SimpleNamespace(monotonic=lambda: 400 if calls and reason == "expired" else 10))
+    with pytest.raises(InterruptedError if reason == "cancelled" else local.TelaError):
+        local.render(plan(), timeout=120, interrupt=interrupt, progress=lambda n: None)
+    assert calls == ([30, 60] if reason == "timeout_twice" else [30])
+
+
 def test_expired_version_check_does_not_launch_render(operator, monkeypatch):
     def timeout(cmd, **kwargs):
         assert cmd[-1] == "--version" and kwargs["timeout"] == 1
@@ -312,3 +352,134 @@ def test_single_forced_track():
         with pytest.raises(ValueError, match="forced"):
             plan(audio="forced", refs=refs)
     assert len(plan(audio="forced", refs=(mp4, mp4, wav)).media) == 3
+
+
+def dual(**kwargs):
+    values = dict(mode="split", upscaler="new unlisted.safetensors", target_width=1120, target_height=640)
+    return nodes.MiniMaxH3TelaTwoPassT8.execute(**{**values, **kwargs}).result[0]
+
+
+@pytest.mark.parametrize(("mode", "steps", "split", "refine_steps", "modifier", "counts"), [
+    ("split", 0, "4+2", 3, "4+2", (4, 2)),
+    ("split", 8, "4+4", 3, "4+4", (4, 4)),
+    ("refine", 0, "4+2", 3, "denoise=0.8:steps=3", (6, 3)),
+    ("refine", 0, "4+2", 0, "denoise=0.8", (6, None)),
+    ("refine", 12, "", 5, "denoise=0.8:steps=5", (12, 5)),
+])
+def test_two_pass_identical_cli_and_http(operator, mode, steps, split, refine_steps, modifier, counts):
+    base = Options(knots="" if steps else PIKA_KNOTS, sampler="lcm", shift="12/3", step_cache="tea")
+    opts = dual(options=base, mode=mode, split=split, refine_steps=refine_steps, stage2_sampler="euler")
+    assert not base.two_pass and opts.knots == base.knots
+    r = plan(steps=steps, options=opts, loras=[Lora("custom", -.75, "fold"), Lora("extra", .5, "branch")])
+    assert r.output_size == (1120, 640)
+    cmd = local._command(r, operator)
+    msg = r.http()
+    expected = f"new unlisted.safetensors:{modifier}:sampler=euler:size=1120x640"
+    assert cmd.count("--latent-upscaler") == 1
+    assert cmd[cmd.index("--latent-upscaler")+1] == msg["latent-upscaler"] == expected
+    assert "denoise" not in msg and "stage2_sampler" not in msg and "--denoise" not in cmd
+    assert msg["sampler"] == "lcm" and msg["step-cache"] == "tea" and msg["shift"] == "12/3"
+    assert msg["options"] == ["lora=custom:-0.75:fold", "lora=extra:0.5:branch"]
+    if not steps:
+        assert msg["knots"] == PIKA_KNOTS and "steps" not in msg
+    else:
+        assert msg["steps"] == steps and "knots" not in msg
+    report = r.summary()
+    assert "prompt" not in report["requested"] and "requested_two_pass" not in msg
+    info = report["requested_two_pass"]
+    assert info["mode"] == mode and (info["stage1_steps"], info["stage2_steps"]) == counts
+    assert info["target_size"] == "1120x640" and info["input_size"] == "896x512"
+
+
+def test_two_pass_legacy_and_custom_sigma():
+    old = Options(upscaler="name", split="4+2", high_size="1120x640")
+    assert plan(options=old).http()["latent-upscaler"] == "name:4+2:size=1120x640"
+    assert not Options().two_pass and "requested_two_pass" not in plan().summary()
+    assert nodes.NODES[-1] is nodes.MiniMaxH3TelaTwoPassT8
+    for opts in (old, dual(), dual(mode="refine")):
+        with pytest.raises(ValueError, match="双采已设置"):
+            dual(options=opts)
+    request = plan(options=dual(split="2+4", split_sigma=.63, stage2_spark_warmup=0.,
+                                target_height=1152, target_width=640, options=Options(knots=PIKA_KNOTS)))
+    assert request.http()["latent-upscaler"] == "new unlisted.safetensors:2+4:split=0.63:spark-warmup=0.0:size=640x1152"
+    assert request.output_size == (640, 1152)
+    assert "spark" not in request.fields
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"mode": "fake"}, {"target_width": True}, {"target_height": 0}, {"target_width": 1119},
+    {"target_width": 1120.0}, {"upscaler": "../private"}, {"upscaler": "bad:split=1"},
+    {"upscaler": "none"}, {"upscaler": "OFF"}, {"upscaler": ""}, {"stage2_sampler": "bad"},
+    {"split": "0+3"}, {"split": "1001+1"}, {"split": "3+4+2"}, {"split": None},
+    {"split_sigma": -1}, {"split_sigma": 1}, {"split_sigma": float("nan")},
+    {"options": Options(knots=PIKA_KNOTS), "split_sigma": .8},
+    {"options": Options(knots=PIKA_KNOTS), "split": "6+3"},
+    {"stage2_spark_warmup": -.001}, {"stage2_spark_warmup": 1.1}, {"stage2_spark_warmup": float("inf")},
+    {"mode": "refine", "denoise": 0}, {"mode": "refine", "denoise": True},
+    {"mode": "refine", "denoise": 1.001}, {"mode": "refine", "denoise": float("nan")},
+    {"mode": "refine", "refine_steps": 1001}, {"mode": "refine", "refine_steps": -1},
+    {"mode": "refine", "refine_steps": 3.5}, {"mode": "refine", "refine_steps": True},
+])
+def test_two_pass_reject_invalid_request(kwargs):
+    with pytest.raises(ValueError):
+        dual(**kwargs)
+
+
+def test_two_pass_does_not_allow_ambiguous_wire_modes():
+    for both in (dict(denoise=.3, split="4+2"), dict(denoise=.4, split_sigma=.25),
+                 dict(split="3+3", refine_steps=3)):
+        with pytest.raises(ValueError):
+            plan(options=Options(upscaler="test", high_size="640x896", **both))
+    with pytest.raises(ValueError, match="采样表"):
+        plan(steps=9, options=dual(split="4+4"))
+    with pytest.raises(ValueError, match="quant"):
+        plan(options=dual(options=Options(dit="int8"))).http()
+
+
+def test_two_pass_counter_only_if_logged(tmp_path):
+    log = tmp_path / "worker.log"
+    log.write_text("latent_upscaler bad\ntext_encoder prompt_cache=hit-something\n")
+    assert local._observed(log) == {}
+    log.write_text("cache prompt=miss sheet=miss guide=miss sound=miss\n"
+                   "latent_upscaler src=896x512 dst=1120x640 t=22 ms=1859.5\n")
+    assert local._observed(log) == dict(upscale_from="896x512", upscale_to="1120x640",
+                                        upscale_ms=1859.5, prompt_cache_hit=False)
+    log.write_text("text_encoder prompt_cache=hit\n")
+    assert local._observed(log) == {"prompt_cache_hit": True}
+
+
+def test_partial_lora_evidence_is_typed_and_deduplicated(tmp_path):
+    log = tmp_path / "worker.log"
+    line = "lora private.safetensors: loaded 208 adapter(s); skipped 102 unmatched/incompatible tensor(s) (20.5%)\n"
+    log.write_text(line * 2 + "lora private.safetensors: not an engine counter\n")
+    assert local._observed(log) == {"partial_lora_loads": [{"loaded_adapters": 208, "skipped_tensors": 102}]}
+
+
+def test_report_second_sampler_only_if_worker_observed_the_override(tmp_path):
+    log = tmp_path / "worker.log"
+    log.write_text("latent_upscaler stage2 sampler=euler (stage1 lcm)\n")
+    assert local._observed(log) == {"stage1_sampler": "lcm", "stage2_sampler": "euler"}
+    log.write_text("latent_upscaler stage2 sampler=local/file (stage1 lcm)\n")
+    assert local._observed(log) == {}
+
+
+def test_long_worker_log_keeps_early_warning_and_final_size(tmp_path):
+    log = tmp_path / "worker.log"
+    log.write_bytes(b"tela: warning: running 8 steps on private.safetensors with no LoRA can produce "
+                    b"under-denoised video and quiet audio; raise --steps\n"
+                    + b"x" * 300000 + b"\nlatent_upscaler src=896x512 dst=1120x640 t=5 ms=1324.2\n")
+    assert local._observed(log) == dict(base_short_schedule_warning=True, upscale_from="896x512",
+                                        upscale_to="1120x640", upscale_ms=1324.2)
+    log.write_bytes(b"tela: warning: running 8 steps on private.safetensors\n")
+    assert local._observed(log) == {}
+
+
+def test_only_report_audio_warning_if_worker_warned(tmp_path):
+    log = tmp_path / "worker.log"
+    log.write_text("tela: warning: video-only LoRA 'private' paired with audio generation at cfg=1.0: "
+                   "audio latents are unguided and may degrade\n")
+    assert local._observed(log) == {"unguided_audio_warning": True}
+    log.write_text("tela: cfg: --cfg > 1.0 requires a non-empty --prompt-neg (negative prompt)\n")
+    assert "negative" in local._diagnostics(log, plan())
+    assert "CFG > 1" in local._diagnostics(log, plan())
+    assert local._observed(log) == {}

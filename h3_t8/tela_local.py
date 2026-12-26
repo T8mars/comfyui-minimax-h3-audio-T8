@@ -102,8 +102,16 @@ def _stop(process):
 def _observed(path):
     """Expose only typed worker counters. A requested Spark flag isn't a hit."""
     with path.open("rb") as fh:
-        fh.seek(max(0, path.stat().st_size - 131072))
-        lines = fh.read().decode("utf8", "replace").splitlines()
+        # Preflight warnings are at the start, perf counters at the end. Do not parse
+        # a partial line at either side of the gap as a real engine observation.
+        size = path.stat().st_size
+        if size > 262144:
+            head = fh.read(131072).rpartition(b"\n")[0]
+            fh.seek(size - 131072)
+            raw = head + b"\n" + fh.read().partition(b"\n")[2]
+        else:
+            raw = fh.read()
+        lines = raw.decode("utf8", "replace").splitlines()
     out = {}
     for line in lines:
         if line.startswith("[tela:perf] "):
@@ -117,6 +125,33 @@ def _observed(path):
             match = re.search(r"\bhit=([01])\b", line)
             if match:
                 out["clip_cache_hit"] = match[1] == "1"
+        elif line.startswith("lora "):
+            # v0.6.1 can emit the same warning at preflight and load. Never count it twice or
+            # include local paths / weight keys in the receipt. Missing warning != proof of full coverage.
+            match = re.search(r": loaded (\d{1,10}) adapter\(s\); skipped ([1-9]\d{0,9}) "
+                              r"unmatched/incompatible tensor\(s\)", line)
+            if match:
+                record = dict(loaded_adapters=int(match[1]), skipped_tensors=int(match[2]))
+                warnings = out.setdefault("partial_lora_loads", [])
+                if record not in warnings:
+                    warnings.append(record)
+        elif line.startswith("tela: warning: video-only LoRA ") and "audio latents are unguided" in line:
+            out["unguided_audio_warning"] = True
+        elif (line.startswith("tela: warning: running ")
+              and "with no LoRA can produce under-denoised video and quiet audio" in line):
+            out["base_short_schedule_warning"] = True
+        elif line.startswith("latent_upscaler stage2 "):
+            match = re.fullmatch(r"latent_upscaler stage2 sampler=([a-z][a-z0-9_]{0,31}) "
+                                 r"\(stage1 ([a-z][a-z0-9_]{0,31})\)", line)
+            if match:
+                out.update(stage1_sampler=match[2], stage2_sampler=match[1])
+        elif line.startswith("latent_upscaler "):
+            match = re.fullmatch(r"latent_upscaler src=(\d{1,10}x\d{1,10}) dst=(\d{1,10}x\d{1,10}) "
+                                 r"t=\d{1,10} ms=(\d{1,14}(?:\.\d+)?)", line)
+            if match:
+                out.update(upscale_from=match[1], upscale_to=match[2], upscale_ms=float(match[3]))
+        elif match := re.match(r"^(?:text_encoder prompt_cache|cache prompt)=(hit|miss)(?:\s|$)", line):
+            out["prompt_cache_hit"] = match[1] == "hit"
         elif line.startswith("plan spark_skipped="):
             out["spark_skipped"] = True
             for key, val in re.findall(r"\b(rows|min_rows)=(\d{1,12})\b", line):
@@ -133,7 +168,27 @@ def _diagnostics(path, recipe):
         if prompt:
             tail = tail.replace(prompt, "[prompt]")
     lines = [s.strip() for s in tail.splitlines() if s.strip()]
-    return " ".join(lines[-2:])[-600:]
+    detail = " ".join(lines[-2:])[-600:]
+    if "requires a non-empty --prompt-neg" in detail:
+        detail += "；当前引擎要求 CFG > 1 时在 negative 填写负面提示词。未自动修改 CFG。"
+    return detail
+
+
+def _render_settings(started, timeout, interrupt):
+    # A cold Windows process can spend the first 30 s paging in engine DLLs.
+    # Retry only this read-only --version probe, never a render or an HTTP job.
+    try:
+        return inspect(timeout=min(30, timeout))
+    except TelaError as exc:
+        if timeout <= 30 or not isinstance(exc.__cause__, subprocess.TimeoutExpired):
+            raise
+        interrupt()
+        remaining = timeout - (time.monotonic() - started)
+        if remaining <= 0:
+            raise
+    settings = inspect(timeout=min(60, remaining))
+    settings["version_check_retried"] = True
+    return settings
 
 
 def render(recipe, *, timeout, interrupt, progress):
@@ -144,7 +199,8 @@ def render(recipe, *, timeout, interrupt, progress):
             raise TelaError("本地 Tela 超时，已停止本次任务。")
 
     check_time()
-    settings = inspect(timeout=min(30, timeout))
+    settings = _render_settings(started, timeout, interrupt)
+    check_time()
     with tempfile.TemporaryDirectory(prefix="t8-tela-") as tmp:
         folder = Path(tmp)
         cmd = _command(recipe, folder)
@@ -175,5 +231,16 @@ def render(recipe, *, timeout, interrupt, progress):
         interrupt()
         check_time()
         progress(100)
-        return video, dict(backend="tela_local", engine=settings, result=info, observed=_observed(log),
-                           elapsed_s=round(time.monotonic()-started, 4))
+        observed = _observed(log)
+        report = dict(backend="tela_local", engine=settings, result=info, observed=observed,
+                      elapsed_s=round(time.monotonic()-started, 4))
+        warnings = []
+        if observed.get("partial_lora_loads"):
+            warnings.append("Tela 报告部分 LoRA 张量不匹配或未加载。成片不代表全部权重已生效，未替换模型。")
+        if observed.get("unguided_audio_warning"):
+            warnings.append("Tela 提示所用 LoRA 仅针对视频，当前声音缺少引导，音质可能下降。")
+        if observed.get("base_short_schedule_warning"):
+            warnings.append("Tela 提示纯底模在当前步数下可能去噪不足、声音偏轻。未自动加 LoRA 或改步数。")
+        if warnings:
+            report["warning"] = " ".join(warnings)
+        return video, report

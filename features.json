@@ -1,15 +1,16 @@
 {
   "tela_optional_backend": {
-    "preserved_registered_prefix": 849,
-    "registered_nodes": 854,
-    "release_version": "1.114.0",
+    "preserved_registered_prefix": 854,
+    "registered_nodes": 855,
+    "release_version": "1.115.0",
     "status": "experimental_opt_in",
     "guide": "docs/TELA.md",
     "backends": ["tela_local", "tela_service", "native"],
     "nodes": [
       "MiniMaxH3TelaCheckT8", "MiniMaxH3TelaRefsT8", "MiniMaxH3TelaLoRAT8",
-      "MiniMaxH3TelaOptionsT8", "MiniMaxH3TelaVideoT8"
+      "MiniMaxH3TelaOptionsT8", "MiniMaxH3TelaVideoT8", "MiniMaxH3TelaTwoPassT8"
     ],
+    "two_pass_modes": ["split", "refine"],
     "bundled_engine": false,
     "automatic_model_patch_conversion": false,
     "tests": ["tests/test_tela_client.py", "tests/test_tela_media.py", "tests/test_tela_nodes.py"]

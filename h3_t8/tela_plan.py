@@ -67,6 +67,64 @@ class Options:
     text: str = "inherit"
     attn: str = "inherit"
     vae: str = "inherit"
+    # Split continues one schedule; refine completes it, then starts a new pass.
+    denoise: float | None = None
+    refine_steps: int = 0
+    stage2_sampler: str = "inherit"
+    split_sigma: float = 0.
+    stage2_spark_warmup: float = -1.
+
+    @property
+    def two_pass(self):
+        return bool(self.upscaler or self.high_size or self.split or self.denoise is not None
+                    or self.refine_steps or self.stage2_sampler != "inherit" or self.split_sigma
+                    or self.stage2_spark_warmup != -1)
+
+    def latent_spec(self, steps):
+        name = asset(self.upscaler, "latent upscaler")
+        if name.lower() in ("none", "off"):
+            raise ValueError("潜空间放大需要模型，none/off 不会放大。")
+        if (not isinstance(self.high_size, str) or not re.fullmatch(r"[1-9][0-9]*x[1-9][0-9]*", self.high_size)
+                or any(int(x) % 32 for x in self.high_size.split("x"))):
+            raise ValueError("潜放目标宽高须为 32 的正整数倍，例：1120x640。")
+        if self.stage2_sampler not in SAMPLERS:
+            raise ValueError("Invalid Tela stage2_sampler")
+        if type(self.refine_steps) is not int or not 0 <= self.refine_steps <= 1000:
+            raise ValueError("refine_steps: 0 沿用原表尾段，或指定 1–1000 步。")
+        if not 0 <= _number(self.split_sigma, "split_sigma") < 1:
+            raise ValueError("split_sigma: 0 沿用原表，或输入 (0, 1) 之间的值。")
+        parts = [name]
+        if self.denoise is not None:
+            if self.split or self.split_sigma:
+                raise ValueError("refine 不能同时指定 split 或 split_sigma。")
+            if not 0 < _number(self.denoise, "denoise") <= 1:
+                raise ValueError("denoise 必须大于 0 且不超过 1。")
+            parts.append(f"denoise={self.denoise}")
+            if self.refine_steps:
+                parts.append(f"steps={self.refine_steps}")
+        else:
+            if self.refine_steps:
+                raise ValueError("refine_steps 需要指定 denoise。")
+            if not isinstance(self.split, str) or not re.fullmatch(r"[1-9][0-9]*\+[1-9][0-9]*", self.split):
+                raise ValueError("潜放切换步数例：4+2")
+            low, high = map(int, self.split.split("+"))
+            if max(low, high) > 1000:
+                raise ValueError("Tela split 每段步数须在 1–1000 之间。")
+            n = steps or (len(self.knots.split(",")) - 1 if self.knots else None)
+            if n and n != low + high:
+                raise ValueError("切换前后步数之和须与所填采样表或步数一致。完整采样后再细化请选 refine。")
+            parts.append(self.split)
+            if self.split_sigma:
+                if self.knots and self.split_sigma >= float(self.knots.split(",")[low - 1]):
+                    raise ValueError("split_sigma 必须小于切换前一步的 sigma。")
+                parts.append(f"split={self.split_sigma}")
+        if self.stage2_sampler != "inherit":
+            parts.append("sampler=" + self.stage2_sampler)
+        if self.stage2_spark_warmup != -1:
+            if not 0 <= _number(self.stage2_spark_warmup, "stage2_spark_warmup") <= 1:
+                raise ValueError("stage2_spark_warmup must be in [0,1] or -1")
+            parts.append(f"spark-warmup={self.stage2_spark_warmup}")
+        return ":".join([*parts, "size=" + self.high_size])
 
     def fields(self, steps):
         result = {}
@@ -97,16 +155,8 @@ class Options:
             if not 0 <= _number(self.spark_warmup, "spark_warmup") <= 1:
                 raise ValueError("spark_warmup must be in [0,1] or -1")
             result["spark-warmup"] = self.spark_warmup
-        if self.split or self.upscaler or self.high_size:
-            name = asset(self.upscaler, "latent upscaler")
-            if not re.fullmatch(r"[1-9]\d*\+[1-9]\d*", self.split):
-                raise ValueError("潜放切换步数例：4+2")
-            if not re.fullmatch(r"[1-9]\d*x[1-9]\d*", self.high_size):
-                raise ValueError("潜放目标宽高例：1120x640")
-            n = steps or (len(self.knots.split(","))-1 if self.knots else None)
-            if n and n != sum(map(int, self.split.split("+"))):
-                raise ValueError("切换前后步数之和须与所填采样表或步数一致。")
-            result["latent-upscaler"] = f"{name}:{self.split}:size={self.high_size}"
+        if self.two_pass:
+            result["latent-upscaler"] = self.latent_spec(steps)
         return result
 
     def quant(self):
@@ -148,6 +198,7 @@ class Recipe:
     loras: list[str]
     quant: list[str]
     output_size: tuple[int, int]
+    requested_two_pass: dict | None = None
 
     def http(self):
         if self.quant:
@@ -179,7 +230,8 @@ class Recipe:
 
     def summary(self):
         # No prompts or uploaded media in the UI receipt.
-        return dict(requested={k: v for k, v in self.fields.items() if not k.startswith("prompt")},
+        extra = {"requested_two_pass": self.requested_two_pass} if self.requested_two_pass else {}
+        return dict(**extra, requested={k: v for k, v in self.fields.items() if not k.startswith("prompt")},
                     expected_output_frames=self.output_frames, loras=self.loras, quant=self.quant,
                     inputs=[dict(kind=m.field, type=m.extension, sha256=hashlib.sha256(m.data).hexdigest())
                             for m in self.media],
@@ -224,4 +276,15 @@ def build(*, prompt, width, height, frames, seed, model="", steps=0, cfg=1.0, au
         if img is not None:
             media.append(Media(field, "png", tela_media.image_png(img)))
     output_size = tuple(map(int, opts.high_size.split("x"))) if opts.high_size else (width, height)
-    return Recipe(fields, media, selected, opts.quant(), output_size)
+    dual = None
+    if opts.two_pass:
+        if opts.split:
+            low, high = map(int, opts.split.split("+"))
+        else:
+            low = steps or (len(opts.knots.split(",")) - 1 if opts.knots else None)
+            high = opts.refine_steps or None  # Engine selects the tail; do not claim measured NFEs.
+        dual = dict(mode="split" if opts.split else "refine", input_size=fields["size"],
+                    target_size=opts.high_size, stage1_steps=low, stage2_steps=high,
+                    stage2_sampler=opts.stage2_sampler, denoise=opts.denoise,
+                    split_sigma=opts.split_sigma or None, upscaler=opts.upscaler)
+    return Recipe(fields, media, selected, opts.quant(), output_size, dual)

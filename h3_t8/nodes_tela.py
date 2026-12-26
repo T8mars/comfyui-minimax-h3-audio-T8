@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from dataclasses import replace
 
 from comfy_api.latest import io
 
@@ -192,5 +193,55 @@ class MiniMaxH3TelaVideoT8(io.ComfyNode):
         return _result({**report, **recipe.summary()}, video)
 
 
+class MiniMaxH3TelaTwoPassT8(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(node_id=cls.__name__, display_name="H3 Tela · 潜空间双采 / Two Pass (T8)",
+            category=CATEGORY, is_experimental=True,
+            description="接在「加速与采样」和「极速生成」之间。split 将同一采样表拆成两段；"
+                        "refine 在一采完成后放大、加噪并细化。上游 upscaler / split / high_size 留空。"
+                        "只使用当前模式的参数，不更换底模或 LoRA。",
+            inputs=[_combo("mode", ["split", "refine"], display_name="双采方式 / mode",
+                           tooltip="split：4+2 / 4+4。refine：完整 6 步后另加 3 步。"),
+                    io.String.Input("upscaler", display_name="潜放模型 / upscaler",
+                                    default="minimax_h3_latent_upscaler_3d_fp16.safetensors",
+                                    tooltip="Tela 模型目录中潜空间放大器的文件名，不是底模。"),
+                    io.Int.Input("target_width", display_name="目标宽度", default=1120, min=32, max=65536, step=32),
+                    io.Int.Input("target_height", display_name="目标高度", default=640, min=32, max=65536, step=32),
+                    _combo("stage2_sampler", SAMPLERS, display_name="二采采样器",
+                           tooltip="二采采样器。inherit 沿用一采，不改变一采的采样器。"),
+                    io.String.Input("split", display_name="split · 分段步数", default="4+2",
+                                    tooltip="仅 split：如 4+2 或 4+4；总和须匹配上游采样表。"),
+                    io.Float.Input("denoise", display_name="refine · 降噪", default=.8, min=.000001, max=1., step=.01,
+                                   tooltip="仅 refine：二采起始噪声强度，越高改动越大。"),
+                    io.Int.Input("refine_steps", display_name="refine · 额外步数", default=3, min=0, max=1000,
+                                 tooltip="仅 refine：额外细化步数。0 从 denoise 处沿用原表尾段，正值按步数重新排表。"),
+                    io.Float.Input("split_sigma", display_name="split · 切换 σ", default=0., min=0., max=.999999, step=.01, advanced=True,
+                                   tooltip="仅 split：0 沿用采样表。指定非零值会重排二采 sigma。"),
+                    io.Float.Input("stage2_spark_warmup", default=-1., min=-1., max=1., step=.01, advanced=True,
+                                   tooltip="二采 Spark 预热；-1 沿用引擎，0–1 指定比例。不自动开启 Spark。"),
+                    OPT.Input("options", optional=True)],
+            outputs=[OPT.Output("options")])
+
+    @classmethod
+    def execute(cls, mode, upscaler, target_width, target_height, stage2_sampler="inherit",
+                split="4+2", denoise=.8, refine_steps=3, split_sigma=0., stage2_spark_warmup=-1., options=None):
+        base = Options() if options is None else options
+        if base.two_pass:
+            raise ValueError("双采已设置。请只接一个双采节点，并将上游 upscaler、split、high_size 留空。")
+        if mode == "split":
+            branch = dict(split=split, split_sigma=split_sigma)
+        elif mode == "refine":
+            branch = dict(denoise=denoise, refine_steps=refine_steps)
+        else:
+            raise ValueError("Tela 双采模式请选择 split 或 refine。")
+        if type(target_width) is not int or type(target_height) is not int:
+            raise ValueError("双采目标尺寸须为整数。")
+        result = replace(base, upscaler=upscaler, high_size=f"{target_width}x{target_height}",
+                         stage2_sampler=stage2_sampler, stage2_spark_warmup=stage2_spark_warmup, **branch)
+        result.latent_spec(0)  # Validate the active branch now; Video also checks the submitted step count.
+        return io.NodeOutput(result)
+
+
 NODES = [MiniMaxH3TelaCheckT8, MiniMaxH3TelaRefsT8, MiniMaxH3TelaLoRAT8,
-         MiniMaxH3TelaOptionsT8, MiniMaxH3TelaVideoT8]
+         MiniMaxH3TelaOptionsT8, MiniMaxH3TelaVideoT8, MiniMaxH3TelaTwoPassT8]
