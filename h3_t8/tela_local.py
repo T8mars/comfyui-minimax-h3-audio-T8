@@ -25,10 +25,14 @@ def _configuration():
     models = Path(root)
     if not models.is_absolute() or not models.is_dir():
         raise TelaError("T8_TELA_MODELS 必须指向已存在的模型根目录。")
-    budget = os.getenv("T8_TELA_VRAM_MB", "")
-    if budget and not re.fullmatch(r"[1-9][0-9]*", budget):
-        raise TelaError("T8_TELA_VRAM_MB 应填写正整数 MiB 或留空。")
-    return exe, models, budget
+    return exe, models, _budget("T8_TELA_VRAM_MB"), _budget("T8_TELA_RAM_MB")
+
+
+def _budget(name):
+    value = os.getenv(name, "")
+    if value and (not re.fullmatch(r"[1-9][0-9]{0,9}", value) or int(value) > 2147483647):
+        raise TelaError(f"{name} 应填写正整数 MiB 或留空。")
+    return value
 
 
 def _env():
@@ -42,7 +46,7 @@ _FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def inspect(timeout=30):
-    exe, models, budget = _configuration()
+    exe, models, budget, ram = _configuration()
     try:
         r = subprocess.run([str(exe), "--version"], env=_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                            cwd=exe.parent, timeout=timeout, creationflags=_FLAGS, check=True)
@@ -53,18 +57,20 @@ def inspect(timeout=30):
     version = r.stdout.decode("utf8", "replace").strip().splitlines()
     if not version or "tela" not in version[0].lower():
         raise TelaError("未识别 Tela 版本输出。")
-    return dict(version=version[0][:120], vram_mb=budget or "auto", model_roots={
-        name: (models / name).is_dir() for name in ("diffusion_models", "text_encoders", "loras", "vae")})
+    return dict(version=version[0][:120], vram_mb=budget or "auto", ram_mb=ram or "auto",
+                model_roots=_model_roots(models))
 
 
-def _command(recipe, folder):
-    exe, models, budget = _configuration()
+def _model_roots(models):
+    return {name: (models / name).is_dir() for name in ("diffusion_models", "text_encoders", "loras", "vae")}
+
+
+def _command(recipe, folder, *, resources=None):
+    exe, models, budget, ram = _configuration()
     if not recipe.fields.get("model"):
         raise ValueError("本地直跑请明确填写底模文件名。不会自动下载或改用默认模型。")
     cmd = [str(exe), "render", "--offline", "--models", str(models), "--checkpoint", recipe.fields["model"],
            "--metadata", "none", "--preview", "off"]
-    if budget:
-        cmd += ["--vram-budget", budget + "mb"]
     text = os.getenv("T8_TELA_TEXT_ENCODER")
     if text:
         from .tela_plan import asset
@@ -86,6 +92,12 @@ def _command(recipe, folder):
         path = folder / f"media_{index}.{media.extension}"
         path.write_bytes(media.data)
         cmd += ["--ref" if media.field == "refs" else "--" + media.field, str(path)]
+    if resources is not None:
+        budget, ram = resources.local_budgets(budget, ram)
+    if budget:
+        cmd += ["--vram-budget", f"{budget}mb"]
+    if ram:
+        cmd += ["--ram-budget", f"{ram}mb"]
     return [*cmd, "-o", str(folder / "result.mp4")]
 
 
@@ -174,7 +186,26 @@ def _diagnostics(path, recipe):
     return detail
 
 
+# Cache a successful read-only probe, not a command, recipe, model or process.
+# The explicit environment Check always invokes --version.
+_last_probe = None
+
+
 def _render_settings(started, timeout, interrupt):
+    global _last_probe
+    exe, models, vram, ram = _configuration()
+    stat = exe.stat()
+    key = (exe.resolve(), stat.st_size, stat.st_mtime_ns, stat.st_ino, exe.parent.stat().st_mtime_ns)
+    previous = _last_probe
+    if previous and previous[0] == key and 0 <= started - previous[1] < 300:
+        return dict(version=previous[2], version_check_cached=True, vram_mb=vram or "auto",
+                    ram_mb=ram or "auto", model_roots=_model_roots(models))
+    settings = _probe(started, timeout, interrupt)
+    _last_probe = (key, time.monotonic(), settings["version"])
+    return settings
+
+
+def _probe(started, timeout, interrupt):
     # A cold Windows process can spend the first 30 s paging in engine DLLs.
     # Retry only this read-only --version probe, never a render or an HTTP job.
     try:
@@ -191,7 +222,7 @@ def _render_settings(started, timeout, interrupt):
     return settings
 
 
-def render(recipe, *, timeout, interrupt, progress):
+def render(recipe, *, timeout, interrupt, progress, resources=None):
     started = time.monotonic()
     interrupt()
     def check_time():
@@ -199,11 +230,17 @@ def render(recipe, *, timeout, interrupt, progress):
             raise TelaError("本地 Tela 超时，已停止本次任务。")
 
     check_time()
+    if resources is not None and resources.send is not None:
+        resources.tick("checking")
     settings = _render_settings(started, timeout, interrupt)
+    interrupt()
     check_time()
     with tempfile.TemporaryDirectory(prefix="t8-tela-") as tmp:
         folder = Path(tmp)
-        cmd = _command(recipe, folder)
+        cmd = _command(recipe, folder, resources=resources)
+        if resources is not None:
+            settings["vram_mb"] = str(resources.report["effective_vram_mb"] or "auto")
+            settings["ram_mb"] = str(resources.report["effective_ram_mb"] or "auto")
         interrupt()
         log = folder / "worker.log"
         progress(1)
@@ -218,7 +255,12 @@ def render(recipe, *, timeout, interrupt, progress):
                 while proc.poll() is None:
                     interrupt()
                     check_time()
-                    time.sleep(.2)
+                    if resources is not None:
+                        resources.tick()
+                    try:
+                        proc.wait(timeout=.2)
+                    except subprocess.TimeoutExpired:
+                        pass
             finally:
                 _stop(proc)
         interrupt()

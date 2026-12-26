@@ -106,16 +106,17 @@ T21_SPEED_PARENT = ("h3_t8/speed_advanced.py", "execute_speed_sampling", "guider
 T21_SPEED_CALL = "eb486484df6ce445e2b8f23caab96e4969f51528a4a7b49d699e6146d1dd7ff1"
 
 
-# The optional external job runner appends five nodes after the original
+# The optional external job runner appends seven nodes after the original
 # entrypoint. Pin that transition and both transports, not new native samplers.
 TELA_PARENT = "5fd1a482effc56f261685fa3f1658c3dc88232bc9de3786b0efbfe39909d4728"
 TELA_SOURCE = {
     "__init__.py": "a1ba5355b04f8b890b54e7c07ea512815f2bc63f4b5287c21946a82b23ac0bff",
-    "h3_t8/nodes_tela.py": "2e4bf7a6ba939fa17f78ede5b360d65e19a71e7ea6b3b1cc48b093438c57d50e",
-    "h3_t8/tela_client.py": "fa1379277c59942db5e2bd9ebbf78b70b088a7492fe81d22c2dd51086c119322",
-    "h3_t8/tela_local.py": "9ba2f805064c15ff4b9584bc9b6200df4c35da4689917e0a028ff6b22e409092",
+    "h3_t8/nodes_tela.py": "2cbd4d3ed908d2bf7b046a5a1a3ca3debcfe1f82b65ec1be4c02173ad9206489",
+    "h3_t8/tela_client.py": "b59c30d21c877bc680d15748ddc36651478a5403c011b6744c9525993826afab",
+    "h3_t8/tela_local.py": "58321e935c5ac57bb5e226b385134238afc0cda6147fcdd65e160db20c94a3a0",
     "h3_t8/tela_media.py": "b6c0c235d08286dd947ea06f8812761d17089688a7913d25a6081f53976e0728",
-    "h3_t8/tela_plan.py": "ce6ad3efea3d07e19a72c0ff539e163c3f1014d54c3fe7ffa991ccd888a62514",
+    "h3_t8/tela_plan.py": "ab5fadd6961b00eaaa0f6f2771a3083d547f29db39a5e427e1a2b44b2438f7c9",
+    "h3_t8/tela_resources.py": "672fc9fdf6a0f7db5ea84aa94bcf67af0ff480c7d8144bf7853ada3f01b2f619",
 }
 
 

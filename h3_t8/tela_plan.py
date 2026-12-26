@@ -8,6 +8,7 @@ import re
 from dataclasses import dataclass
 
 from . import tela_media
+from .tela_resources import Policy
 
 SAMPLERS = ["inherit", "lcm", "euler", "piflow", "res_multistep", "res_2s", "er_sde",
             "euler_ancestral", "dpmpp_2m", "dpmpp_2m_sde", "dpmpp_3m_sde"]
@@ -73,6 +74,7 @@ class Options:
     stage2_sampler: str = "inherit"
     split_sigma: float = 0.
     stage2_spark_warmup: float = -1.
+    resources: Policy | None = None  # job policy, never part of an engine sampling recipe
 
     @property
     def two_pass(self):

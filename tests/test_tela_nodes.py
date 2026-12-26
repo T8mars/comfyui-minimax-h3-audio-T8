@@ -395,7 +395,7 @@ def test_two_pass_legacy_and_custom_sigma():
     old = Options(upscaler="name", split="4+2", high_size="1120x640")
     assert plan(options=old).http()["latent-upscaler"] == "name:4+2:size=1120x640"
     assert not Options().two_pass and "requested_two_pass" not in plan().summary()
-    assert nodes.NODES[-1] is nodes.MiniMaxH3TelaTwoPassT8
+    assert nodes.NODES[-2:] == [nodes.MiniMaxH3TelaTwoPassT8, nodes.MiniMaxH3TelaResourcesT8]
     for opts in (old, dual(), dual(mode="refine")):
         with pytest.raises(ValueError, match="双采已设置"):
             dual(options=opts)

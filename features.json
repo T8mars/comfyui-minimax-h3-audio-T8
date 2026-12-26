@@ -1,19 +1,28 @@
 {
   "tela_optional_backend": {
-    "preserved_registered_prefix": 854,
-    "registered_nodes": 855,
-    "release_version": "1.115.0",
+    "preserved_registered_prefix": 855,
+    "registered_nodes": 856,
+    "release_version": "1.116.0",
     "status": "experimental_opt_in",
     "guide": "docs/TELA.md",
     "backends": ["tela_local", "tela_service", "native"],
     "nodes": [
       "MiniMaxH3TelaCheckT8", "MiniMaxH3TelaRefsT8", "MiniMaxH3TelaLoRAT8",
-      "MiniMaxH3TelaOptionsT8", "MiniMaxH3TelaVideoT8", "MiniMaxH3TelaTwoPassT8"
+      "MiniMaxH3TelaOptionsT8", "MiniMaxH3TelaVideoT8", "MiniMaxH3TelaTwoPassT8",
+      "MiniMaxH3TelaResourcesT8"
     ],
     "two_pass_modes": ["split", "refine"],
+    "resources": {
+      "status": "released",
+      "default": "auto",
+      "local_budgets_mib": ["vram_mb", "ram_mb", "reserve_mb"],
+      "service_after": ["inherit", "immediate", "delayed"],
+      "service_budgets": "startup_only",
+      "device_monitor": "client_scoped"
+    },
     "bundled_engine": false,
     "automatic_model_patch_conversion": false,
-    "tests": ["tests/test_tela_client.py", "tests/test_tela_media.py", "tests/test_tela_nodes.py"]
+    "tests": ["tests/test_tela_client.py", "tests/test_tela_media.py", "tests/test_tela_nodes.py", "tests/test_tela_resources.py"]
   },
   "j20_audio_development": {
     "nodes": [

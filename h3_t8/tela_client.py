@@ -8,6 +8,8 @@ import math
 import os
 import re
 import time
+import threading
+import weakref
 from typing import Callable
 
 log = logging.getLogger(__name__)
@@ -63,10 +65,97 @@ def _select(d, names):
     return {key: d[key] for key in names.split() if key in d}
 
 
+_gate_lock = threading.Lock()
+_gates = weakref.WeakValueDictionary()
+
+
+class _IdleGate:
+    """Per loopback endpoint. No timer unless explicitly requested for a completed job."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.latest = self.timer = None
+
+    @classmethod
+    def begin(cls, port):
+        with _gate_lock:
+            gate = _gates.setdefault(port, cls())
+        with gate.lock:
+            if gate.timer is not None:
+                gate.timer.cancel()
+                gate.timer = None
+            gate.latest = object()
+            return gate, gate.latest
+
+    def finish(self, ticket, owner, initial, removed):
+        res = owner.resources
+        mode = res.policy.service_after
+        if mode == "inherit":
+            return "inherited"
+        if not removed or not owner._key or not _idle(initial):
+            return "skipped_unconfirmed"
+        if mode == "immediate":
+            return self._free(ticket, owner.port, owner._key, initial)
+
+        def later(port, key):
+            result = self._free(ticket, port, key, initial)
+            log.info("Tela on port %d: delayed release = %s", port, result)
+
+        with self.lock:
+            if self.latest is not ticket:
+                return "superseded"
+            seconds = res.policy.idle_seconds
+            self.timer = threading.Timer(seconds, later, args=(owner.port, owner._key))
+            self.timer.daemon = True
+            self.timer.start()
+            res.report["idle_seconds"] = seconds
+            return "scheduled"
+
+    def _free(self, ticket, port, key, initial):
+        # Do not replay the prompt's interrupt check after it has ended. A new job
+        # cancels the old ticket even if the timer was already checking health.
+        try:
+            client = TelaClient()
+            if port != client.port or key != client._key:
+                return "skipped_changed_service"
+            with self.lock:
+                if self.latest is not ticket:
+                    return "superseded"
+                self.timer = None
+            state = client.health()
+            if not _idle(state) or not _same_render(initial, state):
+                return "skipped_busy_or_changed"
+            if not state["vram_loaded"]:
+                return "already_idle"
+            with self.lock:
+                if self.latest is not ticket:
+                    return "superseded"
+                reply = client._call("POST", "/free")
+            if reply.get("ok") is True:
+                after = client.health()
+                if _idle(after) and _same_render(initial, after) and not after["vram_loaded"]:
+                    return "released"
+            return "unconfirmed"
+        except Exception:
+            return "unconfirmed"
+
+
+def _idle(state):
+    return (state.get("ready") is True and type(state.get("vram_loaded")) is bool
+            and all(type(state.get(k)) is int and state[k] == 0 for k in ("jobs_queued", "jobs_in_progress"))
+            and type(state.get("renders")) is int and state["renders"] >= 0)
+
+
+def _same_render(initial, state):
+    return (state["renders"] == initial["renders"] + 1 and
+            all(initial.get(k) is not None and initial[k] == state.get(k) for k in ("version", "abi_version", "gpu")))
+
+
 class TelaClient:
     """Endpoint and secret belong to the operator, never a shared graph."""
 
-    def __init__(self, *, timeout=3600, poll=0.65, interrupt: Callable = lambda: None):
+    def __init__(self, *, timeout=3600, poll=0.65, interrupt: Callable = lambda: None, resources=None):
+        self.resources = resources
         port = os.getenv("T8_TELA_PORT", "8765")
         if not re.fullmatch("[0-9]{1,5}", port) or not 0 < int(port) < 65536:
             raise ValueError("T8_TELA_PORT 应是有效的本机 TCP 端口。")
@@ -133,7 +222,7 @@ class TelaClient:
         if data.get("ok") is not True or not isinstance(data.get("ready"), bool):
             raise TelaError("端口未返回有效的 Tela /health 信息。")
         return _safe(_select(data, "status ready version abi_version gpu vram_free_mb vram_total_mb "
-                            "vram_loaded jobs_queued jobs_in_progress renders residency perf"), self._key)
+                            "vram_loaded idle_unload_seconds jobs_queued jobs_in_progress renders residency perf"), self._key)
 
     def inspect(self):
         end = time.monotonic() + self.timeout
@@ -166,10 +255,14 @@ class TelaClient:
     def render(self, payload, decode, progress=lambda value: None):
         started = time.monotonic()
         end = started + self.timeout
+        gate, ticket = _IdleGate.begin(self.port)
         state = self.health(end)
         if not state["ready"]:
             raise TelaError("Tela 正在加载或停止，尚未就绪，未提交任务。")
         raw = json.dumps(payload, allow_nan=False, ensure_ascii=False, separators=(",", ":")).encode()
+        if self.resources is not None:
+            self._check(end)
+            self.resources.service_start(state)
         job = self._call("POST", "/v1/videos", deadline=end, body=raw)
         del raw
         jid = job.get("id")
@@ -188,6 +281,8 @@ class TelaClient:
                 if status not in ("queued", "in_progress"):
                     detail = _message(job, self._key)
                     raise TelaError(f"Tela {jid} 未完成: {detail}")
+                if self.resources is not None:
+                    self.resources.tick("queued" if status == "queued" else "running")
                 n = job.get("progress", 0)
                 if _finite(n) and 0 <= n <= 100 and min(99, int(n)) > last:
                     last = min(99, int(n))
@@ -209,4 +304,12 @@ class TelaClient:
             # Only a job created by this execution. A rejected cancel is not success.
             removed = self._delete(jid)
         report["job_removed"] = removed
+        if self.resources is not None:
+            try:
+                outcome = gate.finish(ticket, self, state, removed)
+            except Exception:
+                outcome = "unconfirmed"
+            self.resources.report["service_release"] = outcome
+            if outcome.startswith("skipped") or outcome == "unconfirmed":
+                self.resources.warnings.append("未确认服务卸载：请检查独占服务的密钥、状态、任务计数和 /free 支持。成片已保留。")
         return video, report

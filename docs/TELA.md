@@ -16,7 +16,7 @@ $env:T8_TELA_VRAM_MB = '8192'
 # 在此窗口调用你原来的 ComfyUI 启动命令
 ```
 
-只要求指定可执行文件绝对路径。模型根目录默认使用当前 ComfyUI 的 models，文本编码器与显存预算可留空。按引擎规则放置 diffusion_models、text_encoders、loras、vae。模型填文件名或 ID，不填绝对路径。每次直跑新建一个离线子进程；不会下载模型，也不会主动卸载其他工作流的权重。显存预算不包括其他应用。若 FFmpeg 支持 NVIDIA 硬编，可在启动前显式设置 `$env:TELA_VIDEO_CODEC='h264_nvenc'`。
+只要求指定可执行文件绝对路径。模型根目录默认使用当前 ComfyUI 的 models，文本编码器与显存预算可留空。按引擎规则放置 diffusion_models、text_encoders、loras、vae。模型填文件名或 ID，不填绝对路径。每次直跑新建一个离线子进程；不下载模型、不关闭其他进程。默认显存紧张时会请 Comfy 回收同卡的可卸载模型，选 off 可关闭。若 FFmpeg 支持 NVIDIA 硬编，可在启动前显式设置 `$env:TELA_VIDEO_CODEC='h264_nvenc'`。
 
 3. “环境检查”选 `tela_local` 并运行。这里只确认版本和目录，不代表模型已加载。将 Load Image 接“极速生成”的 reference_image，video 输出接 Save Video。选择文件、输入提示词后排队。需要时用文本显示节点查看 report_json。
 
@@ -34,9 +34,30 @@ $env:T8_TELA_VRAM_MB = '8192'
 
 **要试 Spark**，固定其他参数，先把两次的尺寸都设为 1024×576，再分别选 off 和 on。输入较小时，即使选 on 也可能跳过；本次 896×512 实测为 10774 行，低于引擎的 12288 行门槛。报告中的 requested 是请求值；observed 只摘录进程明确输出的计时、开关和跳过原因，不会把字段缺失当成加速命中。切换引擎、缓存、量化、折叠方式和编码器都可能改变画面或耗时。
 
+## 资源与速度：连续出片不反复卸载
+
+**单条直跑用 `tela_local`；同一套模型连续生成，优先用 `tela_service` + `inherit`。** 前者每次启动独立进程，退出即释放其资源；后者由你启动服务并复用驻留的权重。ComfyUI 的清显存按钮不会直接管理另一进程。节点不启动后台服务，不改变底模、LoRA、采样表、步数、分辨率或精度。
+
+旧图无需重接，默认按需回收、服务沿用原有策略。想自己调整，搜索 **H3 Tela · 资源与速度**，把它接在「加速与采样」或「潜空间双采」与「极速生成」的 `options` 之间。单采也能单独使用。只连一个；`native` 透传不会执行这套资源策略。
+
+| 显存策略 | 什么时候用 | 生成前做什么 |
+| --- | --- | --- |
+| `auto`（默认） | 日常使用 | 显存够用时不清缓存、不卸模型。紧张时先释放 Comfy 缓存，复测后才请 Comfy 按需卸载同卡模型。仍不足才收紧本次直跑预算。 |
+| `fixed` | 要复现实验预算 | 同样按需回收，但不降低已设置的预算。 |
+| `release` | Comfy 模型占用过多 | 主动请求卸载同卡的 Comfy 模型，再评估直跑预算。后续原生节点可能需要重新加载。 |
+| `off` | 自己管理显存 | 不请求回收、不自动调整；仍传递显式设置的直跑预算。 |
+
+- **直跑预算**：显存和系统内存以 MiB 为单位。非零节点值优先；0 沿用 `T8_TELA_VRAM_MB` / `T8_TELA_RAM_MB` 或引擎默认。预算是引擎的调度参数，**不是进程硬上限**。显存预留默认 1536 MiB。例如设置 8192，回收后剩余 7168，则自动请求 5632；空闲充足时仍为 8192。没有设置显存预算时，按 8192 MiB 作为回收参考线，充足时不强加上限。如果可用显存连预留值都达不到，会提示风险，有余量时只按至多一半尝试。若原先使用引擎自身的 `TELA_VRAM_BUDGET`，未设置直跑显存预算时保留它。只有明确设置系统内存预算时，自动策略才会按实际可用内存收紧。
+- **服务预算**：已运行的 HTTP 服务不接受每个任务更改内存参数。请启动时传 `--vram-budget 8gb`、按需加 `--ram-budget`。若在节点填了预算，报告中的 `resources.suggested_startup_args` 会给出对应的启动参数，不会替你重启服务。服务已热时不按冷启动预算重复腾空显存。**共享服务用 `inherit`**；仅独占、配置了密钥的本机服务可以选 `immediate`（完成后立即请求卸载）或 `delayed`（默认空闲 90 秒再请求）。延迟等待不占用节点，连续提交会取消旧计时，服务本身的超时仍会生效。
+- 服务卸载仅在本次成片取回、任务删除确认后考虑。核对服务、渲染次数和空闲状态；忙碌、状态不全或服务更换则跳过。服务的 `/free` 是整台服务操作，无法保证与其他客户端原子互斥。**卸载显存不等于服务退出，也不保证归还全部系统内存。** 退出 ComfyUI 不会保留未到期的本地计时器；建议服务同时配置 `--idle-unload-seconds`。
+- **实时状态**：运行时只向发起任务的客户端发送简短状态，约每秒刷新一次，右下角可关闭。显示的是**整卡**用量与系统可用内存，不是 Tela 进程独占量。CPU 前端会尝试通过可选的 NVML 读取单卡数据，不为监控初始化 CUDA；无法确认设备就不代卸模型。关闭「实时状态」不影响预算决策。
+- 在极速生成的 `report_json → resources` 查看回收前后、实际请求预算和状态。`scheduled` 只是已安排，不代表已卸载；延迟结果见后台日志或稍后查「环境检查」的 `vram_loaded`。不支持卸载不影响已取回的成片。任务删除回执 `job_removed` 不是显存释放回执。
+
+做速度或逐帧对照时请尽量保持同卡余量一致。显存紧张时，即使种子和采样表不变，Tela 内部调度也可能影响耗时和结果。[查看本版速度和一致性实测](RELEASE_1.116.0.md)。
+
 ## 潜空间双采：先选哪一种？
 
-从 [v1.115.0 工作流包](https://github.com/T8mars/comfyui-minimax-h3-audio-T8/releases/download/v1.115.0/T8_Tela_Workflows_v1.115.0.zip) 解压后，把根目录的 **01_Pika_4加2_快速.json** 或 **02_Pika_6加3_完整细化.json** 拖进画布。先在 Load Image 选择自己的图片。API 子目录只用于程序提交，不要拖入画布。详见[模型清单与运行说明](RELEASE_1.115.0.md)。
+从 [v1.116.0 工作流包](https://github.com/T8mars/comfyui-minimax-h3-audio-T8/releases/download/v1.116.0/T8_Tela_Workflows_v1.116.0.zip) 解压后，把根目录的 **01_Pika_4加2_快速.json** 或 **02_Pika_6加3_完整细化.json** 拖进画布。先在 Load Image 选择自己的图片。API 子目录只用于程序提交，不要拖入画布。详见[版本说明与工作流选择](RELEASE_1.116.0.md)。
 
 **想快就选 split；想保留完整一采再细化，选 refine。** 两者都在同一次 Tela 任务里完成，不经过 MP4 二次编码，不需要手动再加载一次相同的底模或 LoRA。
 
@@ -70,7 +91,7 @@ $env:T8_TELA_VRAM_MB = '8192'
 **原版 0.6.1 的 HTTP 服务**在读取图像或视频参考时可能报 `cannot upgrade shared ledger gate`（[上游 #562](https://github.com/sfumato-ai/tela/issues/562)）。本地直跑不经过这段代码。只更新 T8 节点会增加提示，**不会替你修改正在运行的引擎**。
 
 - 不需要常驻：上面的 `tela_local` 可继续用官方 0.6.1，无需补丁。
-- 需要常驻且使用 Windows x64 cu134：从 [T8 v1.115.0 附件](https://github.com/T8mars/comfyui-minimax-h3-audio-T8/releases/tag/v1.115.0) 下载 **Tela_0.6.1_T8_RefFix1_Windows_x64_cu134.zip**，核对 SHA256SUMS.txt。先解压原版 [tela-windows-x86_64-cu134.zip](https://github.com/sfumato-ai/tela/releases/download/v0.6.1/tela-windows-x86_64-cu134.zip)。将附件内的 `bin/tela-t8.exe` 放在原版 `bin/tela.exe` **旁边**，保留附件许可、原目录的 DLL、assets 和 presets。不要覆盖原文件、混用 cu128 或把 EXE 放进 custom_nodes。另需 FFmpeg 与 ffprobe 在 PATH 中。
+- 需要常驻且使用 Windows x64 cu134：从 [T8 v1.116.0 附件](https://github.com/T8mars/comfyui-minimax-h3-audio-T8/releases/tag/v1.116.0) 下载 **Tela_0.6.1_T8_RefFix1_Windows_x64_cu134.zip**，核对 SHA256SUMS.txt。先解压原版 [tela-windows-x86_64-cu134.zip](https://github.com/sfumato-ai/tela/releases/download/v0.6.1/tela-windows-x86_64-cu134.zip)。将附件内的 `bin/tela-t8.exe` 放在原版 `bin/tela.exe` **旁边**，保留附件许可、原目录的 DLL、assets 和 presets。不要覆盖原文件、混用 cu128 或把 EXE 放进 custom_nodes。另需 FFmpeg 与 ffprobe 在 PATH 中。
 - 这是独立、非官方的 `0.6.1+t8.ref1`，基于 [mangfufu 的 PR #565](https://github.com/sfumato-ai/tela/pull/565) 的 `cefaf78` 构建。源码差异和编译说明随附件提供。请先阅读 [Tela BUSL-1.1 许可及生产使用条件](https://github.com/sfumato-ai/tela/blob/v0.6.1/LICENSE)，不适用本插件的 GPL-3.0-or-later 许可。其他平台可选本地直跑或自行使用包含相应修复的服务。
 - 已有服务：停止旧服务后启动新进程，再做环境检查，确认 `health.version`。仅替换客户端或复制文件而不重启服务不会生效。回退时停止修订版，重新调用原来的 `tela.exe` 即可。原版 0.6.1 带参考请用直跑。
 
@@ -110,6 +131,6 @@ $env:T8_TELA_API_KEY = Read-Host 'Same Tela API key' -MaskInput
 
 节点只发一次创建请求，轮询本次任务，取回并校验 MP4 后尝试删除该任务。中断时尝试取消，服务拒绝不代表停止成功；检查服务日志和 `job_removed`。T8 不会停止整个服务、丢掉参考图或静默切换版本。实测 Windows cu134：修订版同一进程连续生成两段 896×512、73 帧、带声音的参考图视频，空闲后卸载显存。再次测试还验证了错误素材被拒后，同一服务可重新加载并完成图像和视频混合参考；另在 [v0.5.26](https://github.com/sfumato-ai/tela/releases/tag/v0.5.26) 服务验证过带图带声的六步任务。
 
-本地直跑在启动渲染前会先读引擎版本。若首次 30 秒版本探测超时且任务还有剩余时间，只重试一次只读的 `--version`（最多 60 秒，计入任务总超时）；成功后在 `engine.version_check_retried` 留下标记。不会重复提交渲染或 HTTP 任务。
+本地直跑在直跑渲染前会先读引擎版本。5 分钟内相同程序可复用已成功的只读版本检查，路径或文件状态变化会重查；“环境检查”始终实测。若首次 30 秒版本探测超时且任务还有剩余时间，只重试一次只读的 `--version`（最多 60 秒，计入任务总超时）；成功后在 `engine.version_check_retried` 留下标记。不会重复提交渲染或 HTTP 任务。
 
 若出现坏包、坏帧或音轨不符，节点停止并报错，不用其他视频替代。先检查 FFmpeg、编码器和可用显存，排除其他进程抢占。详见[上游服务说明](https://github.com/sfumato-ai/tela/blob/v0.6.1/skills/tela/tasks/serve.md)。

@@ -7,7 +7,7 @@ from dataclasses import replace
 
 from comfy_api.latest import io
 
-from . import tela_local
+from . import tela_local, tela_resources
 from .tela_client import TelaClient
 from .tela_plan import (QUANT, SAMPLERS, STEP_CACHE, SWITCH, Lora, Options,
                         build, references)
@@ -48,7 +48,7 @@ class MiniMaxH3TelaCheckT8(io.ComfyNode):
             report = TelaClient(timeout=15).inspect()
         else:
             raise ValueError("Unknown Tela backend")
-        return _result(dict(backend=backend, **report))
+        return _result(dict(backend=backend, available=tela_resources.snapshot(), **report))
 
 
 class MiniMaxH3TelaRefsT8(io.ComfyNode):
@@ -183,14 +183,20 @@ class MiniMaxH3TelaVideoT8(io.ComfyNode):
         interrupt()
         recipe = build(**kwargs)
         bar = ProgressBar(100)
-        if backend == LOCAL:
-            video, report = tela_local.render(recipe, timeout=timeout_s, interrupt=interrupt,
-                                              progress=bar.update_absolute)
-        else:
-            client = TelaClient(timeout=timeout_s, interrupt=interrupt)
-            video, report = client.render(recipe.http(), recipe.decode, bar.update_absolute)
-            report["backend"] = SERVICE
-        return _result({**report, **recipe.summary()}, video)
+        session = tela_resources.Session(backend, getattr(kwargs.get("options"), "resources", None))
+        ok = False
+        try:
+            if backend == LOCAL:
+                video, report = tela_local.render(recipe, timeout=timeout_s, interrupt=interrupt,
+                                                  progress=bar.update_absolute, resources=session)
+            else:
+                client = TelaClient(timeout=timeout_s, interrupt=interrupt, resources=session)
+                video, report = client.render(recipe.http(), recipe.decode, bar.update_absolute)
+                report["backend"] = SERVICE
+            ok = True
+        finally:
+            session.finish(ok)
+        return _result({**report, **recipe.summary(), "resources": session.report}, video)
 
 
 class MiniMaxH3TelaTwoPassT8(io.ComfyNode):
@@ -243,5 +249,38 @@ class MiniMaxH3TelaTwoPassT8(io.ComfyNode):
         return io.NodeOutput(result)
 
 
+class MiniMaxH3TelaResourcesT8(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(node_id=cls.__name__, display_name="H3 Tela · 资源与速度 / Resources (T8)",
+            category=CATEGORY, is_experimental=True,
+            description="接到极速生成的 options，可与加速和双采串联。auto 显存够用不卸载。"
+                        "预算单位 MiB，服务端预算只能在启动时调整；不会修改采样参数。",
+            inputs=[_combo("policy", ["auto", "fixed", "release", "off"], display_name="显存策略",
+                           tooltip="auto 按需回收和收紧预算；fixed 按需回收但固定预算；release 先卸载同卡 Comfy 模型；off 不回收、不自动调预算。"),
+                    io.Int.Input("vram_mb", display_name="直跑显存预算 · MiB", default=0, min=0, max=2147483647,
+                                 tooltip="0 沿用 T8_TELA_VRAM_MB 或引擎设置。常驻服务需在启动时设置。"),
+                    io.Int.Input("ram_mb", display_name="直跑内存预算 · MiB", default=0, min=0, max=2147483647,
+                                 tooltip="0 沿用 T8_TELA_RAM_MB 或引擎设置。预算不是进程硬上限。"),
+                    io.Int.Input("reserve_mb", display_name="显存预留 · MiB", default=1536, min=0, max=2147483647,
+                                 tooltip="给桌面和其他任务留出的空间。根据驱动可用量判断，不重复计入缓存。"),
+                    _combo("service_after", ["inherit", "immediate", "delayed"], display_name="常驻服务 · 完成后",
+                           tooltip="inherit 遵循服务策略；immediate 立即、delayed 空闲后请求卸载。后两项仅用于自己的独占服务。"),
+                    io.Int.Input("idle_seconds", display_name="延迟卸载 · 秒", default=90, min=1,
+                                 max=tela_resources.MAX_IDLE,
+                                 tooltip="仅 delayed。连续任务会取消旧计时，服务自身的超时仍然有效。"),
+                    io.Boolean.Input("monitor", display_name="实时状态", default=True,
+                                     tooltip="约每秒显示整卡占用、系统可用内存和引擎阶段。"),
+                    OPT.Input("options", optional=True)],
+            outputs=[OPT.Output("options")])
+
+    @classmethod
+    def execute(cls, options=None, **kwargs):
+        base = Options() if options is None else options
+        if base.resources is not None:
+            raise ValueError("资源策略已设置。请只连接一个 Tela 资源与速度节点。")
+        return io.NodeOutput(replace(base, resources=tela_resources.Policy(**kwargs)))
+
+
 NODES = [MiniMaxH3TelaCheckT8, MiniMaxH3TelaRefsT8, MiniMaxH3TelaLoRAT8,
-         MiniMaxH3TelaOptionsT8, MiniMaxH3TelaVideoT8, MiniMaxH3TelaTwoPassT8]
+         MiniMaxH3TelaOptionsT8, MiniMaxH3TelaVideoT8, MiniMaxH3TelaTwoPassT8, MiniMaxH3TelaResourcesT8]
