@@ -66,7 +66,11 @@ def test_director_scope_toolbar_and_compact_preview_contract():
     assert 'sequence !== compileRequest' in session
     assert 'snapshot !== JSON.stringify(envelope())' in session
     assert '全部生成前检查 · 尚未提交任务' in session
-    assert session.index('const batch = envelope()') < session.index('await request("compile", { project: batch })') < session.index('await request("batches", { batch_id: batchId, project: batch, seed, shot_ids, seed_map })')
+    start = session.index('const batch = envelope()')
+    submit = session.index('await request("batches", { batch_id: batchId, project: batch, seed, shot_ids, seed_map,', start)
+    assert start < session.index('await request("compile", { project: batch })', start) < submit
+    assert start < session.index('await request("compile", { project: batch, shot_ids })', start) < submit
+    assert '...(reshoot?{reshoot_guard:reshoot.guard}:{})' in session[submit:session.index(';', submit)]
     assert 'request("batches/" + encodeURIComponent(batchId) + "/continue"' in session
     assert 'if (row.state !== "not_submitted"' in session
 

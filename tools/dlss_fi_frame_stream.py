@@ -15,7 +15,7 @@ try:
     from .dlss_fi_guides import MotionGuide
 except ImportError:
     from dlss_fi_guides import MotionGuide
-from dlss_fi_contract import FrameLedger
+from h3_t8.dlss_fi_contract import FrameLedger
 
 
 def rgb_hash(payload, width, height):

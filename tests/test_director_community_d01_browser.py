@@ -1,12 +1,13 @@
 """User selects an older LOW in an isolated real browser (no shared user Core)."""
 from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler
 from pathlib import Path
 from threading import Thread
 from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
 
+from director_static_server import DirectorStaticServer
 from h3_audio_t8_pkg.director_project import new_project
 
 
@@ -30,7 +31,7 @@ def test_choose_old_preview_and_submit_exact_version():
             return "text/javascript" if path.endswith(".mjs") else super().guess_type(path)
 
     root = Path(__file__).resolve().parents[1]
-    http = ThreadingHTTPServer(("127.0.0.1", 0), partial(ServerFiles, directory=str(root/"web/director")))
+    http = DirectorStaticServer(("127.0.0.1", 0), partial(ServerFiles, directory=str(root/"web/director")))
     Thread(target=http.serve_forever, daemon=True).start()
     try:
         with sync_playwright() as playwright:

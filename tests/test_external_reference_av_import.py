@@ -286,6 +286,7 @@ def test_actual_core_audio_normalization_and_tail_wrapper_match_direct_codec(tmp
     vae.vae_dtype = torch.float32
     vae.device = vae.output_device = torch.device("cpu")
     vae.audio_sample_rate = 32000
+    vae.upscale_ratio = vae.downscale_ratio = 800  # native MiniMax H3 stereo VAE
     vae.memory_used_encode = lambda shape, dtype: 1
     vae.patcher = SimpleNamespace(get_free_memory=lambda device: 1)
     vae.disable_offload = False

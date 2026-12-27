@@ -84,10 +84,11 @@ def output_bytes(latent_shape):
     return size
 
 
-def required_tile_shapes(latent_shape):
+def required_tile_shapes(latent_shape, *, still_tokens=1):
     """All single-batch raw backend calls required; no added spatial padding."""
     _, _, _, height, width = output_shape(latent_shape)
-    tokens = 1 if latent_shape[2] == 1 else 7
+    positive_int(still_tokens, "still_tokens")
+    tokens = still_tokens if latent_shape[2] == 1 else 7
     return tuple(sorted({(1, 24, tokens, h // 16, w // 16)
                          for h in tile_axis(height).lengths
                          for w in tile_axis(width).lengths}))

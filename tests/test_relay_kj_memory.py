@@ -1,7 +1,7 @@
 """Actual installed KJ definitions + tiny native blocks; CPU-only mechanics."""
 import ast
 import copy
-import importlib.util
+from kj_module_fixture import load_kj_minimax
 import inspect
 import logging
 from pathlib import Path
@@ -34,10 +34,7 @@ def memory_nodes(monkeypatch, request):
     sage_path = root / "ltxv_nodes.py"
     if not lowmem_path.is_file() or not sage_path.is_file():
         pytest.skip("actual KJ memory source not installed")
-    spec = importlib.util.spec_from_file_location("test_relay_kj_lowmem", lowmem_path)
-    lowmem = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, spec.name, lowmem)
-    spec.loader.exec_module(lowmem)
+    lowmem = load_kj_minimax(lowmem_path, monkeypatch, request)
     source = sage_path.read_bytes()
     compiled = tuple(_codes(compile(source, str(sage_path), "exec", dont_inherit=True)))
     sage = ModuleType("test_relay_kj_memory_sage")

@@ -14,7 +14,12 @@ from h3_audio_t8_pkg.modular_sampling.video_io_nodes import MiniMaxH3SaveVideoIs
 def test_explicit_anime_pair_changes_only_writer_and_appends_its_report(mode):
     original_files = {path: hashlib.sha256(path.read_bytes()).hexdigest()
                       for path in storage.face.DESTINATION.glob('*.json')}
-    assert len(original_files) == 84
+    root = storage.face.DESTINATION.parents[2]
+    index = json.loads((root / "examples/workflows/plain-prompt-index.json").read_bytes())
+    ordinary = {root / row["ordinary"] for row in index["rows"]
+                if (root / row["ordinary"]).parent == storage.face.DESTINATION}
+    assert len(ordinary) == 42 and ordinary <= original_files.keys()
+    assert len(original_files.keys() - ordinary) == 84
     old_frontend, old_api = storage.graph_for('anime', 'combined', mode)
     frozen_frontend, frozen_api = deepcopy(old_frontend), deepcopy(old_api)
     frontend, api = builder.graph_for(mode)

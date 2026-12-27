@@ -200,7 +200,9 @@ def test_public_nodes_execute_and_old_schema_prefix_is_preserved(stub_lifter):
     from tools import build_modular_progressive_workflow as builder
     info = builder.load_live_info()
     before = json.loads((builder.ROOT / "artifacts/development/modular-sampling-m3-progressive-effects-20260923/before-registration.json").read_text(encoding="utf-8"))
-    assert_reviewed_legacy_schemas(before["nodes"], info)
+    assert_reviewed_legacy_schemas(
+        before["nodes"], info, review_missing_files=True, review_installed=True,
+    )
     assert len(nodes.NODES) == 5
     assert all(node.__name__ in info for node in nodes.NODES)
     case = inputs()

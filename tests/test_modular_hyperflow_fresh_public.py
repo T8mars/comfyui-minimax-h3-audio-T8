@@ -101,7 +101,9 @@ def test_all_430_old_schemas_unchanged_except_reviewed_named_deltas(info):
     root = Path(__file__).resolve().parents[1]
     baseline = json.loads((root / "artifacts/development/modular-sampling-m3-hyperflow-fresh-20260923/before-registration.json").read_text(encoding="utf-8"))
     assert len(baseline["nodes"]) == 430
-    assert_reviewed_legacy_schemas(baseline["nodes"], info)
+    assert_reviewed_legacy_schemas(
+        baseline["nodes"], info, review_missing_files=True, review_installed=True,
+    )
 
 
 @pytest.mark.parametrize("route", [0, 1])
@@ -206,7 +208,7 @@ class SyntheticFreshLoader(SyntheticHyperLoader):
 @pytest.mark.parametrize("change", ["high_prompt", "high_model", "high_noise", "high_eav", "high_relay", "low_eav", "high_cancel"])
 def test_real_core_cache_independent_phases_and_cancel(monkeypatch, route, change):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3]))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
     import comfy.model_management
     from test_hyperflow_advanced import _tiny_native_model
@@ -233,7 +235,7 @@ def test_real_core_cache_independent_phases_and_cancel(monkeypatch, route, chang
     graph["100"] = {"class_type": "FreshSink", "inputs": {"stage_result": ["214", 0]}}
     graph = builder.base.common.prune(graph, ["100"])
     server = SimpleNamespace(client_id=None, last_node_id=None, sockets_metadata={}, send_sync=lambda *a, **kw: None)
-    executor = execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.}, asset_manager=SimpleNamespace(enabled=False))
+    executor = SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.}, asset_manager=SimpleNamespace(enabled=False))
     original, calls, cancel = common.sample_stage, [], {"enabled": False}
     def observe(*args, **kwargs):
         context = args[-1]

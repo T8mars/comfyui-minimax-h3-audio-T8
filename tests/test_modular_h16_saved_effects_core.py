@@ -255,11 +255,11 @@ def _register(monkeypatch):
 
 
 def _executor():
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
 
     server = SimpleNamespace(client_id=None, last_node_id=None, sockets_metadata={},
                              send_sync=lambda *args, **kwargs: None)
-    return execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+    return SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                     asset_manager=SimpleNamespace(enabled=False))
 
 

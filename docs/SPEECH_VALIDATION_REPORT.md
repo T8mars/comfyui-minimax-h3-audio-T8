@@ -113,6 +113,39 @@ complete-target requirement remains fail-closed. The reference-clone example opt
 automatic mode. Active non-speech or copied-reference audio still requires the reporter's raw FLAC
 and reference to validate; it is not silently treated as solved by this boundary hardening.
 
+### Reference-voice follow-up: [#17](https://github.com/T8mars/comfyui-minimax-h3-audio-T8/issues/17)
+
+On an RTX 4060 Ti, we reran the Japanese line above using the licensed synthetic
+English test anchor, Ref2VA INT8, the same seed, 20 steps, and 12/3 shifts. With
+`trim_mode=none`, `verify_mode=off` and WavLM in report-only mode, the FLAC
+contained 188,000 samples per channel at 32 kHz (5.875 s). In the first three
+250 ms windows, RMS was about −70 dBFS. We heard the complete line and no
+distinct music in this control. The original reference, FLAC, and MPS setup
+were not available, so this does not identify the cause of the reported sound.
+
+- Replaying the conservative energy boundary on that FLAC retained samples
+  [26344, 137450), about 3.47 s. Both versions retained the spoken greeting
+  and the full sentence. This is not music removal. A loud introduction can
+  survive that boundary; keep the original if quiet syllables matter.
+- Multilingual Whisper Small again wrote `良い` for `いい`. Similarity
+  0.9333 is not an exact match. Both ASR passes left their inputs uncut.
+  Inspect `text_verification.trim.applied` and `reason`, not just the
+  similarity or verification status.
+- A separate English control showed that Whisper can collapse two deliveries
+  into **one** exact transcript. The new check vetoes a crop when VAD retains
+  substantially more audio than the timed transcript covers. Contiguous and
+  separated repetitions (329,728 and 416,128 samples/channel) survived intact.
+  A unique complete match with a quiet 2.7 s test tone was cropped, while a
+  transcript mismatch was not. Partial-word, ambiguous and invalid-timing
+  matches do not authorize a crop. These checks reduce risk, not prove ASR
+  coverage of every sound.
+
+For a standalone `PromptExecutor` with no `PromptServer`, Finalize passes
+the completed audio through. Its report states `requested=false`,
+`reason=no_prompt_server` and logs a warning: the host must release models
+after execution. A running ComfyUI server still uses its own queue flags;
+real queue errors are not suppressed.
+
 ### Preliminary speaker signal and negative control
 
 WavLMForXVector cosine was computed on CPU after ASR alignment:

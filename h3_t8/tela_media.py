@@ -59,6 +59,19 @@ def _tracks(container):
     return video[0], audio[0] if audio else None
 
 
+def has_audio_track(data: bytes) -> bool:
+    """Header-only check when an MP4 is the sole forced soundtrack."""
+    import av
+
+    try:
+        with av.open(BytesIO(data), format="mov",
+                     options={"enable_drefs": "0", "use_absolute_path": "0"}) as source:
+            _, audio = _tracks(source)
+            return audio is not None
+    except av.error.FFmpegError as exc:
+        raise ValueError("forced 音频的 MP4 参考不可读。") from exc
+
+
 def video_mp4(video) -> bytes:
     """Honor active edits via save_to, then drop workflow tags and unrelated tracks."""
     import av

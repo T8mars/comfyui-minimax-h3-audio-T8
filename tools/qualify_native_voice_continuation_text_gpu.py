@@ -179,8 +179,10 @@ def main():
                 valid = await execution.validate_prompt(str(uuid.uuid4()), recipe, None)
                 assert valid[0] and not valid[3], str(valid)
                 executor = execution.PromptExecutor(Server(), cache_args={'ram': 16., 'ram_inactive': 16., 'lru': 0})
-                await executor.execute_async(recipe, str(uuid.uuid4()), {'client_id': 'owned-continuation'}, ['2', '3', '4', '5', '6', '11', '13'])
-                assert executor.success, str(executor.status_messages)
+                prompt_run = await executor.execute_async(recipe, str(uuid.uuid4()), {'client_id': 'owned-continuation'}, ['2', '3', '4', '5', '6', '11', '13'])
+                if prompt_run is None:  # Older Core records the result on its executor.
+                    prompt_run = executor
+                assert prompt_run.success, str(prompt_run.status_messages)
                 async def value(key):
                     return (await executor.caches.outputs.get(key)).outputs[0][0]
                 clip, video_vae, audio_vae, picture, recording, model, plan = [await value(k) for k in ('2', '3', '4', '5', '6', '11', '13')]

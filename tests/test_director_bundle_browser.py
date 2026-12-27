@@ -1,6 +1,6 @@
 """Actual Chromium controls and real package functions; HTTP/Core are isolated fixtures."""
 from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler
 from pathlib import Path
 from threading import Thread
 from urllib.parse import urlparse
@@ -12,6 +12,7 @@ from email.policy import default
 
 from playwright.sync_api import sync_playwright, expect
 
+from director_static_server import DirectorStaticServer
 from test_director_bundle import bundle_fixture, upload
 from h3_audio_t8_pkg.director_bundle import prepare_bundle, build_bundle, inspect_bundle, import_bundle, imported_results, import_preview
 
@@ -63,7 +64,7 @@ def test_ui_package_export_preview_download_import_new_project_and_recover(tmp_p
         def guess_type(self, path):
             return 'text/javascript' if path.endswith('.mjs') else super().guess_type(path)
 
-    server = ThreadingHTTPServer(('127.0.0.1', 0), partial(Quiet, directory=str(ROOT/'web/director')))
+    server = DirectorStaticServer(('127.0.0.1', 0), partial(Quiet, directory=str(ROOT/'web/director')))
     Thread(target=server.serve_forever, daemon=True).start()
     try:
         with sync_playwright() as playwright:

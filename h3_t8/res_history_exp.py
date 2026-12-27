@@ -65,7 +65,11 @@ def source_contract() -> dict[str, str]:
         if not executable_code_equal(inspect.unwrap(actual).__code__, implementations[name]):
             raise ValueError("actual loaded Core RES executable differs from its pinned source")
         result[name] = hashlib.sha256(inspect.getsource(actual).encode()).hexdigest()
-    if result != CORE_SOURCE_PINS:
+    # Core eafa1ba13 frees the temporary derivative earlier ("del d").
+    # Same solver arithmetic; retain the actual implementation in the receipt
+    # and still require an exact source match when resuming a checkpoint.
+    gc_variant = dict(CORE_SOURCE_PINS, res_multistep="4509f0ca5df73f2b952afd3b1d9d33344dbf56a3552aa9737856f092cebea7f0")
+    if result not in (CORE_SOURCE_PINS, gc_variant):
         raise ValueError("unqualified Core RES implementation; ordinary Core samplers remain available")
     result["adapter_file"] = _sha256_file(Path(__file__))
     return result

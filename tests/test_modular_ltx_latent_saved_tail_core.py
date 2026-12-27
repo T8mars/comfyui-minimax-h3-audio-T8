@@ -165,7 +165,7 @@ def _saved_media_tail():
 
 def test_saved_s27_tail_executes_real_core_and_rejects_incomplete_sampler(monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT.parents[1]))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
 
     for cls in (SavedTailFixture, *SOURCE_NODES, *SAMPLE_NODES):
@@ -195,7 +195,7 @@ def test_saved_s27_tail_executes_real_core_and_rejects_incomplete_sampler(monkey
                         record_audit)
     server = SimpleNamespace(client_id=None, last_node_id=None, sockets_metadata={},
                              send_sync=lambda *_args, **_kwargs: None)
-    executor = execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+    executor = SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                         asset_manager=SimpleNamespace(enabled=False))
     graph = _saved_tail()
     ObservedLTXGuider.calls.clear()
@@ -225,7 +225,7 @@ def test_saved_s27_tail_executes_real_core_and_rejects_incomplete_sampler(monkey
 def test_saved_s27_tail_reaches_native_av_media_terminal(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(ROOT.parents[1]))
     import av
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import folder_paths
     import nodes
     from comfy_extras.nodes_video import CreateVideo, SaveVideo
@@ -250,7 +250,7 @@ def test_saved_s27_tail_reaches_native_av_media_terminal(monkeypatch, tmp_path):
     monkeypatch.setattr(folder_paths, "get_output_directory", lambda: str(output))
     server = SimpleNamespace(client_id=None, last_node_id=None, sockets_metadata={},
                              send_sync=lambda *_args, **_kwargs: None)
-    executor = execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+    executor = SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                         asset_manager=SimpleNamespace(enabled=False))
     TinyTAEHVDecode.calls.clear()
     ObservedLTXGuider.calls.clear()

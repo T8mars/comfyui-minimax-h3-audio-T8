@@ -59,6 +59,10 @@ class BackgroundJobError(RuntimeError):
     pass
 
 
+class PromptServerUnavailable(BackgroundJobError):
+    """The embedded executor is running without a ComfyUI queue owner."""
+
+
 class BackgroundStateUnreadableError(BackgroundJobError):
     pass
 
@@ -158,7 +162,7 @@ class ComfyQueueRuntime:
 
         instance = getattr(PromptServer, "instance", None)
         if instance is None:
-            raise BackgroundJobError("ComfyUI PromptServer is not ready")
+            raise PromptServerUnavailable("ComfyUI PromptServer is not ready")
         return instance
 
     def current_prompt_id(self) -> str:

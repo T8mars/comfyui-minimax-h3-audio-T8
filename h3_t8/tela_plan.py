@@ -113,7 +113,7 @@ class Options:
             if max(low, high) > 1000:
                 raise ValueError("Tela split 每段步数须在 1–1000 之间。")
             n = steps or (len(self.knots.split(",")) - 1 if self.knots else None)
-            if n and n != low + high:
+            if n is not None and n != low + high:
                 raise ValueError("切换前后步数之和须与所填采样表或步数一致。完整采样后再细化请选 refine。")
             parts.append(self.split)
             if self.split_sigma:
@@ -274,6 +274,10 @@ def build(*, prompt, width, height, frames, seed, model="", steps=0, cfg=1.0, au
         videos = sum(m.extension == "mp4" for m in media)
         if waves > 1 or (not waves and videos != 1):
             raise ValueError("forced 请连接一条独立音频，或仅一个含音轨的参考视频。")
+        if not waves:
+            clip = next(m for m in media if m.extension == "mp4")
+            if not tela_media.has_audio_track(clip.data):
+                raise ValueError("forced 参考视频没有音轨。请连接一条音频，或改选 generate / none。")
     for field, img in (("first-frame", first_frame), ("last-frame", last_frame)):
         if img is not None:
             media.append(Media(field, "png", tela_media.image_png(img)))

@@ -111,7 +111,7 @@ print('RESULT='+json.dumps(run_cold(**json.load(sys.stdin)),sort_keys=True))
 
 def test_saved_manual_first_to_second_only_core_resume(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(ROOT.parents[1]))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
     from comfy_extras.nodes_custom_sampler import BasicGuider, RandomNoise
     from comfy_extras.nodes_primitive import Int
@@ -168,7 +168,7 @@ def test_saved_manual_first_to_second_only_core_resume(monkeypatch, tmp_path):
                              send_sync=lambda *args, **kwargs: None)
 
     def executor():
-        return execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+        return SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                         asset_manager=SimpleNamespace(enabled=False))
 
     core = executor()

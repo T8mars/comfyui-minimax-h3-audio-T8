@@ -132,6 +132,7 @@ def test_actual_Core_PromptExecutor_does_not_execute_unselected_heavy_or_full_sa
     from comfy_extras.nodes_logic import SwitchNode
     import nodes
     import execution
+    from core_prompt_executor import SyncPromptExecutor
     path=tmp_path/'task_unit_detector.onnx'
     path.write_bytes(b'unit-only-not-real-model')
     monkeypatch.setattr(runtime.standard,'_resolve_detector_path',lambda _name:path)
@@ -207,7 +208,7 @@ def test_actual_Core_PromptExecutor_does_not_execute_unselected_heavy_or_full_sa
     valid,error,_,failures=asyncio.run(execution.validate_prompt('actual-lazy-unit',graph,None))
     assert valid and not failures,(error,failures)
     server=SimpleNamespace(client_id=None,last_node_id=None,sockets_metadata={},send_sync=lambda *a,**k:None)
-    executor=execution.PromptExecutor(server,cache_args={'ram':0.,'ram_inactive':0.},
+    executor=SyncPromptExecutor(server,cache_args={'ram':0.,'ram_inactive':0.},
                                       asset_manager=SimpleNamespace(enabled=False))
     executor.execute(deepcopy(graph),'actual-lazy-'+state,execute_outputs=['7','8'])
     assert executor.success,executor.status_messages

@@ -142,10 +142,12 @@ def main():
                         validation = await execution.validate_prompt(str(uuid.uuid4()), graph, None)
                         assert validation[0] and not validation[3] and set(validation[2]) == {'16', '17'}, str(validation)
                         start, before = time.monotonic(), len(completed)
-                        await executor.execute_async(graph, str(uuid.uuid4()), {'client_id': 'owned-voice'}, ['16', '17'])
-                        events = [event for event, _ in executor.status_messages]
+                        prompt_run = await executor.execute_async(graph, str(uuid.uuid4()), {'client_id': 'owned-voice'}, ['16', '17'])
+                        if prompt_run is None:  # Older Core records the result on its executor.
+                            prompt_run = executor
+                        events = [event for event, _ in prompt_run.status_messages]
                         if 'execution_success' not in events or 'execution_error' in events:
-                            errors = [{k: v for k, v in data.items() if k in {'node_id', 'exception_message', 'exception_type', 'traceback'}} for event, data in executor.status_messages if event == 'execution_error']
+                            errors = [{k: v for k, v in data.items() if k in {'node_id', 'exception_message', 'exception_type', 'traceback'}} for event, data in prompt_run.status_messages if event == 'execution_error']
                             raise RuntimeError(str(errors))
                         assert len(completed)-before == 20, f'Expected20 actual forwards; got {len(completed)-before}'
                         condition = await executor.caches.outputs.get('8')
@@ -168,7 +170,7 @@ def main():
                             source_reference_only=has_reference, delivered_generated_audio=True,
                             original_reference_samples=reference['waveform'].shape[-1] if reference else None, generated_samples=wave.shape[-1],
                             generated_sample_rate=generated['sample_rate'], generated_rms=float(wave.square().mean().sqrt()),
-                            generated_peak=float(wave.abs().max()), history=executor.history_result,
+                            generated_peak=float(wave.abs().max()), history=prompt_run.history_result,
                             cross_language_reference_experimental=has_reference)
                         if args.reference_ablation:
                             item['actual_native_audio_condition_counts'] = native_audio_condition_counts[before:]

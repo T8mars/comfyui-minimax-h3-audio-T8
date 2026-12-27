@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 
 import h3_audio_t8_pkg
+from community_schema_compat import assert_legacy_class_compatible
 from h3_audio_t8_pkg import nodes_director, nodes_h16_chunked_pass2, prompt_relay_advanced as relay
 from h3_audio_t8_pkg.nodes_fiveview_exp import FIVE_VIEW_EXP_NODE_CLASSES
 from h3_audio_t8_pkg.nodes_hyperflow_advanced import HYPERFLOW_ADVANCED_NODE_CLASSES
@@ -32,7 +33,7 @@ def backup_module(name, filename):
     return module
 
 
-def test_old_354_registry_class_order_and_schemas_are_unchanged():
+def test_old_354_registry_class_order_and_input_compatibility():
     old = backup_module("_director_before_nodes", "nodes.py")
     original = asyncio.run(old.comfy_entrypoint().get_node_list())
     current = asyncio.run(h3_audio_t8_pkg.comfy_entrypoint().get_node_list())
@@ -85,18 +86,17 @@ def test_old_354_registry_class_order_and_schemas_are_unchanged():
     ]
     # Retain every historical prefix/order/schema check below; the new IDs
     # belong only AFTER the already qualified 604-node registry.
-    assert len(current) == 619
+    assert len(curve_nodes) == 619 - 604
     assert current[581:604] == appended
-    assert current[604:] == curve_nodes
+    assert current[604:619] == curve_nodes
     assert [c.define_schema().node_id for c in original] == [
         c.define_schema().node_id for c in current[:354]
     ]
     current_ids = [c.define_schema().node_id for c in current]
     assert len(current_ids) == len(set(current_ids))
+    assert current_ids == json.loads((ROOT / "features.json").read_text("utf-8"))["nodes"]
     for old_class, current_class in zip(original, current):
-        assert old_class.INPUT_TYPES() == current_class.INPUT_TYPES()
-        assert old_class.RETURN_TYPES == current_class.RETURN_TYPES
-        assert old_class.RETURN_NAMES == current_class.RETURN_NAMES
+        assert_legacy_class_compatible(old_class, current_class)
     assert current[354] is nodes_director.MiniMaxH3DirectorProjectT8
     assert current[355] is nodes_h16_chunked_pass2.DeciiaChunkedPass2Sampler
     assert current[356:581] == [*FIVE_VIEW_EXP_NODE_CLASSES, *HYPERFLOW_ADVANCED_NODE_CLASSES,

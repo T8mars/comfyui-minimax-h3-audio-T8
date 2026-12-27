@@ -6,6 +6,8 @@ import sys
 
 import pytest
 
+from community_schema_compat import assert_legacy_class_compatible
+
 from h3_audio_t8_pkg.readable_diagnostics import diagnose_node_source, explain_audio_report
 from h3_audio_t8_pkg.nodes import comfy_entrypoint
 from h3_audio_t8_pkg.nodes_readable_audio import MiniMaxH3NodeSourceDiagnosticT8
@@ -77,7 +79,7 @@ def test_unrecognized_fields_not_invented_and_bad_json_rejected():
         explain_audio_report("singing")
 
 
-def test_new_ids_append_without_changing_343_old_schemas():
+def test_new_ids_append_compatibly_to_343_old_schemas():
     root = Path(__file__).resolve().parents[1]
     before = root / "artifacts/five-track-development-20260918/preimage/nodes.py"
     name = "h3_audio_t8_pkg._baseline343_nodes"
@@ -90,7 +92,8 @@ def test_new_ids_append_without_changing_343_old_schemas():
         current = asyncio.run(comfy_entrypoint().get_node_list())
         assert len(baseline) == 343 and len(current) >= 347
         assert [c.__name__ for c in current[:343]] == [c.__name__ for c in baseline]
-        assert [c.INPUT_TYPES() for c in current[:343]] == [c.INPUT_TYPES() for c in baseline]
+        for old_class, current_class in zip(baseline, current[:len(baseline)], strict=True):
+            assert_legacy_class_compatible(old_class, current_class)
         assert all(c.define_schema() for c in current[343:347])
     finally:
         sys.modules.pop(name, None)

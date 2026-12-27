@@ -53,7 +53,7 @@ class HyperResultSink(io.ComfyNode):
 @pytest.mark.parametrize("change", ["tail_prompt", "tail_patch", "tail_seed", "head_prompt", "head_noise", "tail_cancel"])
 def test_actual_core_phase_dependency_cache_and_cancel(monkeypatch, change):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3]))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
     import comfy.model_management
     from comfy_extras.nodes_custom_sampler import RandomNoise
@@ -75,7 +75,7 @@ def test_actual_core_phase_dependency_cache_and_cancel(monkeypatch, change):
     graph["100"] = {"class_type": "HyperResultSink", "inputs": {"result": ["29", 2]}}
     graph = prune(graph, ["100"])
     server = SimpleNamespace(client_id=None, last_node_id=None, sockets_metadata={}, send_sync=lambda *a, **k: None)
-    executor = execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+    executor = SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                         asset_manager=SimpleNamespace(enabled=False))
     calls, cancel = [], {"enabled": False}
     original = stages._run

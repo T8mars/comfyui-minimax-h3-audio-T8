@@ -296,6 +296,93 @@ class _RestartKSAMPLER(comfy.samplers.KSAMPLER):
         )
 
 
+def _restart_function(*, video_values, packed_values, shift_video, shift_audio, audio_velocity_is_raw,
+                      applied, restart_seed, restart_steps, restart_video_sigma, restart_audio_sigma,
+                      validate_mask):
+    """Create the same RF restart solver for either the full AV or one packed tile."""
+    def sampler_function(model_wrap, x, input_sigmas, extra_args=None, callback=None, disable=None):
+        extra_args = {} if extra_args is None else extra_args
+        base_nfe = int(input_sigmas.numel() - 1)
+        x = sample_minimax_h3_dual_clock_euler(
+            model_wrap,
+            x,
+            input_sigmas,
+            extra_args=extra_args,
+            callback=callback,
+            disable=disable,
+            video_values=video_values,
+            packed_values=packed_values,
+            shift_video=shift_video,
+            shift_audio=shift_audio,
+            audio_velocity_is_raw=audio_velocity_is_raw,
+        )
+        if not applied:
+            return x
+
+        generator = torch.Generator(device=x.device)
+        generator.manual_seed(int(restart_seed))
+        restarted = torch.empty_like(x)
+        restarted.normal_(generator=generator)
+        restarted[..., :video_values].mul_(restart_video_sigma).add_(
+            x[..., :video_values], alpha=1.0 - restart_video_sigma
+        )
+        restarted[..., video_values:].mul_(restart_audio_sigma).add_(
+            x[..., video_values:], alpha=1.0 - restart_audio_sigma
+        )
+        denoise_mask = extra_args.get("denoise_mask")
+        if denoise_mask is not None:
+            if denoise_mask.shape[-1] != packed_values:
+                raise ValueError("MiniMax H3 restart mask does not match the packed AV latent")
+            validate_mask(
+                denoise_mask[..., :video_values],
+                "packed video",
+                require_all_active=False,
+            )
+            validate_mask(
+                denoise_mask[..., video_values:],
+                "packed audio",
+                require_all_active=True,
+            )
+            restarted.sub_(x).mul_(denoise_mask).add_(x)
+
+        restart_sigmas = torch.linspace(
+            restart_video_sigma,
+            0.0,
+            restart_steps + 1,
+            dtype=input_sigmas.dtype,
+            device=input_sigmas.device,
+        )
+
+        def restart_callback(args):
+            if callback is None:
+                return
+            forwarded = dict(args)
+            forwarded["i"] = base_nfe + int(args["i"])
+            callback(forwarded)
+
+        previous_sigmas = getattr(model_wrap, "sigmas", None)
+        model_wrap.sigmas = restart_sigmas
+        try:
+            return sample_minimax_h3_dual_clock_euler(
+                model_wrap,
+                restarted,
+                restart_sigmas,
+                extra_args=extra_args,
+                callback=restart_callback,
+                disable=disable,
+                video_values=video_values,
+                packed_values=packed_values,
+                shift_video=shift_video,
+                shift_audio=shift_audio,
+                audio_velocity_is_raw=audio_velocity_is_raw,
+            )
+        finally:
+            model_wrap.sigmas = previous_sigmas
+
+    sampler_function.__name__ = "sample_minimax_h3_joint_av_rectified_flow_restart"
+    return sampler_function
+
+
 def setup_rectified_flow_restart_sampling(
     model,
     av_latent: dict,
@@ -383,86 +470,13 @@ def setup_rectified_flow_restart_sampling(
     )
     total_nfe = int(sigmas.numel() - 1) + (restart_steps if applied else 0)
 
-    def sampler_function(model_wrap, x, input_sigmas, extra_args=None, callback=None, disable=None):
-        extra_args = {} if extra_args is None else extra_args
-        base_nfe = int(input_sigmas.numel() - 1)
-        x = sample_minimax_h3_dual_clock_euler(
-            model_wrap,
-            x,
-            input_sigmas,
-            extra_args=extra_args,
-            callback=callback,
-            disable=disable,
-            video_values=video_values,
-            packed_values=packed_values,
-            shift_video=shift_video,
-            shift_audio=shift_audio,
-            audio_velocity_is_raw=audio_velocity_is_raw,
-        )
-        if not applied:
-            return x
-
-        generator = torch.Generator(device=x.device)
-        generator.manual_seed(int(restart_seed))
-        restarted = torch.empty_like(x)
-        restarted.normal_(generator=generator)
-        restarted[..., :video_values].mul_(restart_video_sigma).add_(
-            x[..., :video_values], alpha=1.0 - restart_video_sigma
-        )
-        restarted[..., video_values:].mul_(restart_audio_sigma).add_(
-            x[..., video_values:], alpha=1.0 - restart_audio_sigma
-        )
-        denoise_mask = extra_args.get("denoise_mask")
-        if denoise_mask is not None:
-            if denoise_mask.shape[-1] != packed_values:
-                raise ValueError("MiniMax H3 restart mask does not match the packed AV latent")
-            validate_mask(
-                denoise_mask[..., :video_values],
-                "packed video",
-                require_all_active=False,
-            )
-            validate_mask(
-                denoise_mask[..., video_values:],
-                "packed audio",
-                require_all_active=True,
-            )
-            restarted.sub_(x).mul_(denoise_mask).add_(x)
-
-        restart_sigmas = torch.linspace(
-            restart_video_sigma,
-            0.0,
-            restart_steps + 1,
-            dtype=input_sigmas.dtype,
-            device=input_sigmas.device,
-        )
-
-        def restart_callback(args):
-            if callback is None:
-                return
-            forwarded = dict(args)
-            forwarded["i"] = base_nfe + int(args["i"])
-            callback(forwarded)
-
-        previous_sigmas = getattr(model_wrap, "sigmas", None)
-        model_wrap.sigmas = restart_sigmas
-        try:
-            return sample_minimax_h3_dual_clock_euler(
-                model_wrap,
-                restarted,
-                restart_sigmas,
-                extra_args=extra_args,
-                callback=restart_callback,
-                disable=disable,
-                video_values=video_values,
-                packed_values=packed_values,
-                shift_video=shift_video,
-                shift_audio=shift_audio,
-                audio_velocity_is_raw=audio_velocity_is_raw,
-            )
-        finally:
-            model_wrap.sigmas = previous_sigmas
-
-    sampler_function.__name__ = "sample_minimax_h3_joint_av_rectified_flow_restart"
+    sampler_function = _restart_function(
+        video_values=video_values, packed_values=packed_values,
+        shift_video=shift_video, shift_audio=shift_audio, audio_velocity_is_raw=audio_velocity_is_raw,
+        applied=applied, restart_seed=restart_seed, restart_steps=restart_steps,
+        restart_video_sigma=restart_video_sigma, restart_audio_sigma=restart_audio_sigma,
+        validate_mask=validate_mask,
+    )
     sampler = _RestartKSAMPLER(sampler_function, total_steps=total_nfe)
     restart_video_sigmas = (
         torch.linspace(restart_video_sigma, 0.0, restart_steps + 1).tolist()

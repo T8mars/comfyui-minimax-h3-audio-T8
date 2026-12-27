@@ -144,7 +144,7 @@ def test_p7_frozen_low_rejects_corruption_escape_and_parent_change(pair):
     state = root / path.replace("manifest.json", "state.safetensors")
     with state.open("ab") as handle:
         handle.write(b"corrupt")
-    with pytest.raises(ValueError, match="size changed|SHA mismatch"):
+    with pytest.raises(ValueError, match="Stage tensor size no longer matches its manifest|SHA mismatch"):
         frozen.load_low(pair["low_phase"], path, digest)
     pair["chain_root"].mkdir()
     manifest = delivery._new_manifest("fresh")
@@ -166,7 +166,9 @@ def test_p7_cancel_before_commit_never_exposes_completed_manifest(pair, monkeypa
     with pytest.raises(RuntimeError, match="cancel before commit"):
         frozen.save_low(pair["low"])
     assert not list(root.rglob("manifest.json"))
-    assert list(root.rglob("manifest.json.partial"))
+    # Storage now cleans up every uncommitted file on cancellation.
+    assert not list(root.rglob("*.partial"))
+    assert not list(root.rglob("state.safetensors"))
 
 
 def test_p7_portable_projection_does_not_promote_unknown_extra_conds(pair, monkeypatch):

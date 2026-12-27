@@ -1,6 +1,6 @@
 """Owned Chromium + actual local RAFT on a native 896×512 frozen shot."""
 from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler
 import os
 from pathlib import Path
 from threading import Thread
@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 import pytest
 from playwright.sync_api import expect, sync_playwright
 
+from director_static_server import DirectorStaticServer
 from h3_audio_t8_pkg import director_mask_author as author, director_mask_tracking as tracking
 from h3_audio_t8_pkg.director_film import film_media, prepare_film
 from test_director_mask_tracking import tracking_fixture
@@ -30,7 +31,7 @@ def test_tracking_overlay_correct_reopen_and_cut_in_actual_chromium(tmp_path,mon
         def log_message(self,*_args):pass
         def guess_type(self,name):return 'text/javascript' if name.endswith('.mjs') else super().guess_type(name)
     modules=Path(__file__).resolve().parents[1]/'web'/'director'
-    http=ThreadingHTTPServer(('127.0.0.1',0),partial(Quiet,directory=str(modules)))
+    http=DirectorStaticServer(('127.0.0.1',0),partial(Quiet,directory=str(modules)))
     Thread(target=http.serve_forever,daemon=True).start()
     try:
         with sync_playwright() as pw:
@@ -43,7 +44,8 @@ def test_tracking_overlay_correct_reopen_and_cut_in_actual_chromium(tmp_path,mon
             page.route('**/generate',lambda route:(requests.append('generate'),route.fulfill(json={})))
             def prepare(route):
                 value=prepare_film(store,route.request.post_data_json['project'],records,tmp_path/'output')
-                films.append(value);route.fulfill(json=value)
+                films.append(value)
+                route.fulfill(json=value)
             page.route('**/films/prepare',prepare)
             def media(route):
                 owner,fid,_,index=urlsplit(route.request.url).path.split('/')[-4:]
@@ -79,7 +81,8 @@ def test_tracking_overlay_correct_reopen_and_cut_in_actual_chromium(tmp_path,mon
             page.locator('[data-film-open]').click()
             page.wait_for_function("document.querySelector('.w-film-player')?.videoWidth*document.querySelector('.w-film-player')?.videoHeight>=400000")
             page.locator('[data-film-mask]').click()
-            canvas=page.locator('[data-mask-canvas]');expect(canvas).to_have_attribute('aria-busy','false')
+            canvas=page.locator('[data-mask-canvas]')
+            expect(canvas).to_have_attribute('aria-busy','false')
             page.locator('[data-mask-track] summary').click()
             expect(page.locator('[data-mask-model]')).to_have_value('local-raft')
             page.locator('[data-mask-track-run]').click()
@@ -92,20 +95,26 @@ def test_tracking_overlay_correct_reopen_and_cut_in_actual_chromium(tmp_path,mon
             expect(page.locator('[data-mask-track-base]')).to_be_enabled()
             page.locator('[data-mask-track-base]').click()
             page.locator('[data-mask-tool="erase"]').click()
-            canvas.scroll_into_view_if_needed();box=canvas.bounding_box()
+            canvas.scroll_into_view_if_needed()
+            box=canvas.bounding_box()
             page.mouse.click(box['x']+.337*box['width'],box['y']+.49*box['height'])
             page.locator('[data-mask-save]').click()
             expect(page.locator('[data-mask-status]')).to_contain_text('已保存')
             edited=author.load_author(store,*ids)
             assert edited['bases']['2']['run_id']==start_tracking_id and edited['strokes']['2'][0]['tool']=='erase'
-            page.locator('[data-mask-close]').click();page.locator('[data-film-close]').click();page.locator('[data-film-open]').click()
-            page.locator('[data-film-mask]').click();expect(canvas).to_have_attribute('aria-busy','false')
+            page.locator('[data-mask-close]').click()
+            page.locator('[data-film-close]').click()
+            page.locator('[data-film-open]').click()
+            page.locator('[data-film-mask]').click()
+            expect(canvas).to_have_attribute('aria-busy','false')
             assert len(films)==2 and films[0]['id']!=films[1]['id']
-            page.locator('[data-mask-track] summary').click();page.locator('[data-mask-track-load]').click()
+            page.locator('[data-mask-track] summary').click()
+            page.locator('[data-mask-track-load]').click()
             expect(page.locator('[data-mask-track-state]')).to_contain_text('属于旧手稿')
             page.locator('[data-mask-track-run]').click()
             expect(page.locator('[data-mask-track-state]')).to_contain_text('传播已完成',timeout=40_000)
             assert tracking.latest(store,*ids)['run']['anchors']==[2,4,14] and not requests and not errors
             browser.close()
     finally:
-        http.shutdown();http.server_close()
+        http.shutdown()
+        http.server_close()

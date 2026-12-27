@@ -344,3 +344,85 @@ def test_ledger_failure_keeps_reference_and_does_not_retry(wire, async_failure):
     assert json.loads(wire.calls[1][3]) == request
     assert "docs/TELA.md" in str(exc.value) and "tela_local" in str(exc.value)
     assert KEY not in str(exc.value) and MEDIA not in str(exc.value)
+
+
+@pytest.mark.parametrize("stall", ["headers", "json", "video"])
+def test_cancel_during_response_does_not_wait_for_full_read_or_replay_post(monkeypatch, stall):
+    # A real socket, held by the test until DELETE arrives. No wall-time
+    # assertion: the synchronization events prove that we didn't wait for EOF.
+    stalled = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def serve(self):
+            calls.append((self.command, self.path))
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            hold = self.command == "GET" and self.path == (CONTENT if stall == "video" else JOB)
+            if self.command == "DELETE":
+                release.set()
+                value = DELETED
+            elif self.path == "/health":
+                value = HEALTH
+            elif self.command == "POST":
+                value = DONE if stall == "video" else QUEUED
+            else:
+                value = DONE
+            blob = json.dumps(value).encode()
+            if hold and stall == "headers":
+                stalled.set()
+                release.wait(8)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp4" if self.path == CONTENT else "application/json")
+            self.send_header("Content-Length", str(len(blob)))
+            self.end_headers()
+            if hold:
+                self.wfile.write(blob[:1])
+                self.wfile.flush()
+                stalled.set()
+                release.wait(8)
+            else:
+                self.wfile.write(blob)
+
+        do_GET = do_POST = do_DELETE = serve
+
+    def check():
+        if stalled.is_set():
+            raise InterruptedError("owned interruption")
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as httpd:
+        monkeypatch.setenv("T8_TELA_PORT", str(httpd.server_port))
+        thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": .02}, daemon=True)
+        thread.start()
+        try:
+            client = TelaClient(timeout=6, poll=.01, interrupt=check)
+            with pytest.raises(InterruptedError, match="owned interruption"):
+                client.render({}, lambda _: pytest.fail("cancelled video must not be decoded"))
+            assert release.is_set()
+            assert calls == [("GET", "/health"), ("POST", JOBS),
+                             ("GET", CONTENT if stall == "video" else JOB), ("DELETE", JOB)]
+        finally:
+            release.set()
+            httpd.shutdown()
+            thread.join()
+
+
+def test_http_deadline_covers_successive_short_reads(monkeypatch):
+    import socket
+    import time
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        with tela_client._ResponseSocket(time.monotonic() + 5., None) as client:
+            client.connect(listener.getsockname())
+            with listener.accept()[0] as peer:
+                peer.sendall(b"ab")
+                assert client.recv_into(bytearray(1)) == 1
+                client.deadline = time.monotonic() - 1.
+                with pytest.raises(TimeoutError):
+                    client.recv_into(bytearray(1))

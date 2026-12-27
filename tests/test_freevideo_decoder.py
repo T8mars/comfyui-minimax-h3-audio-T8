@@ -193,8 +193,8 @@ def test_new_two_typed_nodes_append_without_importing_engine_and_eager_default()
     import sys
     ids = [cls.GET_SCHEMA().node_id for cls in asyncio.run(h3_audio_t8_pkg.comfy_entrypoint().get_node_list())]
     declared = json.loads((Path(__file__).parents[1] / 'features.json').read_text(encoding='utf8'))['nodes']
-    assert ids == declared and len(ids) == len(set(ids)) == 678
-    assert ids[676:] == [node.__name__ for node in NODES]
+    assert ids == declared and len(ids) == len(set(ids))
+    assert ids[676:678] == [node.__name__ for node in NODES]
     for node, expected in zip(NODES, ['H3_T8_FREEVIDEO_QUALITY_STAGE', 'H3_T8_FREEVIDEO_STAGE']):
         schema = node.GET_SCHEMA().get_v1_info(node)
         assert schema.input['required']['completed_stage'][0] == expected

@@ -1,8 +1,7 @@
 """Optional installed-KJ checks use tiny native blocks, never diffusion weights."""
 import hashlib
-import importlib.util
+from kj_module_fixture import load_kj_minimax
 from pathlib import Path
-import sys
 import subprocess
 from functools import lru_cache
 from types import MethodType
@@ -49,7 +48,11 @@ def kj(monkeypatch, request, tmp_path):
     if request.param == "installed":
         if not path.exists():
             pytest.skip("optional pinned KJ implementation is not installed")
-        assert hashlib.sha256(path.read_bytes()).hexdigest() in {KJ_SOURCE_SHA256, KJ_INSTALLED_SHA}
+        assert hashlib.sha256(path.read_bytes()).hexdigest() in {
+            KJ_SOURCE_SHA256, KJ_INSTALLED_SHA, KJ_TEST_SOURCES["legacy_lf"][2], KJ_TEST_SOURCES["current_lf"][2],
+            "8e619caecec779fc235eb4d590296264e3e3889b9622ad2eb3855d4b043ffa44",
+            "316186f18af69c4cb255e68902a77c5cd78f4960e5613b194a8f4469c51b1e11",
+        }
     else:
         revision, crlf, expected_sha = KJ_TEST_SOURCES[request.param]
         blob = _local_kj_revision(str(path.parents[1]), revision)
@@ -60,11 +63,7 @@ def kj(monkeypatch, request, tmp_path):
         assert hashlib.sha256(blob).hexdigest() == expected_sha
         path = tmp_path / "minimax_nodes.py"
         path.write_bytes(blob)
-    spec = importlib.util.spec_from_file_location("outpaint_test_kj_memory", path)
-    module = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, spec.name, module)
-    spec.loader.exec_module(module)
-    return module
+    return load_kj_minimax(path, monkeypatch, request)
 
 
 def _native_blocks():

@@ -142,6 +142,7 @@ def test_checked_in_example_matches_current_editable_recipe(actual_media):
     graph, _, _, info = builder.build(builder.load_live_info())
     example = builder.ROOT / "examples/workflows/96-nov05-exp/Local_SFX_AB_EXP.json"
     saved = json.loads(example.read_text(encoding="utf-8"))
-    assert audit_candidate(graph, saved, info)["nodes"] == 11
+    from legacy_v2_frontend import expand_reviewed_defaults
+    assert audit_candidate(graph, expand_reviewed_defaults(saved, info), info)["nodes"] == 11
     assert graph["7"]["inputs"]["source_audio"] == graph["7"]["inputs"]["protected_voice_audio"] == ["4", 0]
     assert all(graph[key]["inputs"]["images"] == ["2", 0] for key in ("8", "9", "10", "11"))

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from pathlib import Path
 
 import folder_paths
@@ -9,7 +10,7 @@ import folder_paths
 from comfy_api.latest import io
 from comfy_execution.graph_utils import GraphBuilder
 
-from .long_video_background import ComfyQueueRuntime, RELEASE_POLICIES
+from .long_video_background import ComfyQueueRuntime, PromptServerUnavailable, RELEASE_POLICIES
 from .sampling import (
     DEFAULT_SAMPLER_NAME,
     DEFAULT_SCHEDULER_NAME,
@@ -734,7 +735,23 @@ def request_speech_release(release_policy: str) -> dict:
     if release_policy not in RELEASE_POLICIES:
         raise ValueError(f"unknown release policy: {release_policy}")
     if release_policy != "keep_loaded":
-        ComfyQueueRuntime().request_release(release_policy)
+        try:
+            ComfyQueueRuntime().request_release(release_policy)
+        except PromptServerUnavailable:
+            # Standalone PromptExecutor has no prompt worker to consume queue
+            # flags. Never unload globally inside this still-running graph.
+            logging.getLogger(__name__).warning(
+                "Speech audio retained; no ComfyUI PromptServer for %s. "
+                "The embedding application must release resources after execution.",
+                release_policy,
+            )
+            return {
+                "release_policy": release_policy,
+                "scope": "none",
+                "requested": False,
+                "reason": "no_prompt_server",
+                "release_owner": "embedding_application",
+            }
     return {
         "release_policy": release_policy,
         "scope": (

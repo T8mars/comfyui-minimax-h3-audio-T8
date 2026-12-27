@@ -19,7 +19,7 @@ import threading
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from dlss_fi_contract import setup_packet, validate_setup_response, validate_frame_response  # noqa: E402
+from h3_t8.dlss_fi_contract import setup_packet, validate_setup_response, validate_frame_response  # noqa: E402
 
 WORKER_SHA256 = "8a747f9ed613842d5b8b34a811ad43bc1a9466540e2e5a0c8ef4005f0db9e384"
 RUNTIME_SHA256 = "135eaf0733c1e37381a8c28abcf7a862404a54132b81787c04e35d09efc5e36f"

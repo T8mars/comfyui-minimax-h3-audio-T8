@@ -1,5 +1,5 @@
 import { createModalAccess } from './modal_ui.mjs';
-import { directorUUID } from './session.mjs';
+import { directorUUID, directorServiceBase } from './session.mjs';
 import { sha256UTF8 } from './content_hash.mjs';
 import { fillContinuityRecipeForm } from './continuity_recipes.mjs';
 import { candidateDiagnosticText } from './candidate_diagnostics.mjs';
@@ -7,6 +7,7 @@ import { createSceneContinuityPanel } from './scene_continuity_ui.mjs';
 
 // Draft-only requests. No provider, uploads, queue, generation or automatic Save.
 export function createRadarDialog(root, ctx) {
+    const service = directorServiceBase(location.href);
     const dialog = document.createElement('dialog');
     dialog.className = 'w-bundle-dialog';
     dialog.dataset.radarDialog = '';
@@ -88,7 +89,7 @@ export function createRadarDialog(root, ctx) {
         $('[data-radar-status]').textContent = '正在核对内容与实际素材；不生成、不自动保存…';
         try {
             const digest = await sha256UTF8(baseJson);
-            const response = await fetch('/minimax_h3_t8/director/radar/operate', {method: 'POST', headers: {'Content-Type': 'application/json'}, credentials: 'same-origin', body: JSON.stringify({project, base_json: baseJson, base_sha256: digest, shot_id: project.current, operation, value})});
+            const response = await fetch(new URL('radar/operate', service), {method: 'POST', headers: {'Content-Type': 'application/json'}, credentials: 'same-origin', body: JSON.stringify({project, base_json: baseJson, base_sha256: digest, shot_id: project.current, operation, value})});
             const result = await response.json();
             if (!response.ok) throw Error(result.error || `HTTP ${response.status}`);
             if (ticket !== sequence || !dialog.open) return;
@@ -121,7 +122,7 @@ export function createRadarDialog(root, ctx) {
         $('[data-radar-diagnostics]').textContent = '只读核对当前草稿…';
         try {
             const digest = await sha256UTF8(baseJson);
-            const response = await fetch('/minimax_h3_t8/director/radar/inspect', {method:'POST',
+            const response = await fetch(new URL('radar/inspect', service), {method:'POST',
                 headers:{'Content-Type':'application/json'}, credentials:'same-origin',
                 body:JSON.stringify({project, shot_id:project.current, base_json:baseJson, base_sha256:digest})});
             const result = await response.json();
@@ -145,7 +146,7 @@ export function createRadarDialog(root, ctx) {
         const context = ctx.context(), ticket = ++sequence;
         $('[data-radar-status]').textContent = '独立CPU工作进程正在读取实际轨道/PTS，不运行模型…';
         try {
-            const response = await fetch(`/minimax_h3_t8/director/radar/assets/${asset.id}/timing`, {credentials: 'same-origin'});
+            const response = await fetch(new URL('radar/assets/' + encodeURIComponent(asset.id) + '/timing', service), {credentials: 'same-origin'});
             const timing = await response.json();
             if (!response.ok) throw Error(timing.error || `HTTP ${response.status}`);
             if (ticket !== sequence || !dialog.open || context !== ctx.context()) return;

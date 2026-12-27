@@ -98,7 +98,7 @@ def _tail_only(saved):
 def test_saved_resume_graph_loads_frozen_av_and_only_samples_refine(
         tmp_path, monkeypatch, bad_evidence):
     monkeypatch.syspath_prepend(str(ROOT.parents[1]))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
 
     saved = json.loads(RESUME.read_text(encoding="utf-8"))
@@ -146,7 +146,7 @@ def test_saved_resume_graph_loads_frozen_av_and_only_samples_refine(
     CaptureTail.observations.clear()
     server = SimpleNamespace(client_id=None, last_node_id=None, sockets_metadata={},
                              send_sync=lambda *_args, **_kwargs: None)
-    executor = execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+    executor = SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                         asset_manager=SimpleNamespace(enabled=False))
     executor.execute(graph, f"s26-resume-{bad_evidence}-cpu",
                      execute_outputs=["200"])

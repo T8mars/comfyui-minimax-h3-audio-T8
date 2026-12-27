@@ -23,8 +23,8 @@ DEFAULT_OUTPUT = (
     / "artifacts"
     / "skin-finish-p1-stream-representative-single-thread-20260824"
 )
-COMFY_ROOT = ROOT.parents[1]
-INSTALL_ROOT = ROOT.parents[2]
+COMFY_ROOT = ROOT.parent.parent
+INSTALL_ROOT = COMFY_ROOT.parent
 FFMPEG = INSTALL_ROOT / "ffmpeg" / "bin" / "ffmpeg.exe"
 FFPROBE = INSTALL_ROOT / "ffmpeg" / "bin" / "ffprobe.exe"
 

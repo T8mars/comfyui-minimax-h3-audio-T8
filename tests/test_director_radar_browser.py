@@ -2,12 +2,14 @@
 
 import json
 from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler
 from pathlib import Path
 from threading import Thread
 
 from playwright.sync_api import sync_playwright, expect
+import pytest
 
+from director_static_server import DirectorStaticServer
 from test_director_radar_routes import radar_routes as _radar_fixture, dispatch
 
 from h3_audio_t8_pkg.director_project import compile_project
@@ -17,7 +19,10 @@ radar_routes = _radar_fixture
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_real_ui_rule_candidate_adoption_save_reload_and_revert(radar_routes):
+@pytest.mark.parametrize("prefix", ["", "/studio/instance-5"])
+def test_real_ui_rule_candidate_adoption_save_reload_and_revert(radar_routes, prefix):
+    director = prefix + "/api/minimax_h3_t8/director"
+    entry = director + "/ui" if prefix else "/index.html"
     store, handlers = radar_routes
     requests, saved, errors = [], [], []
 
@@ -56,13 +61,19 @@ def test_real_ui_rule_candidate_adoption_save_reload_and_revert(radar_routes):
                 return self.reply({"projects": store.list()})
             if "/projects/" in self.path:
                 return self.reply(store.load(self.path.rsplit("/", 1)[-1]))
+            if prefix:
+                if not self.path.startswith(director + "/"):
+                    return self.send_error(404)
+                path = self.path.removeprefix(director)
+                self.path = "/index.html" if path.split("?")[0] == "/ui" else path.removeprefix("/ui-modules")
             return super().do_GET()
 
         def do_POST(self):
             requests.append(("POST", self.path))
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             if self.path.endswith("/radar/operate"):
-                code, result = dispatch(handlers[self.path], body)
+                assert self.path == director + "/radar/operate"
+                code, result = dispatch(handlers[self.path.removeprefix(prefix + "/api")], body)
                 return self.reply(result, code)
             if "/projects/" in self.path:
                 result = store.save(body["project"], body["expected_revision"])
@@ -74,7 +85,7 @@ def test_real_ui_rule_candidate_adoption_save_reload_and_revert(radar_routes):
                 )
             raise AssertionError("Unexpected mutation or queue request: " + self.path)
 
-    server = ThreadingHTTPServer(
+    server = DirectorStaticServer(
         ("127.0.0.1", 0), partial(Handler, directory=str(ROOT / "web" / "director"))
     )
     Thread(target=server.serve_forever, daemon=True).start()
@@ -84,7 +95,7 @@ def test_real_ui_rule_candidate_adoption_save_reload_and_revert(radar_routes):
             page = browser.new_page(viewport={"width": 1440, "height": 1000})
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(
-                f"http://127.0.0.1:{server.server_port}/index.html",
+                f"http://127.0.0.1:{server.server_port}{entry}",
                 wait_until="networkidle",
             )
             page.locator('[data-field="simplePrompt"]').fill("原稿🙂 台词“不要改写”。")
@@ -181,6 +192,8 @@ def test_real_ui_rule_candidate_adoption_save_reload_and_revert(radar_routes):
                 method == "POST" and path.split("?",1)[0].rstrip("/").rsplit("/",1)[-1] in {"generate","batches","prompt"}
                 for method, path in requests
             )
+            if prefix:
+                assert all(path.startswith(director + "/") for _, path in requests if path != "/favicon.ico")
             assert errors == []
             browser.close()
     finally:

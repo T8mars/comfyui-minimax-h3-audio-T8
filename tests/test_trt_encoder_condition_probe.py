@@ -74,7 +74,7 @@ def test_saved_reference_rejects_changed_audit(tmp_path):
 
 
 def test_recipe_changes_only_reference_path_and_keeps_native_final_decode():
-    graph = instrument_recipe(json.loads((RESEARCH / "pilot-api-drafts/I2VA_native8.prompt.json").read_text()))
+    graph = instrument_recipe(json.loads((RESEARCH / "pilot-api-drafts/I2VA_native8.prompt.json").read_text(encoding="utf-8")))
     before = deepcopy(graph)
     native = condition_recipe(graph, "evidence", "native", "a" * 64)
     trt = condition_recipe(graph, "evidence", "trt", "a" * 64)
@@ -94,6 +94,6 @@ def test_recipe_changes_only_reference_path_and_keeps_native_final_decode():
 
 
 def test_recipe_refuses_other_tasks():
-    graph = instrument_recipe(json.loads((RESEARCH / "pilot-api-drafts/T2VA_native8.prompt.json").read_text()))
+    graph = instrument_recipe(json.loads((RESEARCH / "pilot-api-drafts/T2VA_native8.prompt.json").read_text(encoding="utf-8")))
     with pytest.raises(ValueError, match="fixed I2VA"):
         condition_recipe(graph, "evidence", "trt", "a" * 64)

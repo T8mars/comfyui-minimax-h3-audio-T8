@@ -287,6 +287,31 @@ def _prepare_dual_clock_model(model, shift_video, shift_audio):
     return patched_model
 
 
+def _build_piece_sampler(*, video_values, packed_values, shift_video, shift_audio,
+                         audio_velocity_is_raw, macro_indices=None,
+                         extra_options=None, inpaint_options=None):
+    """Only geometry changes between pieces; never regenerate clocks or macro indices."""
+    def sampler_function(model_wrap, x, schedule, extra_args=None, callback=None, disable=None):
+        options = dict(video_values=video_values, packed_values=packed_values,
+                       shift_video=shift_video, shift_audio=shift_audio,
+                       audio_velocity_is_raw=audio_velocity_is_raw)
+        if macro_indices is not None:
+            return sample_minimax_h3_multirate_exp_euler(
+                model_wrap, x, schedule, extra_args, callback, disable,
+                macro_indices=macro_indices, **options,
+            )
+        return sample_minimax_h3_dual_clock_heun(
+            model_wrap, x, schedule, extra_args, callback, disable, **options,
+        )
+
+    sampler_function.__name__ = ("sample_minimax_h3_dual_clock_heun" if macro_indices is None
+                                 else "sample_minimax_h3_multirate_exp_euler")
+    return comfy.samplers.KSAMPLER(
+        sampler_function, extra_options=dict(extra_options or {}),
+        inpaint_options=dict(inpaint_options or {}),
+    )
+
+
 def setup_dual_clock_heun(model, av_latent, steps, shift_video, shift_audio):
     video, audio = nested_av_parts(av_latent)
     if video.shape[1] != 24 or audio.shape[1] != 32 or audio.shape[2] != 2:
@@ -294,19 +319,13 @@ def setup_dual_clock_heun(model, av_latent, steps, shift_video, shift_audio):
     sigmas, _, _ = multirate_flow_schedule(steps, steps, shift_video)
     _dual_clock_heun_schedule(sigmas, shift_video, shift_audio)
     patched_model = _prepare_dual_clock_model(model, shift_video, shift_audio)
-    raw = model_uses_raw_audio_velocity(model)
     video_values = math.prod(video.shape[1:])
-    packed_values = video_values + math.prod(audio.shape[1:])
-
-    def sampler_function(model_wrap, x, schedule, extra_args=None, callback=None, disable=None):
-        return sample_minimax_h3_dual_clock_heun(
-            model_wrap, x, schedule, extra_args, callback, disable,
-            video_values=video_values, packed_values=packed_values, shift_video=shift_video,
-            shift_audio=shift_audio, audio_velocity_is_raw=raw,
-        )
-
-    sampler_function.__name__ = "sample_minimax_h3_dual_clock_heun"
-    return patched_model, comfy.samplers.KSAMPLER(sampler_function), sigmas
+    sampler = _build_piece_sampler(
+        video_values=video_values, packed_values=video_values + math.prod(audio.shape[1:]),
+        shift_video=shift_video, shift_audio=shift_audio,
+        audio_velocity_is_raw=model_uses_raw_audio_velocity(model),
+    )
+    return patched_model, sampler, sigmas
 
 
 def setup_multirate_exp_sampling(
@@ -332,24 +351,9 @@ def setup_multirate_exp_sampling(
     patched_model = _prepare_dual_clock_model(model, shift_video, shift_audio)
 
     video_values = math.prod(video.shape[1:])
-    packed_values = video_values + math.prod(audio.shape[1:])
-
-    def sampler_function(model_wrap, x, schedule, extra_args=None, callback=None, disable=None):
-        return sample_minimax_h3_multirate_exp_euler(
-            model_wrap,
-            x,
-            schedule,
-            extra_args=extra_args,
-            callback=callback,
-            disable=disable,
-            video_values=video_values,
-            packed_values=packed_values,
-            shift_video=shift_video,
-            shift_audio=shift_audio,
-            macro_indices=macro_indices,
-            audio_velocity_is_raw=audio_velocity_is_raw,
-        )
-
-    sampler_function.__name__ = "sample_minimax_h3_multirate_exp_euler"
-    sampler = comfy.samplers.KSAMPLER(sampler_function)
+    sampler = _build_piece_sampler(
+        video_values=video_values, packed_values=video_values + math.prod(audio.shape[1:]),
+        shift_video=shift_video, shift_audio=shift_audio,
+        audio_velocity_is_raw=audio_velocity_is_raw, macro_indices=macro_indices,
+    )
     return patched_model, sampler, sigmas

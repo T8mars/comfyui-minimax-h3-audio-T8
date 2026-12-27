@@ -179,6 +179,7 @@ def test_actual_core_vae_decode_returns_unflattened_video_batches(monkeypatch):
     native.device = native.output_device = torch.device("cpu")
     native.vae_dtype = torch.float16
     native.latent_dim, native.disable_offload = 3, False
+    native.upscale_ratio = (lambda length: core.decode_output_shape((1, 24, length, 1, 1))[2], 16, 16)
     native.memory_used_decode = lambda *args: 1
     native.patcher = SimpleNamespace(get_free_memory=lambda _: 1)
     native.process_output = ((lambda x: x) if hasattr(core, "_finalize_pixels")
@@ -192,3 +193,59 @@ def test_actual_core_vae_decode_returns_unflattened_video_batches(monkeypatch):
     torch.testing.assert_close(actual, expected, atol=1e-7, rtol=1e-7)
     with pytest.raises(ValueError, match="extra native"):
         vae.decode(z, vae_options={"unqualified_new_feature": True})
+
+def test_native_single_frame_repeats_exact_clip_and_keeps_declared_position():
+    # The decoder depends on *all* tokens, unlike a repeat_interleave fake.
+    stage = core_shell()
+    calls = []
+
+    def backend(z):
+        calls.append(z.size(2))
+        result = fake_tile(z)
+        return result + z.size(2) * .1 + torch.arange(result.size(2)).view(1, 1, -1, 1, 1) * .02
+
+    stage._decode_pixels = backend
+
+    @contextmanager
+    def lease(kind, shapes):
+        assert kind == "decoder"
+        assert shapes == ((1, 24, calls[0], 2, 3),)
+        yield backend
+
+    vae = H3VAEInterface(SimpleNamespace(first_stage_model=stage), lease, max_output_bytes=1024**2)
+    z = torch.zeros(1, 24, 1, 2, 3)
+    reference = native_rgb(stage, z.half())
+    actual = vae.decode(z).movedim(-1, 1)
+    assert len(calls) == 2 and calls[0] == calls[1]
+    torch.testing.assert_close(actual, reference, atol=1e-7, rtol=1e-7)
+
+
+def test_legacy_raw_tile_intersection_and_single_token_are_preserved():
+    # Older Core blended Y from raw row tails then X from a raw left
+    # neighbour. At an intersection it did not carry the upper-left colour.
+    from h3_audio_t8_pkg.trt_vae_decode import _spatial_decode
+    from h3_audio_t8_pkg.trt_vae_interface import _composited_tiles, _still_layout
+
+    class OldStage:
+        def tiled_decode(self, z):
+            row_tails = []
+            return row_tails
+
+        def decode(self, z):
+            return z
+
+    old = OldStage()
+    assert not _composited_tiles(old)
+    assert _still_layout(old) == (1, 3)
+    z = torch.zeros(1, 24, 1, 24, 24)
+
+    def run(strategy):
+        # 384x384 canvas, tiles 256x256 at 0 and 128.
+        colours = iter((0., 1., 2., 3.))
+        return _spatial_decode(z, lambda x: x.new_full((1, 3, 4, 256, 256), next(colours)),
+                               lambda: None, composited=strategy)[0, 0, 0, 192, 192].item()
+
+    assert run(_composited_tiles(old)) == 2.0
+    # At x=192 the composited upper strip is .5 for BOTH lower tiles.
+    # Their vertical blends are 1.25 and 1.75; X averages these to 1.5.
+    assert run(True) == 1.5

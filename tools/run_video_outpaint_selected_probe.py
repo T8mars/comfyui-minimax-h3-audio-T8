@@ -345,8 +345,8 @@ if __name__ == "__main__":
                         help="interrupt only after free VRAM proves the owned prompt entered GPU sampling")
     parser.add_argument("--interrupt-trigger-timeout", type=float, default=300,
                         help="maximum wait for the owned prompt to reach the GPU sampling threshold")
-    parser.add_argument("--comfy-root", type=Path, default=ROOT.parents[1])
-    parser.add_argument("--python", type=Path, default=ROOT.parents[2] / "python/python.exe")
+    parser.add_argument("--comfy-root", type=Path, default=ROOT.parent.parent)
+    parser.add_argument("--python", type=Path, default=ROOT.parent.parent.parent / "python/python.exe")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8194)
     parser.add_argument("--reserve-vram-gib", type=float, default=5.0)

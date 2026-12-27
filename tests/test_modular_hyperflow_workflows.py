@@ -45,7 +45,9 @@ def test_public_registration_reviews_all420_schemas_without_rewriting_baseline(i
     # old sockets/static enums and the original baseline remain protected. The
     # named D contract permits only the two exact HIGH CONDITIONING appends.
     before = deepcopy((baseline, info))
-    reviewed = assert_reviewed_legacy_schemas(baseline["nodes"], info, review_missing_files=True)
+    reviewed = assert_reviewed_legacy_schemas(
+        baseline["nodes"], info, review_missing_files=True, review_installed=True,
+    )
     assert (baseline, info) == before
     high = [row for row in reviewed if row["review"] == "exact_D_HIGH_conditioning_append"]
     assert high == [{"id": "MiniMaxH3HyperFlowSplitT8Advanced", "review": "exact_D_HIGH_conditioning_append",

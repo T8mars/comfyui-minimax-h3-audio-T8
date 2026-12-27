@@ -21,8 +21,13 @@ def _long_node(workflow: dict) -> dict:
 
 def test_promoted_workflows_have_no_pending_review_markers():
     paths = sorted(DESTINATION.glob("*.json"))
-    assert len(paths) == 9
-    assert {path.relative_to(ROOT).as_posix() for path in paths} == set(SELF_LIFT_WORKFLOWS)
+    sources = set(SELF_LIFT_WORKFLOWS)
+    index = json.loads((DESTINATION.parent / "plain-prompt-index.json").read_text(encoding="utf-8"))
+    ordinary = {row["ordinary"]: row["source"] for row in index["rows"] if row["source"] in sources}
+    assert len(sources) == 9 and len(ordinary) == 2
+    assert {path.relative_to(ROOT).as_posix() for path in paths} == sources | set(ordinary)
+    for copy, original in ordinary.items():
+        assert json.loads((ROOT / copy).read_text(encoding="utf-8"))["extra"]["t8_plain_source"] == original
     for path in paths:
         text = path.read_text(encoding="utf-8")
         for token in PENDING_TOKENS:

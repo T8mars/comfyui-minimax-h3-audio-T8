@@ -2,13 +2,14 @@
 from contextlib import contextmanager
 from copy import deepcopy
 from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler
 from pathlib import Path
 from threading import Thread
 import uuid
 
 from playwright.sync_api import expect, sync_playwright
 
+from director_static_server import DirectorStaticServer
 from h3_audio_t8_pkg.director_film import prepare_film
 from h3_audio_t8_pkg.director_project import compile_project, file_sha
 from test_director_film import setup
@@ -26,7 +27,7 @@ def editing_browser(project, records):
         def guess_type(self, path):
             return 'text/javascript' if path.endswith('.mjs') else super().guess_type(path)
 
-    server = ThreadingHTTPServer(('127.0.0.1', 0), partial(Quiet, directory=str(ROOT/'web/director')))
+    server = DirectorStaticServer(('127.0.0.1', 0), partial(Quiet, directory=str(ROOT/'web/director')))
     Thread(target=server.serve_forever, daemon=True).start()
     try:
         with sync_playwright() as playwright:

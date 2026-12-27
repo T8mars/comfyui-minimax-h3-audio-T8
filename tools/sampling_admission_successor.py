@@ -111,12 +111,12 @@ T21_SPEED_CALL = "eb486484df6ce445e2b8f23caab96e4969f51528a4a7b49d699e6146d1dd7f
 TELA_PARENT = "5fd1a482effc56f261685fa3f1658c3dc88232bc9de3786b0efbfe39909d4728"
 TELA_SOURCE = {
     "__init__.py": "a1ba5355b04f8b890b54e7c07ea512815f2bc63f4b5287c21946a82b23ac0bff",
-    "h3_t8/nodes_tela.py": "2cbd4d3ed908d2bf7b046a5a1a3ca3debcfe1f82b65ec1be4c02173ad9206489",
-    "h3_t8/tela_client.py": "b59c30d21c877bc680d15748ddc36651478a5403c011b6744c9525993826afab",
-    "h3_t8/tela_local.py": "58321e935c5ac57bb5e226b385134238afc0cda6147fcdd65e160db20c94a3a0",
-    "h3_t8/tela_media.py": "b6c0c235d08286dd947ea06f8812761d17089688a7913d25a6081f53976e0728",
-    "h3_t8/tela_plan.py": "ab5fadd6961b00eaaa0f6f2771a3083d547f29db39a5e427e1a2b44b2438f7c9",
-    "h3_t8/tela_resources.py": "672fc9fdf6a0f7db5ea84aa94bcf67af0ff480c7d8144bf7853ada3f01b2f619",
+    "h3_t8/nodes_tela.py": "f87ed0559355ced8d427c89105e73314db311178e8f3d6cd72da39efb4e3bc65",
+    "h3_t8/tela_client.py": "f0d759b9c954a469c74806245f983b3146a9d66476874fede8a5a31df604bbd7",
+    "h3_t8/tela_local.py": "6da2f1799c22af880d9a96604ec3dba38b6a01bdf5543870715b861e8054e373",
+    "h3_t8/tela_media.py": "d73fed1fd570f4d57b1b540f21be926cce3ebaf5b80f31ce161ef0268487a83a",
+    "h3_t8/tela_plan.py": "49805713e512296a270d8ce12cd759a2b17b390f5ee84f2861c1fda4d4a8c8a4",
+    "h3_t8/tela_resources.py": "f654e33b0bc2fc2774848eafb23b370e208469ef86f0f3ff4b3e4ecdfac44307",
 }
 
 
@@ -132,7 +132,43 @@ def _terminal(relative, current):
     return T21_SOURCE[relative]
 
 
+# Post-v1.116.0: speech boundaries, split H3 forward, site counts and
+# isolated negative tests. Historical sites and media decisions stay frozen.
+POST_116_REVIEW = {
+    "h3_t8/asr_process_worker.py": (
+        "edd1c33ef7380e3781c10ae3dfc251d8e3273c4a71fa8a14a58cae2e26e80fd1",
+        "4de2562b8c6212d048f797fc5e74281aad35c35e91a839c7e9b7115e7283fc95"),
+    "h3_t8/h3_world_advanced.py": (
+        "de8c600f63dbe3f8bfaf6d323819c7bf09fa4f7ee9da505c3cf2f1222a2194de",
+        "460948cd058eb069d9dcf42b7271a093de84b49e37f616f738f9f293c911bcc0"),
+    "h3_t8/speech_verification.py": (
+        "a8833aa698fd955490e2e2e9414a799eb65f8782f932cc6f1dde73d7ac9aca48",
+        "d0bdb07d5df61435a02a65743c6b75f861a749ffddeb7edbb662deee614e11df"),
+    # Same assertions and media; use the shared isolated UI test server.
+    "tests/test_director_captions_browser.py": (
+        "cd45a0777603866e8b25c54363bcf1447aeca5e9eefd59304bfbdbf5eceb86a3",
+        "7d5e9b36ca0d14168f41f088ecc1f0ff7c18e34c100b6d35516754dfe0f919f4"),
+    "tests/test_h09_sampling_admission_ci.py": (
+        "78e1dede6c4f24a913f1652b1a7f82aefef9a51bbb8db31cc6954a52e65ae960",
+        "b042597c1b25feeb68297dc15e4f1470f5993c3fe7d56879b2f158a00d0a3895"),
+    "tests/test_h21_sampling_admission_ci.py": (
+        "3215be0b57580d1f36ba1a5ce350426aba8f2e557c4805b4c38ee133e471e6c6",
+        "6158d7ddb270bb8a964937df5459037df4f6ff843ee7401eee15eab513664419"),
+    "tests/test_h24_sampling_admission_ci.py": (
+        "3e4e5109096cafc7d295bd7fe885d9676642145f10479db5213f7e882ed38d7e",
+        "c26e2fc853e1d577314e2855425d226602a9ac01afc99294e5483a6397e80b61"),
+    "tests/test_h27_sampling_admission_ci.py": (
+        "9a62eef9a122a0e5680eb9a8ff857bb31a00f82663f9056999ecbff51fa89fd2",
+        "a271443e268a9c689ad8f02abf249acd2ba27479958e614670a149144f8f3000"),
+}
+
+
 def current_source(row, relative, historical):
+    if row and relative in POST_116_REVIEW:
+        previous, current = POST_116_REVIEW[relative]
+        if historical != previous:
+            raise ValueError("Post-1.116 review requires the exact predecessor: " + relative)
+        return current
     updated = row and row["replacements"].get(relative)
     if not updated:
         return historical
@@ -142,6 +178,11 @@ def current_source(row, relative, historical):
 
 
 def layout_hash(row, basename, historical):
+    if row and basename == "detail_sampling_advanced.py":
+        if (basename in row["layouts"]
+                or historical != "a4b7bf655087604d3eabcfe9378b992891da86760fa2e954b88ba74ceef59fbe"):
+            raise ValueError("PASS2 restart requires the exact Detail Mixer predecessor")
+        return "1ff1e583959bebe51fb54644bb3a7fcbda343b2d4e43f3c8bf88ca67f711886b"
     if row and basename == "speed_advanced.py":
         if (basename in row["layouts"]
                 or historical != "5dd593781c12e69fca3a7552155a63fb5abf3aa6a192b017a43576b16e6e663c"):
@@ -152,6 +193,11 @@ def layout_hash(row, basename, historical):
         return historical
     if updated["previous"] != historical:
         raise ValueError("Community review cannot replace a different runtime layout: " + basename)
+    if basename == "chunked_two_pass_upscale_advanced.py":
+        # 1.116 follow-up: repack shape-bound solvers for v1/v2 as well.
+        if updated["current"] != "3e4908c42182c944cdf145ec5450f5a1ee3a7ac170d5d2effda995872f07f757":
+            raise ValueError("Chunked PASS2 needs the exact preceding layout")
+        return "6ec90a350183eb3878b58eb1780b5590315cb7eed97305aa7373250f2bfe1839"
     return updated["current"]
 
 
@@ -170,6 +216,17 @@ def effective_sites(row, sites):
     if sum(key(r) == T21_SPEED_PARENT for r in reviewed) != 1:
         raise ValueError("T21 requires exactly the previous SPEED guider call")
     updated = [dict(r, call_sha256=T21_SPEED_CALL) if key(r) == T21_SPEED_PARENT else r for r in reviewed]
+    # The two unchanged RF Euler calls moved into a reusable tile factory.
+    # Require both exact call identities; never admit another sampler site.
+    old = ("h3_t8/detail_sampling_advanced.py", "setup_rectified_flow_restart_sampling.sampler_function",
+           "sample_minimax_h3_dual_clock_euler")
+    calls = Counter(key(r)[-1] for r in updated if key(r)[:3] == old)
+    if calls != Counter((
+        "224f31d17a7d83878a6bc336b51304b8cc91b86f8fc1150e4399990f7fa12b1c",
+        "334a4c67d7a21547ba623b5485402759b9fdbc4f90f1c9285750c8e32c1504ae",
+    )):
+        raise ValueError("PASS2 must keep both exact restart Euler calls")
+    updated = [dict(r, symbol="_restart_function.sampler_function") if key(r)[:3] == old else r for r in updated]
     return [*updated, MOBACK_POSTERIOR.copy()]
 
 

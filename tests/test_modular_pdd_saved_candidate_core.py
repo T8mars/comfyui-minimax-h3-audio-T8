@@ -93,7 +93,7 @@ def _tiny_pdd(graph):
 @pytest.mark.parametrize("base", ("FL2VA", "Ref2VA"))
 def test_saved_pdd_pair_only_resumes_high(monkeypatch, tmp_path, base):
     monkeypatch.syspath_prepend(str(ROOT.parents[1]))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
     from comfy_extras.nodes_custom_sampler import BasicGuider, RandomNoise
     from comfy_extras.nodes_preview_any import PreviewAny
@@ -161,7 +161,7 @@ def test_saved_pdd_pair_only_resumes_high(monkeypatch, tmp_path, base):
                              send_sync=lambda *args, **kwargs: None)
 
     def executor():
-        return execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+        return SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                         asset_manager=SimpleNamespace(enabled=False))
 
     core = executor()

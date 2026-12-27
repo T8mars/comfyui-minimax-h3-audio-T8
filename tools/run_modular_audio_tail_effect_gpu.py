@@ -27,6 +27,7 @@ from tools.build_formal_audio_tail_effect_workflows import DESTINATION, generate
 from tools.build_modular_audio_refine_workflows import split_api  # noqa: E402
 from tools.run_candidate_cpu_regression import source_snapshot  # noqa: E402
 from tools.vdn_probe_environment import probe_resource_config  # noqa: E402
+from tools.workflow_paths import public_workflow_path  # noqa: E402
 
 SCHEMA = "t8.s26.trained-combined-tail.v1"
 SAVED = ROOT / "artifacts/development/modular-audio-tail-effects-20260928/matrix-v1"
@@ -55,13 +56,16 @@ def _one(graph, kind):
 
 def saved_graph(route):
     stem = "S26_" + previous.freeze.ROUTES[route][0] + "_resume_audio_Separate_EXP_combined_TailEffects"
-    path = DESTINATION / (stem + ".json")
+    # Only the public filename was shortened for Windows. The sealed
+    # baseline and its matching API replay still use the original stem.
+    path = public_workflow_path(DESTINATION / (stem + ".json"))
+    archived = SAVED / (stem + ".json")
     frontend = _read(path)
-    if frontend != generated()[path] or frontend != _read(SAVED / path.name):
+    if frontend != generated()[path] or frontend != _read(archived):
         raise ValueError("Saved public/candidate combined frontend changed")
     api_path = SAVED / (stem + ".api.json")
     return frontend, _read(api_path), {str(item): previous.freeze._sha(item)
-        for item in (path, SAVED / path.name, api_path)}
+        for item in (path, archived, api_path)}
 
 
 def build_graph(route, frozen, *, eav_tau=.25):

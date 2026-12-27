@@ -5,6 +5,7 @@ import json
 import pytest
 
 from tools import build_modular_audio_tail_effect_workflows as builder
+from tools.workflow_paths import legacy_workflow_path
 from tools.build_formal_audio_refine_split_workflows import generated as old_graphs
 from tools.build_modular_audio_refine_resume_all import _single, _source
 from tools.build_modular_h16_storage_workflow import Draft
@@ -37,7 +38,7 @@ def test_all_ten_new_tail_drafts_preserve_sampler_noise_sigmas_av_and_old_gate(p
 
 def test_long_tail_effect_context_uses_the_actual_planner_window():
     graphs = builder.generated()
-    long_graph = next(graph for path, graph in graphs.items() if "Long_Video" in path.name)
+    long_graph = next(graph for path, graph in graphs.items() if "Long_Video" in legacy_workflow_path(path).name)
     draft = Draft(long_graph)
     bind = _single(draft, {builder.BIND})
     cond = _single(draft, {"MiniMaxH3PromptRelayLongVideoConditioningT8Advanced"})

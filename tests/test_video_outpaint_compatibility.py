@@ -9,6 +9,12 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# v1.81.0 (ce65317) changed just SpeechStudio slot 9, none ->
+# auto_reference_voice. Bind both sides, independently of the four DLSS edits.
+VOICE_WORKFLOW = "examples/workflows/05-speech-dialogue/2026-08-10_H3_Speech_Reference_Clone_Stock20_EXP.json"
+VOICE_BEFORE = "8724d02a83850600e5ba2feda0dfd36d4a3567cf71692a66ed72b52dc56faf2a"
+VOICE_PUBLISHED = "5d7b48262c268876af0513b247c6a581238af099526b6667d28bca9088a487ea"
+
 
 def _snapshots():
     snapshot = json.loads((ROOT / "tests/fixtures/outpaint_v174_workflow_baseline.json").read_text(encoding="utf-8"))
@@ -27,6 +33,9 @@ def _guard(read_bytes, snapshot, updates):
     digest = hashlib.sha256()
     for relative in paths:
         actual = hashlib.sha256(read_bytes(relative).replace(b"\r\n", b"\n")).digest()
+        if relative == VOICE_WORKFLOW:
+            assert actual.hex() == VOICE_PUBLISHED, relative
+            actual = bytes.fromhex(VOICE_BEFORE)
         if relative in approved:
             update = approved[relative]
             assert actual.hex() == update["published_sha256"], relative
@@ -44,14 +53,15 @@ def test_every_v174_workflow_retains_exact_content_except_platform_newlines():
     _guard(lambda relative: (ROOT / relative).read_bytes(), *_snapshots())
 
 
-@pytest.mark.parametrize("which", ["old_workflow", "published_dlss", "approval_old_hash", "extra_approval"])
+@pytest.mark.parametrize("which", ["old_workflow", "published_dlss", "published_voice", "approval_old_hash", "extra_approval"])
 def test_unapproved_edits_are_still_rejected(which):
     snapshot, updates = _snapshots()
     first = snapshot["workflow_paths"][0]
     dlss = next(iter(updates["approved_updates"]))
     def read(relative):
         data = (ROOT / relative).read_bytes()
-        return data + b" " if relative == {"old_workflow": first, "published_dlss": dlss}.get(which) else data
+        return data + b" " if relative == {"old_workflow": first, "published_dlss": dlss,
+                                          "published_voice": VOICE_WORKFLOW}.get(which) else data
     if which == "approval_old_hash":
         updates["approved_updates"][dlss]["old_sha256"] = "0"*64
     elif which == "extra_approval":

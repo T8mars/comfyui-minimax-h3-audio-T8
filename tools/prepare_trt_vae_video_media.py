@@ -79,7 +79,7 @@ def encode_rgb(path, rgb_path, expected, source):
         if origin != 0:
             raise ValueError("Initial review route requires zero-origin source")
         clock = 1 / fps
-        with path.open("xb") as file, av.open(file, "w", format="mp4", options={"movflags": "faststart"}) as container:
+        with path.open("xb") as file, av.open(file, "w", format="mp4") as container:
             stream = container.add_stream("libx264", rate=fps)
             stream.width, stream.height, stream.pix_fmt = expected[4], expected[3], "yuv420p"
             stream.time_base = clock

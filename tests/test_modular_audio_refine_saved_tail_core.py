@@ -257,7 +257,7 @@ def _tail_graph(candidate_name):
 def test_saved_s26_tail_executes_sampler_audit_and_default_quality_gate(
         candidate_name, mode, monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT.parents[1]))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
 
     graph, variant, setup_cls, bind_cls, audit_cls = _tail_graph(candidate_name)
@@ -296,7 +296,7 @@ def test_saved_s26_tail_executes_sampler_audit_and_default_quality_gate(
 
     server = SimpleNamespace(client_id=None, last_node_id=None, sockets_metadata={},
                              send_sync=lambda *_args, **_kwargs: None)
-    executor = execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+    executor = SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                         asset_manager=SimpleNamespace(enabled=False))
     executor.execute(graph, f"s26-{candidate_name}-{mode}-cpu", execute_outputs=["200"])
     assert executor.success, executor.status_messages

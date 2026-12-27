@@ -15,7 +15,10 @@ from h3_audio_t8_pkg.nodes_actor_part_repair import NODES
 def motion_fixture(width=896,height=512):
     """Two independently rendered graphic actors; B is in the foreground."""
     count=29
-    images=[];actor_a=[];actor_b=[];boxes=[]
+    images=[]
+    actor_a=[]
+    actor_b=[]
+    boxes=[]
     def coords(x,y):return round(x*width/896),round(y*height/512)
     def area(x1,y1,x2,y2):return (*coords(x1,y1),*coords(x2,y2))
     for i in range(count):
@@ -27,7 +30,8 @@ def motion_fixture(width=896,height=512):
         ax=172+24*i if first else 530-13*(i-23)
         bx=742-24*i if first else 235+8*(i-23)
         def drawperson(cx,base,sleeve,face,fg):
-            matte=Image.new('L',(width,height));mask=ImageDraw.Draw(matte)
+            matte=Image.new('L',(width,height))
+            mask=ImageDraw.Draw(matte)
             draw=ImageDraw.Draw(image)
             # Perspective is frontal: actor's left lies on the right of image.
             parts={'face':(cx-21,111,cx+21,156),'left_hand':(cx+53,235,cx+78,262),
@@ -35,16 +39,23 @@ def motion_fixture(width=896,height=512):
             rectangles=((cx-36,157,cx+36,323),(cx-33,318,cx-4,423),(cx+3,318,cx+33,423),
                         (cx-62,205,cx-28,252),(cx+28,205,cx+62,252))
             for j,box in enumerate(rectangles):
-                draw.rectangle(area(*box),fill=base if j<3 else sleeve);mask.rectangle(area(*box),fill=255)
+                draw.rectangle(area(*box),fill=base if j<3 else sleeve)
+                mask.rectangle(area(*box),fill=255)
             for part,box in parts.items():
-                draw.ellipse(area(*box),fill=face);mask.ellipse(area(*box),fill=255)
+                draw.ellipse(area(*box),fill=face)
+                mask.ellipse(area(*box),fill=255)
                 u,v,z,t=box
-                for d in (0,1,2):draw.line((*coords(u+7,v+9+d*4),*coords(z-7,v+12+d*4)),fill=fg,width=max(1,round(height/256)))
-            for y in range(170,306,15):draw.line((*coords(cx-26,y),*coords(cx+26,y)),fill=fg,width=max(1,round(height/256)))
+                for d in (0,1,2):
+                    draw.line((*coords(u+7,v+9+d*4),*coords(z-7,v+12+d*4)),fill=fg,width=max(1,round(height/256)))
+            for y in range(170,306,15):
+                draw.line((*coords(cx-26,y),*coords(cx+26,y)),fill=fg,width=max(1,round(height/256)))
             return np.asarray(matte).copy()>0,parts
         a,part=drawperson(ax,(31,125,158),(30,147,179),(247,187,124),(57,21,66))
         b,_=drawperson(bx,(164,54,109),(198,53,87),(226,154,104),(66,121,46))
-        images.append(np.array(image));actor_a.append(a&~b);actor_b.append(b);boxes.append(part)
+        images.append(np.array(image))
+        actor_a.append(a&~b)
+        actor_b.append(b)
+        boxes.append(part)
     rgb=torch.from_numpy(np.stack(images)).float()/255
     return rgb,torch.from_numpy(np.stack(actor_a)),torch.from_numpy(np.stack(actor_b)),boxes
 
@@ -73,7 +84,8 @@ def staged_candidate(window):
 
 def _geometry(monkeypatch, tmp_path):
     source,a,b,boxes=motion_fixture(192,112)
-    model=tmp_path/'test.pth';model.write_bytes(b'synthetic flow only')
+    model=tmp_path/'test.pth'
+    model.write_bytes(b'synthetic flow only')
     monkeypatch.setattr(repair.flow,'_load_raft',lambda *_: (None,False))
     def static(frames,*_,**_kwargs):
         zero=[torch.zeros((2,*frames.shape[-2:])) for _ in range(len(frames)-1)]
@@ -95,7 +107,8 @@ def test_explicit_parts_occlusion_cut_and_bit_exact_restore(monkeypatch,tmp_path
     assert all(manifest['states'][18]['parts'][part]['state']=='manual' for part in repair.PARTS)
     assert all(manifest['states'][23]['parts'][part]['state']=='cut_requires_new_shot' for part in repair.PARTS)
     assert not mask[9:15].any() and not mask[23:].any() and not (other&mask.bool()).any()
-    audio=source_audio(len(source));before_pcm=repair.tensor_digest(audio['waveform'])
+    audio=source_audio(len(source))
+    before_pcm=repair.tensor_digest(audio['waveform'])
     candidate=staged_candidate(window)
     review,reused,_,_=repair.apply_candidate(source,candidate,scope,False,audio)
     assert reused is audio and torch.equal(review,source)
@@ -114,14 +127,16 @@ def test_explicit_parts_occlusion_cut_and_bit_exact_restore(monkeypatch,tmp_path
 
 def test_part_swap_or_tamper_fails_closed(monkeypatch,tmp_path):
     args,boxes=_geometry(monkeypatch,tmp_path)
-    bad=box_anchor(boxes,0,'left_hand');bad['part']='right_hand'
+    bad=box_anchor(boxes,0,'left_hand')
+    bad['part']='right_hand'
     plan,source,mask,_,_=repair.build_scope(**{**args,'window_out':5,'parts':('left_hand','right_hand'),
                   'anchors_json':[box_anchor(boxes,0,'left_hand'),bad]})
     assert not mask.any()
     with pytest.raises(ValueError,match='空返修'):
         repair.apply_candidate(args['frames'],staged_candidate(source),plan,True)
     with pytest.raises(ValueError,match='已经变化'):
-        altered=args['frames'].clone();altered[-1,12,12,0]=0
+        altered=args['frames'].clone()
+        altered[-1,12,12,0]=0
         repair.apply_candidate(altered,staged_candidate(source),plan,True)
     plan['mask'][0,8,8]=True
     with pytest.raises(ValueError,match='已经变化'):
@@ -137,7 +152,8 @@ def test_native_identity_assignment_adapter_does_not_borrow_other_actor(monkeypa
     p=torch.stack([packed(own[:23]),packed(protect[:23])],dim=1)
     shot={'shot_id':0,'start_frame':0,'end_frame':22,'frame_count':23,'object_count':2,
           'track_keys':['0:0','0:1'],'packed_masks':p,'packed_masks_sha256':mf._tensor_sha256(p)}
-    native={'schema':mf.TRACK_PLAN_SCHEMA,'source':source,'shots':[shot]};native['sha256']=mf._hash_json(mf._json_safe(native))
+    native={'schema':mf.TRACK_PLAN_SCHEMA,'source':source,'shots':[shot]}
+    native['sha256']=mf._hash_json(mf._json_safe(native))
     assignment={'schema':mf.ASSIGNMENT_SCHEMA,'source':source,'track_plan':native,
                 'mappings':[{'shot_id':0,'track_index':0,'track_key':'0:0','character_id':'A'}]}
     assignment['sha256']=mf._hash_json(mf._json_safe(assignment))
@@ -153,7 +169,7 @@ def test_actor_part_nodes_are_appended_and_default_does_not_apply():
 
     current=asyncio.run(comfy_entrypoint().get_node_list())
     prior=asyncio.run(_FlashCreativeLoRAExtension().get_node_list())
-    assert current[:len(prior)]==prior and current[len(prior):]==NODES
+    assert current[:len(prior)]==prior and current[len(prior):len(prior)+len(NODES)]==NODES
     contracts=[n.define_schema() for n in NODES]
     assert len({schema.node_id for schema in contracts})==3 and all(s.is_experimental for s in contracts)
     assert next(field.default for field in contracts[1].inputs if field.id=='accept') is False

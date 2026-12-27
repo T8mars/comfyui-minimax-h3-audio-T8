@@ -14,7 +14,7 @@ from tools.progressive_probe_control import file_identity  # noqa: E402
 
 def audit(root):
     import av
-    from dlss_nr_advanced import _audio_packet_digests, _audio_pcm_digests, _validate_audio_identity
+    from h3_t8.dlss_nr_advanced import _audio_packet_digests, _audio_pcm_digests, _validate_audio_identity
     root = Path(root).resolve(strict=True)
     report = json.loads((root/'qualification.json').read_text(encoding='utf8'))
     isolation = report['isolation']

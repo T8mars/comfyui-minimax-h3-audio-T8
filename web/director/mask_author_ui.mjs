@@ -8,7 +8,7 @@ export function createMaskAuthor({root,api}) {
     dialog.style.cssText='width:min(1050px,94vw);max-height:90dvh;overflow:auto';
     dialog.innerHTML=`<div class="o-row o-between"><h3>逐帧绘制遮罩</h3><button type="button" data-mask-close>关闭</button></div>
       <p>只编辑已采用版本的遮罩。手稿未画帧为空；不会改原片或声音。</p>
-      <div class="o-row" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><button type="button" data-mask-prev>上一帧</button><input data-mask-frame type="range" aria-label="源片帧" style="width:auto;min-width:100px;flex:1"><button type="button" data-mask-next>下一帧</button><output data-mask-position></output></div>
+      <div class="o-row" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><button type="button" data-mask-prev>上一帧</button><input data-mask-frame type="range" aria-label="源片帧" style="width:auto;min-width:100px;flex:1"><button type="button" data-mask-next>下一帧</button><button type="button" data-mask-retry hidden>重试当前帧</button><output data-mask-position></output></div>
       <div class="o-row"><button type="button" data-mask-tool="paint" aria-pressed="true">画笔</button><button type="button" data-mask-tool="erase" aria-pressed="false">擦除</button><label>画笔像素 <input data-mask-width type="number" min="1" value="16" step="1" style="width:6em"></label><button type="button" data-mask-undo>撤销</button><button type="button" data-mask-clear>本帧清空</button></div>
       <div data-mask-plane style="position:relative;margin:auto"><img data-mask-image alt="实际源帧" style="display:block;width:100%;height:100%"><canvas data-mask-canvas style="position:absolute;inset:0;width:100%;height:100%;touch-action:none;opacity:.45;cursor:crosshair"></canvas></div>
       <div class="o-row"><label>复制到源帧 <input data-mask-copy-start type="number" step="1" style="width:7em"></label><label>至（含） <input data-mask-copy-end type="number" step="1" style="width:7em"></label><button type="button" data-mask-copy>复制当前帧遮罩</button></div>
@@ -83,14 +83,30 @@ export function createMaskAuthor({root,api}) {
         }
         context.globalCompositeOperation='source-over';
     }
+    const preview=$('[data-mask-image]'),retry=$('[data-mask-retry]');
+    function clearPreview(){
+        ready=false;preview.onload=null;preview.onerror=null;
+        preview.removeAttribute('src');preview.style.visibility='hidden';retry.hidden=true;
+    }
+    function failPreview(ticket,message){
+        if(ticket!==serial||!dialog.open)return;
+        clearPreview();canvas.setAttribute('aria-busy','false');
+        retry.hidden=false;status.textContent='源帧未读取：'+message;
+    }
     async function readLatest(){
         if(previewInFlight||busy||pendingPreview===null||!draft||!dialog.open)return;
         const selectedFrame=pendingPreview,selectedFilm=film,selectedIndex=index,source=draft.source,ticket=serial;
         pendingPreview=null;previewInFlight=ticket;
         try{const result=await api.frame(selectedFilm,selectedIndex,selectedFrame);if(ticket!==serial||!dialog.open)return;
             if(!result||result.frame!==frame||result.media_sha256!==source.media_sha256)throw Error('源片或项目已切换，未套用旧帧');
-            const image=$('[data-mask-image]');image.onload=()=>{if(ticket===serial&&dialog.open){ready=true;image.style.opacity='1';canvas.setAttribute('aria-busy','false');draw();}};image.src=result.data_url;
-        }catch(error){if(ticket===serial)status.textContent='源帧未读取：'+error.message;}
+            if(typeof result.data_url!=='string'||!result.data_url.startsWith('data:image/'))throw Error('缺少预览图');
+            preview.onload=()=>{
+                if(ticket!==serial||!dialog.open)return;
+                ready=true;preview.style.visibility='visible';canvas.setAttribute('aria-busy','false');draw();
+            };
+            preview.onerror=()=>failPreview(ticket,'预览图解码失败');
+            preview.src=result.data_url;
+        }catch(error){failPreview(ticket,error.message);}
         finally{
             // Coalesce scrubbing in one session. A late response from a
             // closed editor must not unlock another shot's pending request.
@@ -105,7 +121,8 @@ export function createMaskAuthor({root,api}) {
         const source=draft.source;if(!Number.isInteger(next)||next<source.in_frame||next>=source.out_frame)return;
         if(drag){restoreUndo();drag=null;}
         frame=next;slider.value=String(frame);$('[data-mask-position]').textContent=`源片第 ${frame} 帧 · ${(frame/source.fps).toFixed(3)} 秒`;
-        ready=false;canvas.setAttribute('aria-busy','true');$('[data-mask-image]').style.opacity='.35';shownMask=null;draw();serial++;updateSuggestion();
+        if(!retry.hidden)status.textContent=dirty()?'遮罩稿已更改，尚未保存。':'';
+        clearPreview();canvas.setAttribute('aria-busy','true');shownMask=null;draw();serial++;updateSuggestion();
         pendingPreview=frame;clearTimeout(previewTimer);previewTimer=setTimeout(readLatest,80);
     }
     function point(event){const b=canvas.getBoundingClientRect();return [Math.max(0,Math.min(1,(event.clientX-b.left)/b.width)),Math.max(0,Math.min(1,(event.clientY-b.top)/b.height))];}
@@ -168,6 +185,7 @@ export function createMaskAuthor({root,api}) {
             finally{if(at===serial){busy=false;slider.disabled=false;if(pendingPreview!==null)readLatest();}}
             return;
         }
+        if(button.hasAttribute('data-mask-retry')){select(frame);return;}
         if(button.hasAttribute('data-mask-prev')){select(frame-1);return;}
         if(button.hasAttribute('data-mask-next')){select(frame+1);return;}
         if(button.hasAttribute('data-mask-clear')){snapshot();draft.strokes[String(frame)]=[];if(draft.bases)delete draft.bases[String(frame)];draw();changed();return;}
@@ -192,7 +210,7 @@ export function createMaskAuthor({root,api}) {
         clearTimeout(previewTimer);pendingPreview=null;previewInFlight=false;slider.disabled=true;
         const download=$('[data-mask-download]');download.hidden=true;download.removeAttribute('href');
         $('[data-mask-position]').textContent='';$('[data-mask-track-base]').disabled=true;
-        const image=$('[data-mask-image]');image.onload=null;image.removeAttribute('src');
+        clearPreview();
         canvas.setAttribute('aria-busy','true');context.clearRect(0,0,canvas.width,canvas.height);
         track=null;shownMask=null;$('[data-mask-track]').open=false;$('[data-mask-track-file]').hidden=true;$('[data-mask-track-issues]').replaceChildren();$('[data-mask-track-state]').textContent='';
         const entry=selected.entries[selectedIndex],key='t8director.maskSource:'+selected.project_id+':'+exactSource(entry);
@@ -207,6 +225,6 @@ export function createMaskAuthor({root,api}) {
             slider.min=String(s.in_frame);slider.max=String(s.out_frame-1);slider.disabled=false;$('[data-mask-copy-start]').value=String(s.in_frame);$('[data-mask-copy-end]').value=String(s.in_frame);
             $('[data-mask-track-start]').value=String(s.in_frame);$('[data-mask-track-end]').value=String(Math.min(s.out_frame-1,s.in_frame+MAX_TRACK_FRAMES-1));
             busy=false;status.textContent='可绘制当前帧。遮挡帧请清空；复制后逐帧检查。';await select(s.in_frame);
-        }catch(error){if(ticket===serial){status.textContent='无法打开遮罩稿：'+error.message;busy=false;}}
+        }catch(error){if(ticket===serial){status.textContent='无法打开遮罩稿：'+error.message;busy=false;canvas.setAttribute('aria-busy','false');}}
     }};
 }

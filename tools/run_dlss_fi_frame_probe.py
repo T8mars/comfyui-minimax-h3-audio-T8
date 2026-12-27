@@ -17,7 +17,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from dlss_fi_contract import TwoXTimeline, FrameLedger  # noqa: E402
+from h3_t8.dlss_fi_contract import TwoXTimeline, FrameLedger  # noqa: E402
 from dlss_fi_transport import BinarySession, runtime_identity  # noqa: E402
 from dlss_fi_guides import MotionGuide  # noqa: E402
 from dlss_fi_device_binding import cuda_device_inventory, bind_probe  # noqa: E402

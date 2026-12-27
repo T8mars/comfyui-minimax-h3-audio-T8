@@ -11,7 +11,7 @@ from tools.trt_latent_capture import capture_recipe
 
 
 def fixed_graph():
-    return instrument_recipe(json.loads((RESEARCH / "pilot-api-drafts/T2VA_native8.prompt.json").read_text()))
+    return instrument_recipe(json.loads((RESEARCH / "pilot-api-drafts/T2VA_native8.prompt.json").read_text(encoding="utf-8")))
 
 
 def test_vdn_recipe_preserves_original_and_captures_final_twopass_output():

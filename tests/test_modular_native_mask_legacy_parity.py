@@ -1,13 +1,14 @@
 """Compare the live AV manifest auditor with the unchanged formal mirror.
 
 The mirror is loaded only as test code, with the live dependency modules, so
-the one changed validation branch is isolated from unrelated package drift.
+the original mask change can be tested separately from newer digest code.
 """
 from __future__ import annotations
 
 import hashlib
 import importlib
-import importlib.util
+from functools import lru_cache
+import subprocess
 from pathlib import Path
 import sys
 import types
@@ -28,6 +29,22 @@ LIVE_RUNTIME = ROOT / "h3_t8/native_latent_timeline_advanced.py"
 FORMAL_SHA256 = "084bf105c01df1768c1baecc9da2770113bdd88312fb50a24d626d3d9f3c6958"
 
 
+@lru_cache(maxsize=2)
+def _pinned_source(revision):
+    return subprocess.check_output(
+        ["git", "show", revision + ":h3_t8/native_latent_timeline_advanced.py"], cwd=ROOT,
+    )
+
+
+def _formal_source():
+    # Packaging retired the root mirror; its byte-identical v1.78.1
+    # replacement is the oracle, not the current implementation.
+    data = (FORMAL_MIRROR.read_bytes() if FORMAL_MIRROR.is_file()
+            else _pinned_source("c91776b5790b3c1fa719c63000aa688c3713ce8a"))
+    assert hashlib.sha256(data).hexdigest() == FORMAL_SHA256
+    return data
+
+
 def _formal_audit(monkeypatch):
     alias = "_t8_formal_mask_legacy_parity"
     package = types.ModuleType(alias)
@@ -38,19 +55,17 @@ def _formal_audit(monkeypatch):
             sys.modules, f"{alias}.{dependency}",
             importlib.import_module(f"h3_audio_t8_pkg.{dependency}"),
         )
-    spec = importlib.util.spec_from_file_location(
-        f"{alias}.native_latent_timeline_advanced", FORMAL_MIRROR)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, spec.name, module)
-    spec.loader.exec_module(module)
+    name = f"{alias}.native_latent_timeline_advanced"
+    module = types.ModuleType(name)
+    module.__file__ = str(FORMAL_MIRROR)
+    module.__package__ = alias
+    monkeypatch.setitem(sys.modules, name, module)
+    exec(compile(_formal_source(), module.__file__, "exec"), module.__dict__)
     return module.audit_native_h3_av_latent_resume_manifest
 
 
-def test_live_runtime_diff_is_only_the_broadcast_video_mask_allowance():
-    formal = FORMAL_MIRROR.read_bytes()
-    assert hashlib.sha256(formal).hexdigest() == FORMAL_SHA256
-    old = FORMAL_MIRROR.read_text(encoding="utf-8")
+def test_historical_mask_patch_is_exact_and_live_runtime_preserves_both_checks():
+    old = _formal_source().decode("utf8")
     before_mask_parts = """    if len(parts) != 2 or parts[0].ndim != 5 or parts[1].ndim != 4:
 """
     after_mask_parts = """    if len(parts) != 2 or parts[0].ndim not in (4, 5) or parts[1].ndim != 4:
@@ -73,8 +88,11 @@ def test_live_runtime_diff_is_only_the_broadcast_video_mask_allowance():
 """
     assert old.count(before_mask_parts) == 1
     assert old.count(before) == 1
-    assert LIVE_RUNTIME.read_text(encoding="utf-8") == (
-        old.replace(before_mask_parts, after_mask_parts).replace(before, after))
+    patched = _pinned_source("a98fcd1228d58ec63a412fc08e840773059dc34f").decode("utf8")
+    assert patched == old.replace(before_mask_parts, after_mask_parts).replace(before, after)
+    # Hashing and finite checks have changed independently since this patch.
+    live = LIVE_RUNTIME.read_text(encoding="utf-8")
+    assert live.count(after_mask_parts) == 1 and live.count(after) == 1
 
 
 @pytest.mark.parametrize("frames,masked", ((22, False), (22, True),

@@ -75,7 +75,8 @@ def main():
                 publish(root / (token + '.json'), {'ok': True, 'id': token,
                     'audio_sha256': request['audio_sha256'], 'segments': rows,
                     'info': {'language': info.language, 'language_probability': info.language_probability,
-                             'duration': info.duration}})
+                             'duration': info.duration,
+                             'duration_after_vad': getattr(info, 'duration_after_vad', None)}})
             except Exception as error:
                 publish(root / (token + '.json'), {'ok': False, 'id': token, 'error': str(error)})
                 return 1

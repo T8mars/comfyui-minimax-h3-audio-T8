@@ -1,7 +1,27 @@
+from pathlib import Path
+import subprocess
+import sys
+
 import numpy as np
 import pytest
 
 from tools.prepare_dlss_fi_boundaries import render,CASES
+
+
+@pytest.mark.parametrize('script', [
+    'prepare_dlss_fi_boundaries', 'probe_dlss_fi_runtime', 'dlss_fi_device_binding',
+    'run_dlss_fi_frame_probe', 'run_dlss_fi_file_probe', 'run_dlss_fi_boundaries',
+    'audit_dlss_fi_boundaries', 'run_dlss_fi_isolated_boundary',
+])
+def test_standalone_help_without_pytest_import_paths(tmp_path, script):
+    # The Job's interpreter cannot rely on conftest inserting h3_t8 into sys.path.
+    path = Path(__file__).resolve().parents[1] / 'tools' / (script + '.py')
+    proc = subprocess.run(
+        [sys.executable, '-I', '-B', str(path), '--help'], cwd=tmp_path,
+        capture_output=True, timeout=45,
+    )
+    assert proc.returncode == 0, proc.stderr.decode(errors='replace')
+    assert b'--help' in proc.stdout
 
 
 @pytest.mark.parametrize('case',CASES)

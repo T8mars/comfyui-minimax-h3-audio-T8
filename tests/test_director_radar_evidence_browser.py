@@ -2,7 +2,7 @@
 
 import json
 from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler
 from pathlib import Path
 from threading import Thread
 import uuid
@@ -10,6 +10,7 @@ import uuid
 from playwright.sync_api import sync_playwright, expect
 import pytest
 
+from director_static_server import DirectorStaticServer
 from test_director_radar_routes import radar_routes as _radar_fixture, dispatch
 
 from test_director_idempotency import _write_valid_video
@@ -81,7 +82,8 @@ def test_measured_source_evidence_confirm_override_save_and_reload(
             requests.append(("POST", self.path))
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             if self.path.endswith("/radar/operate"):
-                code, result = dispatch(handlers[self.path], body)
+                assert self.path == "/api/minimax_h3_t8/director/radar/operate"
+                code, result = dispatch(handlers[self.path.removeprefix("/api")], body)
                 return self.reply(result, code)
             if "/projects/" in self.path:
                 result = store.save(body["project"], body["expected_revision"])
@@ -89,7 +91,7 @@ def test_measured_source_evidence_confirm_override_save_and_reload(
                 return self.reply(result)
             raise AssertionError("Unexpected queue or mutation: " + self.path)
 
-    server = ThreadingHTTPServer(
+    server = DirectorStaticServer(
         ("127.0.0.1", 0), partial(Handler, directory=str(ROOT / "web" / "director"))
     )
     Thread(target=server.serve_forever, daemon=True).start()

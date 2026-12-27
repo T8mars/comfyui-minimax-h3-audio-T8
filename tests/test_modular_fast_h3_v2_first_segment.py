@@ -4,6 +4,7 @@ from copy import deepcopy
 from dataclasses import replace
 import hashlib
 import json
+from legacy_v2_frontend import assert_legacy_v2_frontend
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -61,19 +62,6 @@ SAVE_CANDIDATE = ROOT / "artifacts/development/modular-sampling-m1-v2-candidate-
 FROZEN_BUNDLE_CANDIDATE = ROOT / "artifacts/development/modular-sampling-m1-v2-frozen-low-first-v1-20260925"
 FIRST_IMAGE = "02_清晰身份参考图_首段.png"
 
-
-def assert_historical_frontend_matches_current(saved_frontend, current_frontend):
-    """Keep old snapshots immutable across the opt-in 124-frame widget addition."""
-    current = deepcopy(current_frontend)
-    saved_nodes = {node["id"]: node for node in saved_frontend["nodes"]}
-    for node in current["nodes"]:
-        if node["type"] != "MiniMaxH3FastH3V2CurrentRecipeEXPT8":
-            continue
-        historical = saved_nodes[node["id"]]["widgets_values"]
-        assert node["widgets_values"] == [*historical, 90]
-        node["widgets_values"] = historical
-    assert {key: value for key, value in saved_frontend.items() if key != "id"} == {
-        key: value for key, value in current.items() if key != "id"}
 
 
 class TinyFirstImage(io.ComfyNode):
@@ -235,7 +223,7 @@ def test_opt_in_first_stage_attest_audits_both_real_sampler_edges():
         graph, info, with_current_recipe=True, with_stage_attestation=True)
     saved_frontend = json.loads((ATTEST_CANDIDATE / "FastH3V2_First_Full_Unaccepted_CurrentRecipe_StageAttest.json")
                                 .read_text(encoding="utf-8"))
-    assert_historical_frontend_matches_current(saved_frontend, frontend)
+    assert_legacy_v2_frontend(saved_frontend, frontend, info)
 
 
 def test_first_condition_origin_graph_is_append_only_and_saved_exactly():
@@ -262,7 +250,7 @@ def test_first_condition_origin_graph_is_append_only_and_saved_exactly():
     _, frontend, _ = builder.build_candidate(graph, info, with_current_recipe=True,
         with_stage_attestation=True, with_condition_provenance=True)
     saved_frontend = json.loads((ORIGIN_CANDIDATE / (name + ".json")).read_text(encoding="utf-8"))
-    assert_historical_frontend_matches_current(saved_frontend, frontend)
+    assert_legacy_v2_frontend(saved_frontend, frontend, info)
 
 
 def test_first_handoff_origin_candidate_is_opt_in_and_saved_exactly():
@@ -287,7 +275,7 @@ def test_first_handoff_origin_candidate_is_opt_in_and_saved_exactly():
     _, frontend, _ = builder.build_candidate(graph, info, with_current_recipe=True,
         with_stage_attestation=True, with_condition_provenance=True, with_handoff_provenance=True)
     saved_frontend = json.loads((HANDOFF_CANDIDATE / (name + ".json")).read_text(encoding="utf-8"))
-    assert_historical_frontend_matches_current(saved_frontend, frontend)
+    assert_legacy_v2_frontend(saved_frontend, frontend, info)
 
 
 def test_first_current_job_binding_candidate_preserves_old_graphs():
@@ -313,7 +301,7 @@ def test_first_current_job_binding_candidate_preserves_old_graphs():
         with_stage_attestation=True, with_condition_provenance=True,
         with_handoff_provenance=True, with_job_binding=True)
     saved_frontend = json.loads((JOB_CANDIDATE / (name + ".json")).read_text(encoding="utf-8"))
-    assert_historical_frontend_matches_current(saved_frontend, frontend)
+    assert_legacy_v2_frontend(saved_frontend, frontend, info)
 
 
 def test_first_source_bound_candidate_graph_is_opt_in_and_saved_exactly():
@@ -338,7 +326,7 @@ def test_first_source_bound_candidate_graph_is_opt_in_and_saved_exactly():
     assert json.loads((SAVE_CANDIDATE / (name + ".api.json")).read_text(encoding="utf-8")) == expected
     _, frontend, _ = builder.build_candidate(graph, info, **flags)
     saved_frontend = json.loads((SAVE_CANDIDATE / (name + ".json")).read_text(encoding="utf-8"))
-    assert_historical_frontend_matches_current(saved_frontend, frontend)
+    assert_legacy_v2_frontend(saved_frontend, frontend, info)
 
 
 def test_first_frozen_low_bundle_saved_graphs_match_live_builder():
@@ -367,12 +355,12 @@ def test_first_frozen_low_bundle_saved_graphs_match_live_builder():
         _, frontend, _ = builder.build_candidate(graph, info, resume_high=resume, **flags)
         saved_frontend = json.loads((FROZEN_BUNDLE_CANDIDATE / (row["name"] + ".json"))
                                     .read_text(encoding="utf-8"))
-        assert_historical_frontend_matches_current(saved_frontend, frontend)
+        assert_legacy_v2_frontend(saved_frontend, frontend, info)
 
 
 def test_first_window_core_full_and_fresh_high_only_export_equal(monkeypatch, tmp_path, request):
     monkeypatch.syspath_prepend(str(ROOT.parents[1]))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
     from comfy_extras.nodes_custom_sampler import BasicGuider, RandomNoise
     from comfy_extras.nodes_preview_any import PreviewAny
@@ -422,7 +410,7 @@ def test_first_window_core_full_and_fresh_high_only_export_equal(monkeypatch, tm
                              send_sync=lambda *args, **kwargs: None)
 
     def executor():
-        return execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+        return SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                         asset_manager=SimpleNamespace(enabled=False))
 
     full = _tiny(builder.first_segment_graph(FIRST_IMAGE))

@@ -245,8 +245,10 @@ def main():
                 executor = execution.PromptExecutor(Server(), cache_args={'ram': 16., 'ram_inactive': 16., 'lru': 0})
                 # Keep original compute dtype/math, using a static native patcher
                 # for these own VAEs to avoid the observed dynamic pre_norm residency bug.
-                await executor.execute_async(graph, str(uuid.uuid4()), {'client_id': 'owned-voice-dual'}, ['3', '4'])
-                assert executor.success, str(executor.status_messages)
+                prompt_run = await executor.execute_async(graph, str(uuid.uuid4()), {'client_id': 'owned-voice-dual'}, ['3', '4'])
+                if prompt_run is None:  # Older Core records the result on its executor.
+                    prompt_run = executor
+                assert prompt_run.success, str(prompt_run.status_messages)
                 for key in ('3', '4'):
                     vae = (await executor.caches.outputs.get(key)).outputs[0][0]
                     vae.first_stage_model.to(dtype=vae.vae_dtype)
@@ -282,18 +284,20 @@ def main():
                     loop_module.accept_long_video_candidate = accept_then_stop
                 start = time.monotonic()
                 try:
-                    await executor.execute_async(graph, str(uuid.uuid4()), {'client_id': 'owned-voice-dual'}, ['8', '9'])
+                    prompt_run = await executor.execute_async(graph, str(uuid.uuid4()), {'client_id': 'owned-voice-dual'}, ['8', '9'])
+                    if prompt_run is None:  # Older Core records the result on its executor.
+                        prompt_run = executor
                     if args.stop_after_first:
                         root = media_root / 'output/minimax_h3_t8_long_video' / target['chain_id']
                         state = json.loads((root / 'in_node_loop_effects_state.json').read_text(encoding='utf8'))
                         manifest = json.loads((root / 'manifest.json').read_text(encoding='utf8'))
-                        assert planned_stop and not executor.success and state['status'] == 'interrupted'
+                        assert planned_stop and not prompt_run.success and state['status'] == 'interrupted'
                         assert len(calls) == 20 and len(manifest['segments']) == 1
                         result.update(actual_forwards=20, accepted_count=1, controlled_cancel=True,
                                       first_segment=manifest['segments'][0], manifest_path=str(root / 'manifest.json'),
                                       seconds=time.monotonic()-start)
                         return graph
-                    assert executor.success, str(executor.status_messages)
+                    assert prompt_run.success, str(prompt_run.status_messages)
                     result.update(actual_forwards=len(calls), forward_contexts=calls, seconds=time.monotonic()-start)
                     assert len(calls) == (20 if resume_graph is not None else 40 if args.single_model else 48), str(result['actual_forwards'])
                     cached = await executor.caches.outputs.get('8')

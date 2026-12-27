@@ -4,14 +4,17 @@ import json
 
 import pytest
 
+from legacy_v2_frontend import expand_reviewed_defaults
 from tools.build_radar_model_workflows import DESTINATION, FILES, WEIGHTS, graph_for, build_candidate, model_info, model_weight_choice
 from pathlib import Path
 
 
 @pytest.mark.parametrize('variant', FILES)
 def test_saved_model_templates_actual_schema_serialization_and_domain_boundary(variant):
-    graph, rebuilt, report = build_candidate(variant, model_info())
+    info = model_info()
+    graph, rebuilt, report = build_candidate(variant, info)
     saved = json.loads((DESTINATION / FILES[variant]).read_text(encoding='utf8'))
+    saved = expand_reviewed_defaults(saved, info)
     assert saved['nodes'] == rebuilt['nodes'] and saved['links'] == rebuilt['links']
     assert report['nodes'] == len(graph)
     assert saved['extra']['t8_radar_model']['human_quality_accepted'] is False

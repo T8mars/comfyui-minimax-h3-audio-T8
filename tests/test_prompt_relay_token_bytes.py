@@ -19,7 +19,10 @@ def pair():
     native_hf = slow.qwen3vl_32b.tokenizer
     extras = getattr(native_hf, "additional_special_tokens", None)
     if extras is None:
-        extras = native_hf.extra_special_tokens
+        extras = getattr(native_hf, "extra_special_tokens", None)
+    if extras is None:
+        from comfy.text_encoders.minimax import MINIMAX_EXTRA_TOKENS
+        extras = list(MINIMAX_EXTRA_TOKENS)
     assert isinstance(extras, list) and extras
     fast.add_special_tokens({"additional_special_tokens": extras})
     assert {str(token): fast.convert_tokens_to_ids(str(token)) for token in extras} == {

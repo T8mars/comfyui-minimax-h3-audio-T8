@@ -2,6 +2,7 @@
 from copy import deepcopy
 import json
 import os
+import subprocess
 from pathlib import Path
 import uuid
 import zipfile
@@ -11,9 +12,32 @@ import pytest
 from tools import package_fast_h3_v2_candidate as package
 
 
+@pytest.fixture(scope="module", autouse=True)
+def audited_release(tmp_path_factory):
+    """Use the original 339-node release, never turn current main into v1.83."""
+    root = Path(__file__).resolve().parents[1]
+    revision = "4a9269ffe68d868192bb78d96da615c0db065ee8"
+    dest = tmp_path_factory.mktemp("v183") / "source"
+    subprocess.run(
+        ["git", "clone", "--quiet", "--shared", "--local", "--no-checkout", "--no-tags",
+         "-c", "core.longpaths=true", "-c", "core.autocrlf=false", str(root), str(dest)],
+        check=True,
+    )
+    subprocess.run(["git", "-C", str(dest), "checkout", "--quiet", "--detach", revision], check=True)
+    assert package.git(dest, "rev-parse", "HEAD").decode().strip() == revision
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(package, "PROJECT", dest)
+        yield dest
+
+
 @pytest.fixture(scope="module")
-def selected():
-    return package.select_files()
+def selected(audited_release):
+    return package.select_files(audited_release)
+
+
+def test_current_package_is_not_the_historical_v2_release():
+    with pytest.raises(ValueError, match="audited"):
+        package.select_files(Path(__file__).resolve().parents[1])
 
 
 def test_real_baseline_registry_and_all255_workflows_are_frozen(selected):
@@ -93,6 +117,29 @@ def test_candidate_receipt_binds_actual_source_version_without_claiming_publicat
     assert status['source_release_version'] == version
     assert status['published'] is False
     package.validate_candidate_receipt(status)
+
+
+@pytest.mark.parametrize("release", ["1.82.0", "1.83.0"])
+def test_cpu_worker_uses_extracted_manifest_not_the_verifier_checkout(tmp_path, monkeypatch, release):
+    # In a fresh interpreter PROJECT points to today's tools, not to the archive.
+    monkeypatch.setattr(package, "PROJECT", Path(__file__).resolve().parents[1])
+    manifest = tmp_path / "pyproject.toml"
+    manifest.write_text(f'[project]\nversion="{release}"\n', encoding="utf8")
+    status = package.candidate_status(project=tmp_path, bound_controls=(release == "1.83.0"))
+    assert status["source_release_version"] == release
+    digests = {manifest.name: package.sha(manifest)}
+    receipt = {**status, "files": digests.copy(), "source_files": digests.copy()}
+    package._validate_extracted_version(tmp_path, receipt)
+    with pytest.raises(ValueError, match="audited"):
+        package.validate_candidate_receipt(receipt)
+    with pytest.raises(ValueError, match="human-pending"):
+        package._validate_extracted_version(tmp_path, {**receipt, "source_release_version": "9.0.0"})
+    for table in ("files", "source_files"):
+        with pytest.raises(ValueError, match="manifest"):
+            package._validate_extracted_version(tmp_path, {**receipt, table: {manifest.name: "0" * 64}})
+    manifest.write_bytes(manifest.read_bytes() + b"\n")
+    with pytest.raises(ValueError, match="manifest"):
+        package._validate_extracted_version(tmp_path, receipt)
 
 
 def test_unaudited_source_version_cannot_build_candidate(tmp_path):
@@ -190,7 +237,7 @@ def test_build_requires_new_owned_artifact_directory(tmp_path):
     with pytest.raises(ValueError, match="artifact output"):
         package.build(tmp_path)
     with pytest.raises(ValueError, match="artifact output"):
-        package.build(package.PROJECT / "artifacts")
+        package.build(package.PROJECT / "artifacts", project=package.PROJECT)
 
 
 @pytest.mark.skipif(os.environ.get("T8_FASTH3V2_PACKAGE_INTEGRATION") != "1",
@@ -204,7 +251,7 @@ def test_actual_official_zip_and_new_interpreter_cpu_import_keep_v2_pending(monk
     index = Path(package.git(package.PROJECT, "rev-parse", "--path-format=absolute", "--git-path", "index").decode().strip())
     index_sha = package.sha(index)
     monkeypatch.setenv("GIT_INDEX_FILE", str(index))
-    receipt = package.build(root, zip_python=cli_python)
+    receipt = package.build(root, zip_python=cli_python, project=package.PROJECT)
     result = package.verify(root, core)
     assert receipt["human_qualified"] is result["human_qualified"] is True
     assert result["nodes"] == 339 and result["gpu_initialized"] is False

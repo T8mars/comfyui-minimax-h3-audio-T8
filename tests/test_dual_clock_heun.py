@@ -1,6 +1,5 @@
 """Analytic and Comfy sampler-node tests for the opt-in H3 Heun solver."""
 import asyncio
-import math
 
 import pytest
 import torch
@@ -143,3 +142,171 @@ def test_append_only_registration_and_model_inputs_preserved():
     assert model.get_model_object("model_sampling").noise_scale==.63
     assert model.get_model_object("model_sampling").audio_scale==1.
     assert len(sigmas)==5 and sampler.sampler_function.__name__=="sample_minimax_h3_dual_clock_heun"
+
+
+def _piece(w, frames):
+    return {"samples": comfy.nested_tensor.NestedTensor((
+        torch.zeros(1, 24, 2, 4, w), torch.zeros(1, 32, 2, frames),
+    ))}
+
+
+@pytest.mark.parametrize("kind", ["euler", "heun", "multirate"])
+def test_piece_rebind_agrees_with_fresh_solver_and_keeps_options(kind):
+    from h3_audio_t8_pkg.sampling import rebind_dual_clock_sampler, setup_dual_clock_sampling
+    from h3_audio_t8_pkg.sampling_multirate_exp import setup_multirate_exp_sampling
+
+    def setup(av):
+        model = FakeModelPatcher(FakeCurrentBaseModel())
+        if kind == "heun":
+            return setup_dual_clock_heun(model, av, 4, 12., 3.)
+        if kind == "multirate":
+            return setup_multirate_exp_sampling(model, av, 4, 10, 12., 3.)
+        return setup_dual_clock_sampling(model, av, 4, 12., 3.)
+
+    def forward(x, sigma, **kwargs):
+        return x * (1 - .25 * sigma.reshape(-1, 1, 1))
+
+    source = _piece(9, 13)
+    outer, sampler, sigmas = setup(source)
+    sampler.extra_options["custom"] = "keep"
+    sampler.inpaint_options["choice"] = True
+    for piece in (_piece(5, 7), _piece(3, 9), source):
+        _, fresh, selected = setup(piece)
+        assert torch.equal(sigmas, selected)
+        rebound = rebind_dual_clock_sampler(outer, piece, sampler)
+        assert rebound is not sampler
+        assert rebound.extra_options == {"custom": "keep"}
+        assert rebound.inpaint_options == {"choice": True}
+        assert rebound.sampler_function.__name__ == sampler.sampler_function.__name__
+        v, a = piece["samples"].unbind()
+        size = v.numel() + a.numel()
+        x = torch.linspace(-1, 1, size).reshape(1, 1, -1)
+        mask = torch.ones_like(x)
+        mask[..., :v.numel()//2] = 0
+        mask[..., -a.numel():] = .2
+
+        def evaluate(s, x=x, mask=mask, sigmas=sigmas):
+            return s.sampler_function(forward, x.clone(), sigmas, extra_args={"denoise_mask": mask}, disable=True)
+
+        assert torch.equal(evaluate(rebound), evaluate(fresh))
+        if piece is source:
+            assert torch.equal(evaluate(sampler), evaluate(fresh))
+        else:
+            with pytest.raises(ValueError):
+                evaluate(sampler)
+
+
+def test_piece_rebind_does_not_strip_a_user_sampler_with_a_copied_name():
+    import functools
+    from h3_audio_t8_pkg.sampling import rebind_dual_clock_sampler, setup_dual_clock_sampling
+
+    model, sampler, _ = setup_dual_clock_sampling(
+        FakeModelPatcher(FakeCurrentBaseModel()), _piece(9, 13), 4, 12., 3.,
+    )
+    original = sampler.sampler_function
+
+    @functools.wraps(original)
+    def user_sampler(*args, **kwargs):
+        return "third party"
+
+    sampler.sampler_function = user_sampler
+    result = rebind_dual_clock_sampler(model, _piece(4, 7), sampler)
+    assert result is sampler and result.sampler_function() == "third party"
+
+
+@pytest.mark.parametrize("plan_name", [
+    "build_chunked_two_pass_plan", "build_chunked_two_pass_global_noise_plan",
+    "build_chunked_two_pass_low_sigma_plan", "build_chunked_two_pass_masked_low_sigma_plan",
+])
+@pytest.mark.parametrize("restart", [False, True])
+def test_two_pass_detail_mixer_spatial_core(plan_name, restart):
+    """Real tiny CPU Core; per-tile AV geometry, not a trained seam-quality claim."""
+    from comfy_extras.nodes_custom_sampler import RandomNoise
+    from h3_audio_t8_pkg import chunked_two_pass_upscale_advanced as chunked
+    from h3_audio_t8_pkg.detail_sampling_advanced import setup_two_pass_detail_mixer_sampling
+    from test_chunked_two_pass_global_noise_advanced import _plan
+    from test_detail_sampling_advanced import _two_pass_mixer_kwargs
+    from test_fast_h3_v2_core_sampler import model
+    from test_progressive_sampling_runtime import conditioning, latent
+
+    source = latent()
+    video, audio = source["samples"].unbind()
+    generator = torch.Generator().manual_seed(139)
+    video.normal_(generator=generator)
+    audio.normal_(generator=generator)
+    original = video.clone(), audio.clone()
+    schedule = torch.tensor([0.85, 0.6316, 0.3158, 0.])
+    config = dict(_two_pass_mixer_kwargs(), enable_tail=True, extra_tail_steps=1,
+                  enable_model_time_bias=True, enable_stg=True, stg_double_blocks="0",
+                  enable_restart=restart, restart_steps=1)
+    selected, sampler, sigmas, nfe, forwards, _ = setup_two_pass_detail_mixer_sampling(
+        model(), source, schedule, **config)
+    assert nfe == 4 + int(restart) and forwards > nfe
+    plan = _plan(getattr(chunked, plan_name))
+    plan["tile_width"] = plan["tile_height"] = 64
+    noise = RandomNoise.execute(908).result[0]
+    video_noise = noise.generate_noise(source).tensors[0]
+    sampler_function = sampler.sampler_function
+    out, meta = chunked._spatial_resample(
+        video, audio, conditioning(), plan, selected, noise, sampler, sigmas, None, 1.0,
+        chunk_noise_video=video_noise, chunk_noise_audio=torch.zeros_like(audio),
+        audio_sampling_policy="joint_av_preserve_input" if restart else "locked_input_audio",
+    )
+    assert out.shape == video.shape and torch.isfinite(out).all()
+    assert not torch.equal(out, video)
+    assert torch.equal(video, original[0]) and torch.equal(audio, original[1])
+    assert sampler.sampler_function is sampler_function
+    assert len(meta["col_sizes"]) == 2 and len(meta["row_sizes"]) == 1
+    assert meta["sampler_rebound_tiles"] == 2
+
+    # Independent reference: set the entire Detail Mixer up anew for each
+    # spatial tile, retaining its tail, time bias, STG and optional restart.
+    expected = []
+    for offset in (0, 4):
+        tile = video[..., offset:offset+4].clone()
+        samples = comfy.nested_tensor.NestedTensor((tile, audio))
+        mask = comfy.nested_tensor.NestedTensor((
+            torch.ones(1, 1, *tile.shape[2:]),
+            torch.ones_like(audio) if restart else torch.zeros_like(audio),
+        ))
+        piece = {"samples": samples, "noise_mask": mask}
+        fresh, individual, sig, *rest = setup_two_pass_detail_mixer_sampling(
+            model(), piece, schedule, **config)
+        assert torch.equal(sig, sigmas)
+        prepared = comfy.nested_tensor.NestedTensor((
+            video_noise[..., offset:offset+4].contiguous(), torch.zeros_like(audio)))
+        expected.append(chunked.sample_piece(
+            piece, conditioning(), fresh, noise, individual, sig, None, 1.0,
+            prepared_noise=prepared,
+        ).tensors[0])
+    torch.testing.assert_close(out, torch.cat(expected, dim=-1), atol=0, rtol=0)
+
+
+def test_spatial_negative_keyframes_follow_positive_tile_and_foreign_solver(monkeypatch):
+    from h3_audio_t8_pkg import chunked_two_pass_upscale_advanced as chunked
+    from test_chunked_two_pass_global_noise_advanced import _plan
+    from test_progressive_sampling_runtime import latent
+
+    video, audio = latent()["samples"].unbind()
+    plan = _plan(chunked.build_chunked_two_pass_global_noise_plan)
+    plan["tile_width"] = plan["tile_height"] = 64
+    keyframe = torch.arange(video.numel()).reshape_as(video).float()
+    positive = [[None, {"minimax_keyframes": [{"latent": keyframe}]}]]
+    negative = [[None, {"minimax_keyframes": [{"latent": -keyframe}]}]]
+    foreign, calls = object(), []
+
+    def sample(piece, pos, model, noise, sampler, sigmas, neg, cfg, **kwargs):
+        assert sampler is foreign
+        a = pos[0][1]["minimax_keyframes"][0]["latent"]
+        b = neg[0][1]["minimax_keyframes"][0]["latent"]
+        assert a.shape == b.shape == piece["samples"].tensors[0].shape
+        assert torch.equal(a, -b)
+        calls.append(a)
+        return piece["samples"]
+
+    monkeypatch.setattr(chunked, "sample_piece", sample)
+    _, meta = chunked._spatial_resample(video, audio, positive, plan, None, None,
+                                         foreign, None, negative, 2.)
+    assert torch.equal(torch.cat(calls, dim=-1), keyframe)
+    assert torch.equal(negative[0][1]["minimax_keyframes"][0]["latent"], -keyframe)
+    assert meta["sampler_rebound_tiles"] == 0

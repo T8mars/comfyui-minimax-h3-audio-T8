@@ -83,6 +83,7 @@ def test_parent_must_be_immutable_and_belong_to_this_shot(tmp_path, monkeypatch)
     snap = {"project": {"id": project}, "shot_id": shot, "seed": 34, "recipe": "director_two_pass_low_preview"}
     row = {"artifact_path": "saved/manifest.json", "artifact_sha256": "A"*64, "status": "refreshed"}
     receipt.update(snapshot=snap, snapshot_sha256=sha(snap))
+    receipt["result"]["seed"] = snap["seed"]
     receipt["terminal"] = {"state": "success", "outputs": {"9":{"t8_stage_reuse":[row]}}}
     atomic_json(path, receipt)
     monkeypatch.setattr(routes, "director_job_status", lambda p: pytest.fail("restart uses durable receipt"))

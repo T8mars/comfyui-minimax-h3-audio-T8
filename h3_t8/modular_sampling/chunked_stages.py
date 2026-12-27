@@ -205,7 +205,10 @@ def sample_chunked_pass2(model, conditioning, source_segment, lifted_segment, sp
         })
     sampled_video, tile_report = legacy._spatial_resample(
         lifted_video, source_audio, chunk_conditioning, spatial_plan, model, noise,
-        sampler, sigmas, negative, cfg,
+        sampler, sigmas,
+        (legacy.reanchor_conditioning(negative, spec.start_frame, spec.end_frame, tuple(lifted_video.shape[-2:]))
+         if negative is not None else None),
+        cfg,
         chunk_noise_video=(context.global_video_noise[:, :, spec.start_token:spec.end_token]
                            if context.global_video_noise is not None else None),
         chunk_noise_audio=(context.global_audio_noise[..., spec.audio_start:spec.audio_end]
@@ -213,8 +216,6 @@ def sample_chunked_pass2(model, conditioning, source_segment, lifted_segment, sp
         chunk_temporal_mask=temporal_mask,
         chunk_inherited_video_mask=inherited_target,
         audio_sampling_policy=plan.get("second_pass_audio_policy", "locked_input_audio"),
-        rebind_shape_bound_sampler=plan["schema"] in (
-            legacy.PLAN_SCHEMA_LOW_SIGMA_V3, legacy.PLAN_SCHEMA_MASKED_LOW_SIGMA_V4),
         **({"captured_audio": captured_audio} if captured_audio is not None else {}),
     )
     if uses_owned_overlap:

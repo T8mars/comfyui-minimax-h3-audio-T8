@@ -353,7 +353,10 @@ def _advanced_method(selected, owner, name, closure_name, captured):
              f"HyperFlow Advanced {name} has another MODEL owner")
     function = selected.__func__
     state = _factory_closure(function, advanced.patch_multikeyframe_model, closure_name)
-    _require(type(function) is FunctionType and state is not None and set(state) == {captured}
+    fields = {captured}
+    if name == "_forward":
+        fields.add("uses_native_block_loop")
+    _require(type(function) is FunctionType and state is not None and set(state) == fields
              and function.__defaults__ is None and function.__kwdefaults__ is None
              and set(vars(function)) == {"_t8_multikeyframe_patch_version"}
              and function._t8_multikeyframe_patch_version == advanced.MULTIKEYFRAME_PATCH_VERSION,
@@ -362,8 +365,22 @@ def _advanced_method(selected, owner, name, closure_name, captured):
     _require(type(original) is MethodType and original.__self__ is owner
              and original.__func__ is _class_method(type(owner), name),
              f"HyperFlow Advanced {name} does not restore its native delegate")
-    return original, {"closure": sha(_code_identity(function.__code__)),
-                      "original": function_identity(original.__func__)}
+    contract = {"closure": sha(_code_identity(function.__code__)),
+                "original": function_identity(original.__func__)}
+    if name == "_forward":
+        # Old Core inlines the blocks; newer Core calls a bound helper. Prove
+        # the factory's captured branch AND the live owner before reusing it.
+        native_loop = "_run_blocks" in original.__func__.__code__.co_names
+        _require(state["uses_native_block_loop"] is native_loop,
+                 "HyperFlow Advanced _forward changed its native block route")
+        contract["uses_native_block_loop"] = native_loop
+        if native_loop:
+            loop = owner._run_blocks
+            _require(type(loop) is MethodType and loop.__self__ is owner
+                     and loop.__func__ is _class_method(type(owner), "_run_blocks"),
+                     "HyperFlow Advanced _run_blocks has another execution owner")
+            contract["block_loop"] = function_identity(loop.__func__)
+    return original, contract
 
 
 def _project_advanced_patch(inspection, live_model):

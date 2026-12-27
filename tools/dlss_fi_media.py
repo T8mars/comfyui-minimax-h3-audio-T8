@@ -10,7 +10,7 @@ from fractions import Fraction
 import math
 from pathlib import Path
 
-from dlss_fi_contract import TwoXTimeline
+from h3_t8.dlss_fi_contract import TwoXTimeline
 
 
 COLOR_FIELDS = ('color_primaries', 'color_trc', 'colorspace', 'color_range')
@@ -52,7 +52,7 @@ def _checked_frame(frame, width, height):
 
 def inspect_source(path, *, cuts=(), check=lambda: None):
     import av
-    from dlss_nr_advanced import _audio_packet_digests, _audio_pcm_digests
+    from h3_t8.dlss_nr_advanced import _audio_packet_digests, _audio_pcm_digests
     from tools.progressive_probe_control import file_identity
 
     path = Path(path).resolve(strict=True)
@@ -94,6 +94,9 @@ def inspect_source(path, *, cuts=(), check=lambda: None):
 def decode_frames(source, *, check=lambda: None):
     import av
     plan = source['plan']
+    # Reuse one swscale context for the stream. VideoFrame.to_ndarray(format=...)
+    # constructs a separate scaler and worker pool for each decoded frame.
+    converter = av.video.reformatter.VideoReformatter()
     with av.open(source['file']['path'], options={'err_detect': 'explode'}) as container:
         stream = container.streams.video[0]
         count = 0
@@ -103,7 +106,7 @@ def decode_frames(source, *, check=lambda: None):
             if count >= plan.source_count or stamp != plan.origin+Fraction(count)/Fraction(plan.source_rate):
                 raise ValueError('Source frame sequence changed since preflight')
             count += 1
-            yield frame.to_ndarray(format='rgba')
+            yield converter.reformat(frame, format='rgba').to_ndarray()
         if count != plan.source_count:
             raise ValueError('Source decode stopped before declared end')
 
@@ -124,7 +127,9 @@ def encode_video(path, source, outputs, *, check=lambda: None):
     plan, width, height = source['plan'], source['width'], source['height']
     clock = encoder_time_base(plan)
     # Exclusive creation prevents accidental replacement even if called directly.
-    with path.open('xb') as file, av.open(file, 'w', format='mp4', options={'movflags': 'faststart', 'avoid_negative_ts': 'disabled'}) as container:
+    # Keep exclusive Python I/O single-pass. Faststart reopens the file and
+    # rewrites it; only the final path-based mux needs to do that.
+    with path.open('xb') as file, av.open(file, 'w', format='mp4', options={'avoid_negative_ts': 'disabled'}) as container:
         stream = container.add_stream('libx264', rate=plan.target_rate)
         stream.width, stream.height, stream.pix_fmt = width, height, 'yuv420p'
         stream.time_base = clock
@@ -160,7 +165,7 @@ def encode_video(path, source, outputs, *, check=lambda: None):
 
 
 def mux_and_validate(video_only, source, target, *, check=lambda: None):
-    from dlss_nr_advanced import _packet_copy_video_and_audio, _validate_audio_identity
+    from h3_t8.dlss_nr_advanced import _packet_copy_video_and_audio, _validate_audio_identity
     from tools.progressive_probe_control import file_identity
     target = Path(target)
     if target.exists():

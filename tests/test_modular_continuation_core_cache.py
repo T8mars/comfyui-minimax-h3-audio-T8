@@ -60,7 +60,7 @@ def test_actual_core_cache_and_revalidation(accepted, monkeypatch, change, kind)
     # Use the Core actually imported by the runner. A standalone checkout can
     # live directly below a drive root and has no project parents[3].
     monkeypatch.syspath_prepend(str(Path(comfy.model_management.__file__).resolve().parents[1]))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
     from comfy_extras.nodes_custom_sampler import RandomNoise
     from comfy_extras.nodes_minimax_h3 import EmptyMiniMaxH3LatentAV
@@ -70,7 +70,7 @@ def test_actual_core_cache_and_revalidation(accepted, monkeypatch, change, kind)
         monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, node.__name__, node)
     monkeypatch.setattr(stages.delivery, "long_video_chain_root", lambda chain_id: accepted.root)
     server = SimpleNamespace(client_id=None, last_node_id=None, sockets_metadata={}, send_sync=lambda *a, **k: None)
-    executor = execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+    executor = SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                         asset_manager=SimpleNamespace(enabled=False))
     calls, cancel = [], {"enabled": False}
     original = shared._run

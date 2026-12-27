@@ -27,10 +27,13 @@ def test_appends_after_all_632_released_nodes_and_capture_does_not_mutate_schema
     ids = [cls.define_schema().node_id for cls in classes]
     # Later RADAR additions are an explicit tail, never a relaxed >= count.
     assert len(NODES) == 24 and len(POSTPROCESS_NODES) == 1 and len(REFERENCE_NODES) == 6
-    assert len(ids) == len(set(ids)) == 632+24+1+6
+    from pathlib import Path
+    assert ids == json.loads((Path(__file__).parents[1] / "features.json").read_text("utf8"))["nodes"]
+    assert len(ids) == len(set(ids))
+    assert len(ids[:663]) == 632+24+1+6
     assert classes[632:656] == NODES
-    assert classes[656:] == [*POSTPROCESS_NODES, *REFERENCE_NODES]
-    assert ids[656:] == ["MiniMaxH3PostprocessSaveEXPT8", "MiniMaxH3ReferenceCreateEXPT8",
+    assert classes[656:663] == [*POSTPROCESS_NODES, *REFERENCE_NODES]
+    assert ids[656:663] == ["MiniMaxH3PostprocessSaveEXPT8", "MiniMaxH3ReferenceCreateEXPT8",
         "MiniMaxH3ReferenceSaveEXPT8", "MiniMaxH3ReferenceLoadEXPT8",
         "MiniMaxH3ReferenceRouteEXPT8", "MiniMaxH3ReferenceConditioningEXPT8",
         "MiniMaxH3ReferenceRelayConditioningEXPT8"]

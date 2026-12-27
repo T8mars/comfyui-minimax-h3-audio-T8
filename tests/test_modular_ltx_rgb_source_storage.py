@@ -214,7 +214,7 @@ def test_real_core_load_cache_never_hides_changed_or_deleted_source(tmp_path, mo
     with pytest.MonkeyPatch.context() as imports:
         imports.syspath_prepend(str(ROOT.parents[1]))
         import nodes as core_nodes
-        import execution
+        from core_prompt_executor import SyncPromptExecutor
     assert Path(core_nodes.__file__).resolve() == ROOT.parents[1] / "nodes.py"
     values, _ = source()
     observed = []
@@ -237,7 +237,7 @@ def test_real_core_load_cache_never_hides_changed_or_deleted_source(tmp_path, mo
     for cls in (Source, Capture, *nodes.NODES):
         monkeypatch.setitem(core_nodes.NODE_CLASS_MAPPINGS, cls.define_schema().node_id, cls)
     monkeypatch.setattr(nodes.folder_paths, "get_output_directory", lambda: str(tmp_path))
-    executor = execution.PromptExecutor(SimpleNamespace(client_id=None, last_node_id=None,
+    executor = SyncPromptExecutor(SimpleNamespace(client_id=None, last_node_id=None,
         sockets_metadata={}, send_sync=lambda *_a, **_k: None), cache_args={"ram": 0., "ram_inactive": 0.},
         asset_manager=SimpleNamespace(enabled=False))
     save = {"source": {"class_type": "RGBSourceFixture", "inputs": {}},

@@ -42,10 +42,12 @@ class MiniMaxH3TelaCheckT8(io.ComfyNode):
 
     @classmethod
     def execute(cls, backend):
+        from comfy.model_management import throw_exception_if_processing_interrupted as interrupt
+        interrupt()
         if backend == LOCAL:
-            report = tela_local.inspect()
+            report = tela_local.inspect(interrupt=interrupt)
         elif backend == SERVICE:
-            report = TelaClient(timeout=15).inspect()
+            report = TelaClient(timeout=15, interrupt=interrupt).inspect()
         else:
             raise ValueError("Unknown Tela backend")
         return _result(dict(backend=backend, available=tela_resources.snapshot(), **report))
@@ -245,7 +247,7 @@ class MiniMaxH3TelaTwoPassT8(io.ComfyNode):
             raise ValueError("双采目标尺寸须为整数。")
         result = replace(base, upscaler=upscaler, high_size=f"{target_width}x{target_height}",
                          stage2_sampler=stage2_sampler, stage2_spark_warmup=stage2_spark_warmup, **branch)
-        result.latent_spec(0)  # Validate the active branch now; Video also checks the submitted step count.
+        result.fields(0)  # Validate knots before indexing; Video checks actual step count.
         return io.NodeOutput(result)
 
 

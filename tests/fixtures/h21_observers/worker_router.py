@@ -7,14 +7,33 @@ success qualifications belong to the separate private adapter/guard.
 """
 from __future__ import annotations
 
+import dis
+import inspect
 import sys
 import threading
 
 
+_YIELDS = {dis.opmap[name] for name in ("YIELD_VALUE", "YIELD_FROM") if name in dis.opmap}
+
+
 class OwnedWorkerRouter:
+    @staticmethod
+    def core_request(worker, executor):
+        # New Core drives execute_async from prompt_worker_loop; older Core
+        # also defines that coroutine but calls the synchronous public entry.
+        code = worker.__code__
+        loop = worker.__globals__.get("prompt_worker_loop")
+        if "prompt_worker_loop" in code.co_names and inspect.isfunction(loop):
+            code = loop.__code__
+        # The actual await lives inside the loop's per-prompt coroutine.
+        local = (code, *(c for c in code.co_consts if inspect.iscode(c)))
+        return executor.execute_async if any("execute_async" in c.co_names for c in local) else executor.execute
+
     def __init__(self, worker, request, *, begin, observe, end):
         self.worker, self.worker_code = worker, worker.__code__
         self.request_code = request.__code__
+        self.async_request = inspect.iscoroutinefunction(request)
+        self.suspended = None
         self.begin, self.observe, self.end = begin, observe, end
         self.active = None
         self.request_frames = []
@@ -73,6 +92,7 @@ class OwnedWorkerRouter:
         self._worker_event(frame, event, returned)
 
     def _finish(self, frame, returned, *, aborted):
+        self.suspended = None
         state, self.active = self.active, None
         if state is not None:
             try:
@@ -94,6 +114,9 @@ class OwnedWorkerRouter:
             return
         if frame.f_code is self.request_code:
             if event == "call":
+                if frame is self.suspended:
+                    self.suspended = None
+                    return
                 self.request_frames.append(frame)
                 if len(self.request_frames) > 1:
                     self.diagnostics.append(dict(where="request_begin", type="nested", message="Nested request not conflated with its parent"))
@@ -106,13 +129,19 @@ class OwnedWorkerRouter:
                 if not self.request_frames or self.request_frames[-1] is not frame:
                     self.diagnostics.append(dict(where="request_end", type="coverage", message="Request-frame stack differs; no completion invented"))
                     return
+                # CPython emits a return/call pair at every await that
+                # suspends this coroutine. Do not complete an unfinished
+                # prompt, nor attribute unrelated event-loop work to it.
+                if self.async_request and frame.f_lasti >= 0 and frame.f_code.co_code[frame.f_lasti] in _YIELDS:
+                    self.suspended = frame
+                    return
                 self.request_frames.pop()
                 if not self.request_frames:
                     self._finish(frame, returned, aborted=False)
             return
         if len(self.request_frames) > 1:
             return
-        if self.active is not None:
+        if self.active is not None and self.suspended is None:
             try:
                 self.observe(self.active, frame, event, returned)
             except Exception as error:

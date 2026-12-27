@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+from legacy_v2_frontend import expand_reviewed_defaults
 from tools.build_formal_pdd_split_workflows import (
     DESTINATION, FILES, FIRST_IMAGE, GLOBAL_PROMPT, LAST_IMAGE,
     REFERENCE_IMAGE, build_suite, graph_for, load_info,
@@ -59,6 +60,7 @@ def test_saved_pdd_suite_matches_live_builder_and_core_static_validation():
     for key, filename in FILES.items():
         path = DESTINATION / filename
         saved = json.loads(path.read_text(encoding="utf-8"))
+        saved = expand_reviewed_defaults(saved, info)
         current = suite[key]["workflow"]
         assert {name: value for name, value in saved.items() if name != "id"} == {
             name: value for name, value in current.items() if name != "id"}

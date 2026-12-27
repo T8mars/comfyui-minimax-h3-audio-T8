@@ -18,6 +18,8 @@ import sys
 import threading
 import time
 
+from h3_t8.dlss_fi_backend import process as worker_process
+
 
 class IsolatedTaskError(RuntimeError):
     def __init__(self, receipt):
@@ -150,7 +152,12 @@ def run_isolated(script, arguments=(), *, timeout=180, cancel=None, check=None):
             time.sleep(.02)
         if receipt['status'] == 'incomplete':
             receipt['status'] = 'complete' if process.returncode == 0 else 'child_failed'
-            if job.active():
+            # A signalled root handle can precede the Windows Job accounting update.
+            # Match the runtime worker without extending the task deadline.
+            remaining = max(0, timeout - (time.monotonic() - started))
+            if worker_process._settled_active_processes(
+                job, timeout=min(.25, remaining), cancel=cancel, check=check,
+            ):
                 receipt['status'] = 'child_left_descendants'
     except BaseException as error:
         receipt.update(status='controller_failed', error=f'{type(error).__name__}: {error}')

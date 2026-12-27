@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import http.client
+from io import BytesIO
 import json
 import logging
 import math
 import os
 import re
+import socket
 import time
 import threading
 import weakref
@@ -44,7 +46,7 @@ def _message(body, secret):
         return "未返回错误详情"
     if secret:
         message = message.replace(secret, "[redacted]")
-    message = re.sub(r"data:[^\s]+|[a-zA-Z0-9+/=]{80,}", "[media]", message)
+    message = re.sub(r"data:[^\s]+|[a-zA-Z0-9+/=]{80,}", "[media]", message, flags=re.IGNORECASE)
     detail = " ".join(message.split())[:400]
     if "cannot upgrade shared ledger gate" in detail:
         detail += "；服务读取参考素材时锁冲突。请使用已修复的 Tela 服务（见 docs/TELA.md），或手动选择 tela_local。未自动重试。"
@@ -151,6 +153,46 @@ def _same_render(initial, state):
             all(initial.get(k) is not None and initial[k] == state.get(k) for k in ("version", "abi_version", "gpu")))
 
 
+class _ResponseSocket(socket.socket):
+    """Poll our direct loopback response, including header/chunk reads.
+
+    HTTPResponse.read(n) can wait for n bytes, and a socket inactivity timeout
+    alone is reset by every trickle of data. Poll below its buffered reader;
+    never retry a request or let a timeout poison an in-progress makefile.
+    """
+
+    def __init__(self, deadline, interrupt):
+        super().__init__(socket.AF_INET, socket.SOCK_STREAM)
+        self.deadline = deadline
+        self.interrupt = interrupt
+
+    def recv_into(self, *args):
+        until = min(self.deadline, time.monotonic() + 30.)
+        while True:
+            if self.interrupt is not None:
+                self.interrupt()
+            left = until - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("Tela response timed out")
+            self.settimeout(min(.2, left) if self.interrupt is not None else left)
+            try:
+                return super().recv_into(*args)
+            except TimeoutError:
+                continue  # Continue this read, not the HTTP request.
+
+
+class _LoopbackConnection(http.client.HTTPConnection):
+    def __init__(self, port, timeout, deadline, interrupt):
+        super().__init__("127.0.0.1", port, timeout=timeout)
+        self.deadline, self.interrupt = deadline, interrupt
+
+    def connect(self):
+        self.sock = _ResponseSocket(self.deadline, self.interrupt)
+        self.sock.settimeout(self.timeout)
+        self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.sock.connect((self.host, self.port))
+
+
 class TelaClient:
     """Endpoint and secret belong to the operator, never a shared graph."""
 
@@ -177,7 +219,11 @@ class TelaClient:
     def _call(self, method, path, *, deadline=None, body=None, content=False):
         # A new direct socket per call. No redirects, environment proxies or POST retries.
         left = self._check(deadline) if deadline is not None else 5.0
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=min(left, 30.0))
+        # Read an accepted POST receipt first, so a concurrent cancel still
+        # knows which single job to delete. Cleanup has its own bounded budget.
+        stop = deadline if deadline is not None else time.monotonic() + left
+        check = self.interrupt if deadline is not None and method == "GET" else None
+        conn = _LoopbackConnection(self.port, min(left, 30.0), stop, check)
         headers = {"Accept": "video/mp4" if content else "application/json"}
         if self._key and path != "/health":
             headers["Authorization"] = "Bearer " + self._key
@@ -200,19 +246,26 @@ class TelaClient:
                         "video/mp4", "application/octet-stream"):
                     raise TelaError("下载结果不是 MP4。")
                 length = res.length
-                chunks = bytearray()
+                chunks = BytesIO()
                 while True:
                     self._check(deadline)
                     part = res.read(1024 * 1024)
                     if not part:
                         break
-                    chunks.extend(part)
-                if not chunks or (length is not None and len(chunks) != length):
+                    chunks.write(part)
+                if not chunks.tell() or (length is not None and chunks.tell() != length):
                     raise TelaError("Tela 成片下载不完整。")
-                return bytes(chunks)
-            return _parse(res.read())
+                return chunks.getvalue()
+            data = _parse(res.read())
+            if check is not None:
+                self._check(stop)
+            return data
+        except InterruptedError:
+            raise
         except (OSError, http.client.HTTPException) as e:
-            note = "提交状态未知，请确认服务端队列后再试。" if method == "POST" else "检查 tela serve 进程。"
+            note = "提交状态未知，请确认服务端队列后再试。" if method == "POST" and path == "/v1/videos" else "检查 tela serve 进程。"
+            if isinstance(e, TimeoutError):
+                note = "请求超时；" + note
             raise TelaError(f"Tela 127.0.0.1:{self.port} {method} {path}: {type(e).__name__}；{note}") from None
         finally:
             conn.close()
@@ -248,18 +301,20 @@ class TelaClient:
             if response.get("id") == jid and response.get("deleted") is True:
                 return True
             log.warning("Tela did not confirm removal of %s", jid)
-        except TelaError as e:
+        except (TelaError, InterruptedError) as e:
             log.warning("Tela job %s may remain on the server: %s", jid, e)
         return False
 
     def render(self, payload, decode, progress=lambda value: None):
         started = time.monotonic()
         end = started + self.timeout
-        gate, ticket = _IdleGate.begin(self.port)
         state = self.health(end)
         if not state["ready"]:
             raise TelaError("Tela 正在加载或停止，尚未就绪，未提交任务。")
         raw = json.dumps(payload, allow_nan=False, ensure_ascii=False, separators=(",", ":")).encode()
+        del payload  # Do not retain a second full set of encoded references.
+        self._check(end)
+        gate, ticket = _IdleGate.begin(self.port)
         if self.resources is not None:
             self._check(end)
             self.resources.service_start(state)

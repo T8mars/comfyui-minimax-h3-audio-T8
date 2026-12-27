@@ -68,7 +68,9 @@ def test_live_registration_appends_exact_public_progressive_nodes(live_info):
     previous = json.loads((builder.ROOT / "artifacts/development/modular-sampling-m3-progressive-public-20260923/before-registration.json").read_text(encoding="utf-8"))
     expected = [node.__name__ for node in NODES]
     assert len(expected) == 10 and len(set(expected)) == 10
-    assert_reviewed_legacy_schemas(previous["nodes"], live_info)
+    assert_reviewed_legacy_schemas(
+        previous["nodes"], live_info, review_missing_files=True, review_installed=True,
+    )
     assert all(name in live_info for name in expected)
 
 

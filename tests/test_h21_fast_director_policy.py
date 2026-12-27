@@ -202,11 +202,13 @@ def test_nontext_fast_graph_warns_exp_without_erasing_inputs_or_changing_sampler
             == 0.91
         )
     if kind in {"record", "record_middle"}:
+        assert condition["class_type"] == "MiniMaxH3DirectorKeyframeConditioningEXPT8"
+        assert condition["inputs"]["first_frame_index"] > 0
         assert condition["inputs"]["audio_mode"] == "lock_source"
         assert condition["inputs"]["drive_audio"] == condition["inputs"]["final_audio"]
         assert graph["11"]["inputs"]["audio"] == [
             condition_id,
-            3 if "middle" in kind else 2,
+            3,
         ]
         assert (
             graph["11"]["inputs"]["start_seconds"][0]
@@ -222,9 +224,14 @@ def test_nontext_fast_graph_warns_exp_without_erasing_inputs_or_changing_sampler
     assert project == before
     registered(monkeypatch)
     import nodes
-    from comfy_extras.nodes_audio import LoadAudio
+    from comfy_extras.nodes_audio import LoadAudio, TrimAudioDuration
 
     monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, "LoadAudio", LoadAudio)
+    monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, "TrimAudioDuration", TrimAudioDuration)
+    if kind == "voice":
+        trim = graph[condition["inputs"]["ref_audios.ref_audio_0"][0]]
+        assert trim["class_type"] == "TrimAudioDuration"
+        assert trim["inputs"]["duration"] == 4.0 and trim["inputs"]["start_index"] == 0.0
     result = asyncio.run(
         execution.validate_prompt("h21-fast-nontext-" + kind, graph, None)
     )
@@ -261,7 +268,7 @@ def test_explicit_dense_relay_controls_and_ordered_loras_stay_paired(
     condition = graph[condition_id]
     assert condition["class_type"] == (
         "MiniMaxH3DirectorKeyframeConditioningEXPT8"
-        if "middle" in kind
+        if kind in {"record_middle", "ends"}
         else "MiniMaxH3PromptRelayConditioningT8Advanced"
     )
     assert control["inputs"]["positive"] == [condition_id, 1]

@@ -45,11 +45,35 @@ def _env():
 _FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
-def inspect(timeout=30):
+def _run_version(cmd, *, timeout, interrupt, cwd):
+    # Only this process is ours to stop. Drain the pipe while waiting (a
+    # DLL loader can write to stderr); never block cancellation for 30/60s.
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(cmd, env=_env(), cwd=cwd, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=_FLAGS) as proc:
+        try:
+            while True:
+                interrupt()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                try:
+                    stdout, _ = proc.communicate(timeout=min(.2, remaining))
+                except subprocess.TimeoutExpired:
+                    continue
+                if proc.returncode:
+                    raise subprocess.CalledProcessError(proc.returncode, cmd)
+                return subprocess.CompletedProcess(cmd, proc.returncode, stdout)
+        finally:
+            _stop(proc)
+
+
+def inspect(timeout=30, *, interrupt=lambda: None):
     exe, models, budget, ram = _configuration()
     try:
-        r = subprocess.run([str(exe), "--version"], env=_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           cwd=exe.parent, timeout=timeout, creationflags=_FLAGS, check=True)
+        r = _run_version([str(exe), "--version"], timeout=timeout, interrupt=interrupt, cwd=exe.parent)
+    except InterruptedError:
+        raise
     except subprocess.TimeoutExpired as exc:
         raise TelaError("本地 Tela 版本检查超时，未启动渲染。") from exc
     except (OSError, subprocess.SubprocessError) as exc:
@@ -65,7 +89,7 @@ def _model_roots(models):
     return {name: (models / name).is_dir() for name in ("diffusion_models", "text_encoders", "loras", "vae")}
 
 
-def _command(recipe, folder, *, resources=None):
+def _command(recipe, folder, *, resources=None, before_reclaim=None):
     exe, models, budget, ram = _configuration()
     if not recipe.fields.get("model"):
         raise ValueError("本地直跑请明确填写底模文件名。不会自动下载或改用默认模型。")
@@ -93,6 +117,8 @@ def _command(recipe, folder, *, resources=None):
         path.write_bytes(media.data)
         cmd += ["--ref" if media.field == "refs" else "--" + media.field, str(path)]
     if resources is not None:
+        if before_reclaim is not None:
+            before_reclaim()
         budget, ram = resources.local_budgets(budget, ram)
     if budget:
         cmd += ["--vram-budget", f"{budget}mb"]
@@ -209,7 +235,7 @@ def _probe(started, timeout, interrupt):
     # A cold Windows process can spend the first 30 s paging in engine DLLs.
     # Retry only this read-only --version probe, never a render or an HTTP job.
     try:
-        return inspect(timeout=min(30, timeout))
+        return inspect(timeout=min(30, timeout), interrupt=interrupt)
     except TelaError as exc:
         if timeout <= 30 or not isinstance(exc.__cause__, subprocess.TimeoutExpired):
             raise
@@ -217,34 +243,33 @@ def _probe(started, timeout, interrupt):
         remaining = timeout - (time.monotonic() - started)
         if remaining <= 0:
             raise
-    settings = inspect(timeout=min(60, remaining))
+    settings = inspect(timeout=min(60, remaining), interrupt=interrupt)
     settings["version_check_retried"] = True
     return settings
 
 
 def render(recipe, *, timeout, interrupt, progress, resources=None):
     started = time.monotonic()
-    interrupt()
-    def check_time():
+    def checkpoint():
+        interrupt()
         if time.monotonic() - started >= timeout:
             raise TelaError("本地 Tela 超时，已停止本次任务。")
 
-    check_time()
+    checkpoint()
     if resources is not None and resources.send is not None:
         resources.tick("checking")
     settings = _render_settings(started, timeout, interrupt)
-    interrupt()
-    check_time()
+    checkpoint()
     with tempfile.TemporaryDirectory(prefix="t8-tela-") as tmp:
         folder = Path(tmp)
-        cmd = _command(recipe, folder, resources=resources)
+        cmd = _command(recipe, folder, resources=resources, before_reclaim=checkpoint)
         if resources is not None:
             settings["vram_mb"] = str(resources.report["effective_vram_mb"] or "auto")
             settings["ram_mb"] = str(resources.report["effective_ram_mb"] or "auto")
         interrupt()
         log = folder / "worker.log"
         progress(1)
-        check_time()
+        checkpoint()
         with log.open("wb") as out:
             try:
                 proc = subprocess.Popen(cmd, cwd=folder, env=_env(), stdin=subprocess.DEVNULL,
@@ -253,8 +278,7 @@ def render(recipe, *, timeout, interrupt, progress, resources=None):
                 raise TelaError("本地 Tela 启动失败；请检查安装和运行依赖。") from exc
             try:
                 while proc.poll() is None:
-                    interrupt()
-                    check_time()
+                    checkpoint()
                     if resources is not None:
                         resources.tick()
                     try:
@@ -267,11 +291,12 @@ def render(recipe, *, timeout, interrupt, progress, resources=None):
         path = folder / "result.mp4"
         if proc.returncode or not path.is_file() or path.is_symlink():
             raise TelaError(f"Tela 本地渲染失败，退出码 {proc.returncode}: {_diagnostics(log, recipe)}")
-        check_time()
+        checkpoint()
         progress(98)
-        video, info = recipe.decode(path.read_bytes())
-        interrupt()
-        check_time()
+        blob = path.read_bytes()
+        checkpoint()
+        video, info = recipe.decode(blob)
+        checkpoint()
         progress(100)
         observed = _observed(log)
         report = dict(backend="tela_local", engine=settings, result=info, observed=observed,

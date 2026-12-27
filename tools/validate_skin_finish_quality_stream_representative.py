@@ -14,8 +14,8 @@ import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
-COMFY_ROOT = ROOT.parents[1]
-INSTALL_ROOT = ROOT.parents[2]
+COMFY_ROOT = ROOT.parent.parent
+INSTALL_ROOT = COMFY_ROOT.parent
 FFMPEG = INSTALL_ROOT / "ffmpeg" / "bin" / "ffmpeg.exe"
 FFPROBE = INSTALL_ROOT / "ffmpeg" / "bin" / "ffprobe.exe"
 DEFAULT_SOURCE = (

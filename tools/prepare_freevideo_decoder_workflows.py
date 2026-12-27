@@ -30,6 +30,15 @@ def template(info, family):
             start_seconds=0., duration_seconds=5., fps=24.)),
         '6': dict(class_type='MiniMaxH3SafeAVSaveT8Advanced', inputs=dict(images=['5', 0], audio=['5', 1],
             filename_prefix='FreeVideo/' + ('Quality' if family == 'quality' else 'Legacy') + '_Decode', crf=18))}
+    # convert() fills the positional slots added after publication. Record
+    # these exact defaults in both the named controls and the API replay;
+    # old schemas without the slots must still export the old template.
+    for key, defaults in (
+        ('5', dict(frame_count=0, source_time_origin_seconds=0.0, audio_boundary_policy='legacy_duration')),
+        ('6', dict(preserve_audio_length=False, output_mode='legacy')),
+    ):
+        optional = info[api[key]['class_type']]['input'].get('optional', {})
+        api[key]['inputs'].update({name: value for name, value in defaults.items() if name in optional})
     graph = convert(api, info, 'FreeVideo Decoder · ' + family)
     for row in graph['nodes']:
         source = api[str(row['id'])]['inputs']

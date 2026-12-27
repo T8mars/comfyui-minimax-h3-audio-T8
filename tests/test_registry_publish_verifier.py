@@ -22,6 +22,21 @@ def _node(latest: str) -> dict[str, dict[str, str]]:
     return {"latest_version": {"version": latest}}
 
 
+@pytest.mark.parametrize("fault", ("latest", "node", "target", "duplicate"))
+def test_invalid_activation_reply_is_retryable_not_installable(fault):
+    node = _node("1.2.3")
+    versions = [_version("1.2.3", ACTIVE_STATUS)]
+    if fault == "duplicate":
+        versions.append(_version("1.2.3", "NodeVersionStatusPending"))
+    else:
+        {"latest": node["latest_version"], "node": node, "target": versions[0]}[fault]["status"] = {}
+    code, result = verify_registry_publish(
+        node_id="demo", target_version="1.2.3", attempts=1,
+        fetcher=lambda url, timeout: versions if url.endswith("/versions") else node,
+    )
+    assert (code, result["state"], result["reason"]) == (3, "waiting", "registry_query_failed")
+
+
 def test_release_identity_uses_the_synchronized_project_metadata():
     node_id, version = release_identity(ROOT)
     metadata = json.loads((ROOT / "meta.json").read_text(encoding="utf-8"))
@@ -64,6 +79,44 @@ def test_active_target_must_also_be_the_public_latest_version():
         node=_node("2.0.0"),
     )
     assert active["state"] == "active"
+
+
+@pytest.mark.parametrize("status, expected", [
+    ("NodeVersionStatusPending", "waiting"),
+    ("NodeVersionStatusFlagged", "blocked"),
+    ("NodeVersionStatusBanned", "blocked"),
+    (None, "waiting"),
+    (ACTIVE_STATUS, "active"),
+])
+def test_public_listing_cannot_be_overruled_by_a_stale_active_row(status, expected):
+    node = {"id": "demo", "latest_version": {"version": "2", "status": status}}
+    result = evaluate_registry_state(
+        node_id="demo", target_version="2", versions=[_version("2", ACTIVE_STATUS)], node=node,
+    )
+    assert result["public_latest_status"] == status
+    assert result["state"] == expected
+
+
+def test_previous_flagged_version_does_not_block_new_pending_version():
+    result = evaluate_registry_state(
+        node_id="demo", target_version="2", versions=[_version("2", "NodeVersionStatusPending")],
+        node={"latest_version": _version("1", "NodeVersionStatusFlagged")},
+    )
+    assert result["state"] == "waiting"
+    assert result["target_status"] == "NodeVersionStatusPending"
+    assert result["public_latest_status"] == "NodeVersionStatusFlagged"
+
+
+@pytest.mark.parametrize("metadata, state", [
+    ({"id": "different"}, "waiting"), ({"status": "NodeStatusDeleted"}, "waiting"),
+    ({"status": "NodeStatusBanned"}, "blocked"), ({"status": "NodeStatusActive"}, "active"),
+])
+def test_node_identity_and_activation(metadata, state):
+    result = evaluate_registry_state(
+        node_id="demo", target_version="2", versions=[_version("2", ACTIVE_STATUS)],
+        node={**_node("2"), **metadata},
+    )
+    assert result["state"] == state
 
 
 def test_flagged_or_banned_upload_is_blocked_not_successful():

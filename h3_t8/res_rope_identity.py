@@ -6,7 +6,7 @@ import sys
 
 from .patch_stack_policy import UnverifiedModelStack
 from .res_kitchen_identity import (
-    _SOL_0243_CUDA, _SOL_0243_PINS, _SourceAudit, _custom_op, _constraint, _binary, _data, _digest, _require,
+    _cohort_binary, _kitchen_cohort, _SourceAudit, _custom_op, _constraint, _binary, _data, _digest, _require,
 )
 from .res_triton_identity import inspect_native_jit
 
@@ -34,10 +34,10 @@ def _inspect(ck, observed_artifacts):
              "RoPE uses another backend registry")
     # Reuse the audited registry/dispatcher cohort, not a version string.
     # The RoPE wrappers and Triton kernel retain their own source checks.
-    is_0243 = hashlib.sha256(Path(ck.__file__).read_bytes()).hexdigest() == _SOL_0243_PINS["comfy_kitchen"]
-    pins = _PINS_0243 if is_0243 else _PINS
-    audit = _SourceAudit(pins, sol_0243=is_0243)
-    if is_0243:
+    cohort = _kitchen_cohort(ck)
+    pins = _PINS_0243 if cohort else _PINS
+    audit = _SourceAudit(pins, cohort=cohort)
+    if cohort:
         for module in (ck, registry_module, constraints, importlib.import_module("comfy_kitchen.backends.eager"),
                        eager, cuda):
             audit.module(module)
@@ -68,12 +68,12 @@ def _inspect(ck, observed_artifacts):
         jit = inspect_native_jit(module.rms_rope_kernel, module, pins[module.__name__],
                                  observed_artifacts=observed_artifacts)
     exports = ("rms_rope", "rms_rope1")
-    if is_0243:
+    if cohort:
         # Unequal Q/K shapes use GQA for full rotation, eager for partial.
         exports += ("rms_rope_gqa",)
     binary = _binary(cuda, exports)
-    if is_0243:
-        _require(binary["sha256"] == _SOL_0243_CUDA, "native binary does not match the RoPE source cohort")
+    if cohort:
+        _require(binary["sha256"] == _cohort_binary(cohort), "native binary does not match the RoPE source cohort")
     value = {"schema": "t8.minimax_h3.RES_RMS_RoPE_content.v1", "custom_op": op,
              "priority": list(registry._priority), "disabled": sorted(registry._disabled),
              "thread_override": _data(getattr(registry._thread_local, "backend_override", None)),

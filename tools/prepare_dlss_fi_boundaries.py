@@ -56,7 +56,7 @@ def build(root):
     manifest={'status':'CPU_synthetic_sources_only_no_FI_execution','cases':{}}
     for name,(rate,count,cuts) in CASES.items():
         path=root/(name+'.mp4')
-        with path.open('xb') as file,av.open(file,'w',format='mp4',options={'movflags':'faststart'}) as container:
+        with path.open('xb') as file, av.open(file, 'w', format='mp4') as container:
             stream=container.add_stream('libx264',rate=rate)
             stream.width,stream.height,stream.pix_fmt=WIDTH,HEIGHT,'yuv420p'
             stream.codec_context.time_base=Fraction(1,rate)

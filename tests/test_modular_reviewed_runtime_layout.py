@@ -12,10 +12,14 @@ ROOT = Path(__file__).resolve().parents[1]
 NAME = 'tests/fixtures/modular_reviewed_runtime_layout_v1.json'
 
 
-def fixture(tmp_path):
+def fixture(tmp_path, *, with_successor=True):
     target = tmp_path / NAME
     target.parent.mkdir(parents=True)
     shutil.copyfile(ROOT / NAME, target)
+    # The current nine ASTs are pinned through the reviewed successor.
+    successor = "tests/fixtures/community_20261205_sampling_source.json"
+    if with_successor:
+        shutil.copyfile(ROOT / successor, tmp_path / successor)
     review = json.loads(target.read_text(encoding='utf8'))
     for item in review['replacements'].values():
         path = tmp_path / item['path']
@@ -29,8 +33,8 @@ def test_exact_nine_runtime_modules_qualify21_absent_aliases_without_mutating_v1
     review, baseline = fixture(tmp_path)
     original = deepcopy(baseline)
     effective, omitted = reviewed_layout_sites(tmp_path, baseline)
-    assert baseline == original and len(baseline['sites']) == 118
-    assert len(effective) == 97 and len(omitted) == 21
+    assert baseline == original and len(baseline['sites']) == 123
+    assert len(effective) == 102 and len(omitted) == 21
     assert omitted == review['retired_sites']
     assert all(site['path'].startswith('h3_t8/') for site in effective)
 
@@ -60,7 +64,9 @@ def test_missing_changed_runtime_or_removed_reviewed_baseline_fail_closed(tmp_pa
 
 
 def test_reintroduced_root_calls_are_scanned_not_granted_layout_exception(tmp_path):
-    review, baseline = fixture(tmp_path)
+    # Exercise v10 directly: the v13 successor needs a full tree and is
+    # covered independently by the live community sampling guard.
+    review, baseline = fixture(tmp_path, with_successor=False)
     for name in review['replacements']:
         (tmp_path / name).write_text('def run_two_pass(sampler):\n return sampler.sample(999)\n', encoding='utf8')
     effective, omitted = reviewed_layout_sites(tmp_path, baseline)
@@ -75,4 +81,4 @@ def test_mechanical_line_endings_do_not_change_full_AST_qualification(tmp_path):
         path = tmp_path / item['path']
         path.write_bytes(path.read_bytes().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n'))
     effective, omitted = reviewed_layout_sites(tmp_path, baseline)
-    assert len(effective) == 97 and len(omitted) == 21
+    assert len(effective) == 102 and len(omitted) == 21

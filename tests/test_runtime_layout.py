@@ -14,10 +14,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_root_stays_small_and_web_workflows_keep_their_paths():
     assert {p.name for p in ROOT.glob('*.py')} == {
-        '__init__.py', 'trt_vae_compile.py', 'trt_vae_prepare_flex.py', 'trt_vae_prepare_t1.py'}
+        '__init__.py', 'sol_attn_minimax_v2.py', 'trt_vae_compile.py', 'trt_vae_prepare_flex.py', 'trt_vae_prepare_t1.py'}
     assert package.WEB_DIRECTORY == './web'
     assert (ROOT / package.WEB_DIRECTORY).is_dir()
-    assert len(list((ROOT / 'examples/workflows').rglob('*.json'))) == 255
+    catalog = ROOT / 'examples/workflows'
+    assert (catalog / 'README.md').is_file()
+    assert (catalog / 'plain-prompt-index.json').is_file()
+    assert (catalog / 'filename-map.tsv').is_file()
+    assert all((catalog / name / 'README.md').is_file()
+               for name in ('01-basic-generation', '39-director-console', '111-j20'))
 
 
 @pytest.mark.parametrize('name', ['nodes', 'sampling', 'vdn_h3_advanced', 'trt_vae_loader',

@@ -412,7 +412,7 @@ def test_long_context_only_commits_after_verified_frozen_checkpoint(tmp_path, mo
 
 def _run_eav_cold_resume(tmp_path, monkeypatch, checkpoint):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3]))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
 
     candidate = next(TARGET.glob('*_Audio_Refine_EAV_Turbo8_*/resume_audio.api.json'))
@@ -454,7 +454,7 @@ def _run_eav_cold_resume(tmp_path, monkeypatch, checkpoint):
         monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, node_id, cls)
     CaptureFullResume.observations.clear()
     TinyRefineUNET.calls.clear()
-    executor = execution.PromptExecutor(
+    executor = SyncPromptExecutor(
         SimpleNamespace(client_id=None, last_node_id=None, sockets_metadata={},
                         send_sync=lambda *_args, **_kwargs: None),
         cache_args={'ram': 0., 'ram_inactive': 0.},
@@ -499,7 +499,7 @@ def test_saved_eav_cold_resume_executes_audio_tail_without_original_video_pass(
 def _run_three_stage_cold_resume(tmp_path, monkeypatch, route, checkpoint,
                                  *, expected_frames=22, expected_canvas=128):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3]))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
 
     candidate = next(TARGET.glob(f'*_Audio_Refine_{route}_*/resume_audio.api.json'))
@@ -540,7 +540,7 @@ def _run_three_stage_cold_resume(tmp_path, monkeypatch, route, checkpoint,
         monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, node_id, cls)
     CaptureFullResume.observations.clear()
     TinyRefineUNET.calls.clear()
-    executor = execution.PromptExecutor(
+    executor = SyncPromptExecutor(
         SimpleNamespace(client_id=None, last_node_id=None, sockets_metadata={},
                         send_sync=lambda *_args, **_kwargs: None),
         cache_args={'ram': 0., 'ram_inactive': 0.},
@@ -593,7 +593,7 @@ PLAIN_COMPAT_ROUTES = [
 
 def _run_plain_compat_cold_resume(tmp_path, monkeypatch, route, checkpoint):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3]))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
 
     (_, load_id, guard_id, conditioning_id, quality_id, candidate_id,
@@ -637,7 +637,7 @@ def _run_plain_compat_cold_resume(tmp_path, monkeypatch, route, checkpoint):
         monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, node_id, cls)
     CaptureFullResume.observations.clear()
     TinyRefineUNET.calls.clear()
-    executor = execution.PromptExecutor(
+    executor = SyncPromptExecutor(
         SimpleNamespace(client_id=None, last_node_id=None, sockets_metadata={},
                         send_sync=lambda *_args, **_kwargs: None),
         cache_args={'ram': 0., 'ram_inactive': 0.},
@@ -687,7 +687,7 @@ TURBO4_PHASE2_ROUTES = [
 
 def _run_turbo4_and_phase2_cold_resume(tmp_path, monkeypatch, route, checkpoint):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3]))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
 
     (_, load_id, guard_id, conditioning_id, quality_id, candidate_id,
@@ -734,7 +734,7 @@ def _run_turbo4_and_phase2_cold_resume(tmp_path, monkeypatch, route, checkpoint)
     CaptureFullResume.observations.clear()
     TinyRefineUNET.calls.clear()
     TinyTurbo4Lora.observations.clear()
-    executor = execution.PromptExecutor(
+    executor = SyncPromptExecutor(
         SimpleNamespace(client_id=None, last_node_id=None, sockets_metadata={},
                         send_sync=lambda *_args, **_kwargs: None),
         cache_args={'ram': 0., 'ram_inactive': 0.},
@@ -915,7 +915,7 @@ print('RESULT=' + json.dumps(result, sort_keys=True))
 def test_saved_simple_turbo_freeze_graph_then_new_core_only_refines(
         tmp_path, monkeypatch, route, conditioning_id, save_id):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3]))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
 
     candidate = next(TARGET.glob(f'*_Audio_Refine_{route}_*/freeze_video.api.json'))
@@ -948,7 +948,7 @@ def test_saved_simple_turbo_freeze_graph_then_new_core_only_refines(
     CaptureFrozenFirstPass.observations.clear()
     TinyRefineUNET.calls.clear()
     TinyTurbo4Lora.observations.clear()
-    executor = execution.PromptExecutor(
+    executor = SyncPromptExecutor(
         SimpleNamespace(client_id=None, last_node_id=None, sockets_metadata={},
                         send_sync=lambda *_args, **_kwargs: None),
         cache_args={'ram': 0., 'ram_inactive': 0.},
@@ -1008,7 +1008,7 @@ print('RESULT=' + json.dumps(result, sort_keys=True))
 
 def test_saved_learned_freeze_graph_runs_real_3d_upscaler(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3]))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
     from comfy_extras.nodes_lora_debug import LoraLoaderBypassModelOnly
 
@@ -1050,7 +1050,7 @@ def test_saved_learned_freeze_graph_runs_real_3d_upscaler(tmp_path, monkeypatch)
         monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, node_id, cls)
     CaptureFrozenFirstPass.observations.clear()
     TinyRefineUNET.calls.clear()
-    executor = execution.PromptExecutor(
+    executor = SyncPromptExecutor(
         SimpleNamespace(client_id=None, last_node_id=None, sockets_metadata={},
                         send_sync=lambda *_args, **_kwargs: None),
         cache_args={'ram': 0., 'ram_inactive': 0.},
@@ -1110,7 +1110,7 @@ print('RESULT=' + json.dumps(result, sort_keys=True))
 def test_saved_eav_freeze_graph_audits_real_first_pass_before_cold_audio_tail(
         tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3]))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
     from comfy_extras.nodes_lora_debug import LoraLoaderBypassModelOnly
 
@@ -1150,7 +1150,7 @@ def test_saved_eav_freeze_graph_audits_real_first_pass_before_cold_audio_tail(
     CaptureFrozenFirstPass.observations.clear()
     CaptureEAVFreezeAudit.observations.clear()
     TinyFullDepthEAVUNET.calls.clear()
-    executor = execution.PromptExecutor(
+    executor = SyncPromptExecutor(
         SimpleNamespace(client_id=None, last_node_id=None, sockets_metadata={},
                         send_sync=lambda *_args, **_kwargs: None),
         cache_args={'ram': 0., 'ram_inactive': 0.},
@@ -1212,7 +1212,7 @@ print('RESULT=' + json.dumps(result, sort_keys=True))
 def test_saved_long_relay_freeze_graph_commits_context_only_after_verified_av(
         tmp_path, monkeypatch, confirm_save):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3]))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
     from comfy_extras.nodes_lora_debug import LoraLoaderBypassModelOnly
 
@@ -1257,7 +1257,7 @@ def test_saved_long_relay_freeze_graph_commits_context_only_after_verified_av(
         monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, node_id, cls)
     CaptureFrozenFirstPass.observations.clear()
     TinyRefineUNET.calls.clear()
-    executor = execution.PromptExecutor(
+    executor = SyncPromptExecutor(
         SimpleNamespace(client_id=None, last_node_id=None, sockets_metadata={},
                         send_sync=lambda *_args, **_kwargs: None),
         cache_args={'ram': 0., 'ram_inactive': 0.},
@@ -1338,7 +1338,7 @@ def _run_long_relay_cold_resume(tmp_path, monkeypatch, checkpoint,
                                 expected_video_frames=124, expected_video_sha256=None,
                                 expected_audio_sha256=None):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3]))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
 
     candidate = next(TARGET.glob('*_Audio_Refine_Long_Video_Prompt_Relay_Turbo8_*/'
@@ -1390,7 +1390,7 @@ def _run_long_relay_cold_resume(tmp_path, monkeypatch, checkpoint,
     CaptureFullResume.observations.clear()
     CaptureLongDelivery.observations.clear()
     TinyRefineUNET.calls.clear()
-    executor = execution.PromptExecutor(
+    executor = SyncPromptExecutor(
         SimpleNamespace(client_id=None, last_node_id=None, sockets_metadata={},
                         send_sync=lambda *_args, **_kwargs: None),
         cache_args={'ram': 0., 'ram_inactive': 0.},

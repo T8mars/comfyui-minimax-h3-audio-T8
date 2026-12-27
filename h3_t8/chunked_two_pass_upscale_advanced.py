@@ -388,7 +388,7 @@ def _spatial_resample(
     chunk_temporal_mask=None,
     chunk_inherited_video_mask=None,
     audio_sampling_policy="locked_input_audio",
-    rebind_shape_bound_sampler=False,
+    rebind_shape_bound_sampler=True,
     captured_audio=None,
 ):
     tile_w = plan["tile_width"] // VAE_DOWNSAMPLE
@@ -449,6 +449,7 @@ def _spatial_resample(
         minimum,
     )
     accumulated = chunk_video.clone()
+    rebound_tiles = 0
     for row_index, row in enumerate(rows):
         for col_index, col in enumerate(cols):
             tile_height = row_sizes[row_index]
@@ -504,6 +505,7 @@ def _spatial_resample(
                 if rebind_shape_bound_sampler
                 else sampler
             )
+            rebound_tiles += int(piece_sampler is not sampler)
             prepared_noise = None
             if chunk_noise_video is not None:
                 tile_noise = chunk_noise_video[
@@ -537,8 +539,12 @@ def _spatial_resample(
                 tile_height,
                 tile_width,
             )
-            tile_negative = (crop_conditioning(negative,height,width,row,col,tile_height,tile_width)
-                             if negative is not None and plan.get("geometry",{}).get("spatial_plan") else negative)
+            # CFG keyframes inhabit the same window and grid on both branches,
+            # even for ordinary plans without a separately attached spatial plan.
+            tile_negative = (
+                crop_conditioning(negative, height, width, row, col, tile_height, tile_width)
+                if negative is not None else None
+            )
             sampled_av = sample_piece(
                 piece,
                 tile_conditioning,
@@ -602,6 +608,7 @@ def _spatial_resample(
             else "legacy_noise_object_per_piece"
         ),
         "audio_sampling_policy": audio_sampling_policy,
+        "sampler_rebound_tiles": rebound_tiles,
         "inherited_video_mask_applied": chunk_inherited_video_mask is not None,
         "video_mask_combine": (
             "inherited_times_spatial_ownership_times_temporal_ownership"
@@ -1489,8 +1496,8 @@ def execute_chunked_two_pass_upscale(
             noise,
             sampler,
             sigmas,
-            (reanchor_conditioning(negative,start_frame,end_frame,tuple(chunk_video.shape[-2:]))
-             if explicit is not None and negative is not None else negative),
+            (reanchor_conditioning(negative, start_frame, end_frame, tuple(chunk_video.shape[-2:]))
+             if negative is not None else None),
             cfg,
             chunk_noise_video=(
                 global_video_noise[:, :, start_token:end_token]
@@ -1506,10 +1513,6 @@ def execute_chunked_two_pass_upscale(
             chunk_inherited_video_mask=chunk_inherited_target_mask,
             audio_sampling_policy=plan.get(
                 "second_pass_audio_policy", "locked_input_audio"
-            ),
-            rebind_shape_bound_sampler=(
-                plan["schema"]
-                in {PLAN_SCHEMA_LOW_SIGMA_V3, PLAN_SCHEMA_MASKED_LOW_SIGMA_V4}
             ),
         )
         if uses_owned_overlap:
@@ -1582,9 +1585,10 @@ def execute_chunked_two_pass_upscale(
         ),
         "second_pass_sampler_binding": (
             "rebound_per_upscaled_piece"
-            if plan["schema"]
-            in {PLAN_SCHEMA_LOW_SIGMA_V3, PLAN_SCHEMA_MASKED_LOW_SIGMA_V4}
-            else "legacy_external_sampler_object"
+            if tile_reports and all(
+                0 < t.get("sampler_rebound_tiles", 0) == len(t.get("rows", ())) * len(t.get("cols", ()))
+                for t in tile_reports
+            ) else "legacy_external_sampler_object"
         ),
         "refine_sigma_start": (
             float(torch.as_tensor(sigmas).flatten()[0])

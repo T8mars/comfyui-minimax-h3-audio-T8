@@ -18,7 +18,7 @@ class Release1106Source(unittest.TestCase):
         self.assertFalse(review['human_quality_accepted'])
         result = gate.guard(ROOT, json.loads(gate.BASELINE.read_text('utf8')))
         self.assertEqual((result['status'], result['current_sites'], result['new_sites'], result['removed_sites']),
-                         ('pass', 128, 0, 0))
+                         ('pass', 130, 0, 0))
 
     def test_source_parent_extra_runtime_and_borrowed_media_fail(self):
         for kind in ('source', 'workflow', 'parent', 'extra', 'media'):

@@ -312,17 +312,26 @@ def _build_dual_clock_sampler(
 
 
 def rebind_dual_clock_sampler(model, av_latent: dict, sampler):
-    """Rebind only the custom Euler sampler to a new packed AV geometry.
+    """Repack a T8 solver for this window or tile, leaving foreign samplers intact."""
+    from .vdn_attention_compat import _factory_closure
 
-    Native ComfyUI samplers do not carry a packed-length closure and are returned
-    unchanged. Learned-latent upscaling changes the video geometry, so the custom
-    second-pass closure must be rebuilt for each upscaled piece.
-    """
-
-    sampler_function = getattr(sampler, "sampler_function", None)
-    if getattr(sampler_function, "__name__", None) != (
-        "sample_minimax_h3_dual_clock_euler"
-    ):
+    # functools.wraps also copies __name__ and the public shift attributes.
+    # Never drop another extension's wrapper based on that copied metadata.
+    function = getattr(sampler, "sampler_function", None)
+    if type(sampler) is comfy.samplers.KSAMPLER:
+        builder = _build_dual_clock_sampler
+        state = _factory_closure(function, builder, "sampler_function")
+        if state is None:
+            from .sampling_multirate_exp import _build_piece_sampler
+            builder = _build_piece_sampler
+            state = _factory_closure(function, builder, "sampler_function")
+    else:
+        from .detail_sampling_advanced import _RestartKSAMPLER, _restart_function
+        if type(sampler) is not _RestartKSAMPLER:
+            return sampler
+        builder = _restart_function
+        state = _factory_closure(function, builder, "sampler_function")
+    if state is None:
         return sampler
     video, audio = nested_av_parts(av_latent)
     if video.shape[1] != 24 or audio.shape[1] != 32 or audio.shape[2] != 2:
@@ -330,37 +339,19 @@ def rebind_dual_clock_sampler(model, av_latent: dict, sampler):
             "Unexpected MiniMax H3 AV channels while rebinding the second-pass "
             f"sampler: video={tuple(video.shape)}, audio={tuple(audio.shape)}"
         )
-    options = getattr(model, "model_options", {}).get("transformer_options", {})
-    shift_video = getattr(
-        sampler_function,
-        "_minimax_h3_shift_video",
-        options.get("minimax_h3_sigma_shift_video"),
-    )
-    shift_audio = getattr(
-        sampler_function,
-        "_minimax_h3_shift_audio",
-        options.get("minimax_h3_sigma_shift_audio"),
-    )
-    if shift_video is None or shift_audio is None:
-        raise ValueError(
-            "The T8 dual-clock sampler is missing its video/audio shift metadata; "
-            "recreate it with MiniMax H3 Dual-Clock Sampler before second-pass use"
-        )
-    return _build_dual_clock_sampler(
-        video_values=math.prod(video.shape[1:]),
-        packed_values=math.prod(video.shape[1:]) + math.prod(audio.shape[1:]),
-        shift_video=float(shift_video),
-        shift_audio=float(shift_audio),
-        audio_velocity_is_raw=bool(
-            getattr(
-                sampler_function,
-                "_minimax_h3_audio_velocity_is_raw",
-                model_uses_raw_audio_velocity(model),
-            )
-        ),
-        extra_options=getattr(sampler, "extra_options", None),
-        inpaint_options=getattr(sampler, "inpaint_options", None),
-    )
+    # _factory_closure returns a new dictionary, not the original cells.
+    state["video_values"] = math.prod(video.shape[1:])
+    state["packed_values"] = state["video_values"] + math.prod(audio.shape[1:])
+    if type(sampler) is comfy.samplers.KSAMPLER:
+        return builder(**state, extra_options=sampler.extra_options, inpaint_options=sampler.inpaint_options)
+
+    # Preserve RF restart's custom progress budget, seed, masks and user options.
+    from copy import copy
+    rebound = copy(sampler)
+    rebound.sampler_function = builder(**state)
+    rebound.extra_options = dict(sampler.extra_options)
+    rebound.inpaint_options = dict(sampler.inpaint_options)
+    return rebound
 
 
 def setup_dual_clock_sampling(

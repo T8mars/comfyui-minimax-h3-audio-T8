@@ -55,7 +55,9 @@ def test_all_426_prior_schemas_unchanged_except_reviewed_named_deltas(info):
     root = Path(__file__).resolve().parents[1]
     baseline = json.loads((root / "artifacts/development/modular-sampling-m3-hyperflow-effects-20260923/before-registration.json").read_text(encoding="utf-8"))
     assert len(baseline["nodes"]) == 426
-    assert_reviewed_legacy_schemas(baseline["nodes"], info)
+    assert_reviewed_legacy_schemas(
+        baseline["nodes"], info, review_missing_files=True, review_installed=True,
+    )
 
 
 def test_four_public_nodes_execute_real_effect_stages(monkeypatch):
@@ -103,7 +105,7 @@ class TinyHyperRelay(io.ComfyNode):
                                     "tail_relay", "head_relay", "tail_cancel_relay"])
 def test_actual_core_effect_edits_only_rerun_dependent_phases(monkeypatch, change):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3]))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
     import comfy.model_management
     from comfy_extras.nodes_custom_sampler import RandomNoise
@@ -139,7 +141,7 @@ def test_actual_core_effect_edits_only_rerun_dependent_phases(monkeypatch, chang
     graph["100"] = {"class_type": "HyperResultSink", "inputs": {"result": ["214", 0]}}
     graph = builder.base.common.prune(graph, ["100"])
     server = SimpleNamespace(client_id=None, last_node_id=None, sockets_metadata={}, send_sync=lambda *a, **kw: None)
-    executor = execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+    executor = SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                         asset_manager=SimpleNamespace(enabled=False))
     calls, receipts, cancel = [], [], {"enabled": False}
     original = stages._run

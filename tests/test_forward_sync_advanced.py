@@ -175,3 +175,31 @@ def test_registration_is_append_only():
     assert node_ids.index("MiniMaxH3ForwardSyncOptimizationT8Advanced") > node_ids.index(
         "MiniMaxH3AttentionHooksT8Advanced"
     )
+
+
+def test_real_h3_split_or_inline_tag_runs_preserve_av_and_other_models(monkeypatch):
+    from comfy.ldm.minimax import model as native
+    from test_h3_compile_lifecycle import _small_model
+
+    model = _small_model(monkeypatch, adapted=False)
+    h3 = model.model.diffusion_model
+    stock = native.MiniMaxH3Model._forward
+    helper = getattr(native, "_tag_runs", None)
+    replacement, report = _compile_rewritten_forward(stock)
+    assert report["text_tags_rewritten"]
+    x = [torch.randn(1, 24, 2, 4, 4), torch.randn(1, 32, 2, 3)]
+    t, context = torch.tensor([500.]), torch.randn(1, 2, 8)
+    options = dict(model.model_options["transformer_options"], sample_sigmas=torch.tensor([1., .5, 0.]))
+    with torch.no_grad():
+        for tags in (torch.tensor([0, 1]), torch.tensor([1, 1]), None):
+            payload = {"layout": native.PackedLayout(2, 2, 4, 4, 3), "text_token_tags": tags}
+            expected = stock(h3, x, t, context, dict(options), minimax_payload=payload)
+            assert "_text_token_tags_list" not in payload
+            for _ in range(2):
+                actual = replacement(h3, x, t, context, dict(options), minimax_payload=payload)
+                for a, b in zip(expected, actual, strict=True):
+                    torch.testing.assert_close(a, b, rtol=1e-5, atol=1e-6)
+            if tags is not None:
+                assert payload["_text_token_tags_list"] == tags.tolist()
+    assert native.MiniMaxH3Model._forward is stock
+    assert getattr(native, "_tag_runs", None) is helper

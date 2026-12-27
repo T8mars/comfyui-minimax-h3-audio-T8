@@ -7,6 +7,8 @@ import re
 import sys
 import unittest
 
+from reviewed_export_successor import reviewed_runtime_digest
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 from save_h13_reviewed_workflows import CASES, MEDIA, REVIEW_ID, exact_projection  # noqa: E402
@@ -61,8 +63,8 @@ class ReviewedH13Export(unittest.TestCase):
             if path in h14['prior_runtime_source_sha256']:
                 self.assertEqual(h14['prior_runtime_source_sha256'][path], digest, path)
                 digest = h14['runtime_source_sha256'][path]
-            self.assertEqual(sha(path), digest, path)
-        self.assertEqual(read('features.json')['nodes'][735:], h14['new_nodes'])
+            self.assertEqual(sha(path), reviewed_runtime_digest(path, digest), path)
+        self.assertEqual(read('features.json')['nodes'][735:737], h14['new_nodes'])
         self.assertEqual(read('meta.json')['h13_audio_first_hybrid_local'],
                          read('features.json')['h13_audio_first_hybrid_local'])
         info = read('meta.json')['h13_audio_first_hybrid_local']

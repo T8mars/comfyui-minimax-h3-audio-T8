@@ -787,6 +787,13 @@ def patch_h3_world_model(model, compile_flex_attention: bool = True):
     )
     try:
         forward_source = inspect.getsource(forward_function)
+        # Core now delegates packing and block execution. Only inspect helpers
+        # that this forward actually calls; an unrelated method is not proof.
+        for helper in ("_embed_and_pack", "_run_blocks"):
+            if f"self.{helper}(" in forward_source:
+                bound = getattr(diffusion, helper, None)
+                if callable(bound):
+                    forward_source += "\n" + inspect.getsource(bound)
     except (OSError, TypeError) as exc:
         raise RuntimeError("Cannot inspect the active MiniMax H3 forward contract") from exc
     missing = [marker for marker in required_forward_markers if marker not in forward_source]

@@ -11,7 +11,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tools.dlss_fi_process import run_isolated, IsolatedTaskError  # noqa: E402
+from tools.dlss_fi_process import run_isolated, IsolatedTaskError, worker_process  # noqa: E402
 from tools.run_dlss_fi_boundaries import CASES, RESEARCH  # noqa: E402
 from tools.progressive_probe_control import file_identity  # noqa: E402
 
@@ -31,7 +31,8 @@ def run(args):
                 'child_script': file_identity(script), 'deadline_seconds': 240}
     # Creating only a receipt folder, never replacing a source/output.
     root.mkdir(parents=True)
-    identity = {str(p): file_identity(p) for p in (Path(__file__), script, Path(__file__).with_name('dlss_fi_process.py'))}
+    sources = (Path(__file__), script, Path(__file__).with_name('dlss_fi_process.py'), Path(worker_process.__file__))
+    identity = {str(p): file_identity(p) for p in sources}
     receipt = {'status': 'incomplete', 'quality_qualified': False, 'identity': identity}
     try:
         owned = run_isolated(script, command(args, root/'child'), timeout=240,

@@ -21,6 +21,19 @@ import generate_skin_finish_oily_lora8_source as oily_lora8_validation  # noqa: 
 import validate_skin_finish_oil_control_stream as oil_control_validation  # noqa: E402
 
 
+def test_representative_missing_private_example_requires_source_before_writing(tmp_path, monkeypatch, capsys):
+    import validate_skin_finish_representative as tool
+
+    target = tmp_path / "report"
+    monkeypatch.setattr(tool, "ROOT", tmp_path)
+    monkeypatch.setattr(sys, "argv", [tool.__file__, "--output", str(target)])
+    with pytest.raises(SystemExit) as exc:
+        tool.main()
+    assert exc.value.code == 2
+    assert "--source" in capsys.readouterr().err
+    assert not target.exists()
+
+
 def test_full_live_validation_prompt_keeps_the_review_and_track_reports_visible():
     prompt = live_validation._build_prompt("source.mp4")
 

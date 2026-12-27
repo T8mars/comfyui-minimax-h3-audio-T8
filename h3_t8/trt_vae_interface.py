@@ -11,6 +11,24 @@ from .trt_vae_decode import _spatial_decode, decode_raw_latent, pixel_statistics
 from .trt_vae_encode import encode_rgb, required_encode_tiles
 
 
+def _composited_tiles(stage):
+    # Old Core retained one raw tail per column. New Core stitches a
+    # composited strip. Ordinary untiled and foreign stages need no version gate.
+    code = getattr(getattr(stage, "tiled_decode", None), "__code__", None)
+    names = getattr(code, "co_varnames", ())
+    return "row_tails" not in names and "result_rows" not in names
+
+
+def _still_layout(stage):
+    frame = getattr(stage, "still_frame", None)
+    if frame is not None:
+        return 1, frame
+    code = getattr(getattr(stage, "decode", None), "__code__", None)
+    if "repeat" in getattr(code, "co_names", ()):
+        return getattr(stage, "tokens_chunk_size", 5), getattr(stage, "frame_pre_padding", 3)
+    return 1, 3
+
+
 class StageInterface:
     def __init__(self, owner, native_stage):
         self.owner, self.native_stage = owner, native_stage
@@ -38,7 +56,8 @@ class StageInterface:
         with self.owner._operation("raw_decode"):
             shapes = required_tile_shapes(tuple(z.shape))
             with self.owner.open_backend("decoder", shapes) as decode:
-                result = _spatial_decode(z.half(), decode, self.owner.check).cpu()
+                result = _spatial_decode(z.half(), decode, self.owner.check,
+                                         composited=_composited_tiles(self.native_stage)).cpu()
             return result
 
 
@@ -110,9 +129,13 @@ class H3VAEInterface:
             mean = self.first_stage_model.latents_mean.to(z).view(1, 24, 1, 1, 1)
             std = self.first_stage_model.latents_std.to(z).view(1, 24, 1, 1, 1)
             pixel_mean, pixel_std = pixel_statistics(self.first_stage_model.pixel_mean, self.first_stage_model.pixel_std)
-            with self.open_backend("decoder", required_tile_shapes(tuple(z.shape))) as decoder:
+            stage = self.first_stage_model.native_stage
+            still_tokens, still_frame = _still_layout(stage) if z.shape[2] == 1 else (1, 3)
+            shapes = required_tile_shapes(tuple(z.shape), still_tokens=still_tokens)
+            with self.open_backend("decoder", shapes) as decoder:
                 rgb = decode_raw_latent(z * std + mean, decoder, max_output_bytes=self.max_output_bytes, check=self.check,
-                                        pixel_mean=pixel_mean, pixel_std=pixel_std)
+                                        composited=_composited_tiles(stage), still_tokens=still_tokens,
+                                        still_frame=still_frame, pixel_mean=pixel_mean, pixel_std=pixel_std)
             # Core VAE returns B,T,H,W,C; VAEDecode/audio_ops flatten to IMAGE.
             # Flattening here loses independent-video boundaries for direct callers.
             return rgb.movedim(1, -1)

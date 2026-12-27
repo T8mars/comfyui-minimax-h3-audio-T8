@@ -155,7 +155,7 @@ def test_local_process_and_cleanup(operator, monkeypatch, case):
     child = Process()
     r = plan()
     monkeypatch.setattr(r, "decode", lambda data: (data, {}))
-    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=b"sfumato tela 0.6.1"))
+    monkeypatch.setattr(local, "_run_version", lambda *a, **kw: SimpleNamespace(stdout=b"sfumato tela 0.6.1"))
 
     def launch(cmd, cwd, **kw):
         assert not kw.get("shell") and "T8_TELA_API_KEY" not in kw["env"]
@@ -305,7 +305,7 @@ def test_cold_worker_retries_only_version_with_remaining_budget(operator, monkey
             raise subprocess.TimeoutExpired(cmd, 30)
         return SimpleNamespace(stdout=b"sfumato tela 0.6.1")
 
-    monkeypatch.setattr(subprocess, "run", probe)
+    monkeypatch.setattr(local, "_run_version", probe)
     monkeypatch.setattr(local, "time", SimpleNamespace(monotonic=lambda: 43.5))
     settings = local._render_settings(10, 50, lambda: None)
     assert settings["version_check_retried"] and settings["version"] == "sfumato tela 0.6.1"
@@ -327,7 +327,7 @@ def test_no_render_after_cold_probe_failure(operator, monkeypatch, reason):
         if calls and reason == "cancelled":
             raise InterruptedError("cancelled between probes")
 
-    monkeypatch.setattr(subprocess, "run", probe)
+    monkeypatch.setattr(local, "_run_version", probe)
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("started rendering"))
     monkeypatch.setattr(local, "time", SimpleNamespace(monotonic=lambda: 400 if calls and reason == "expired" else 10))
     with pytest.raises(InterruptedError if reason == "cancelled" else local.TelaError):
@@ -339,7 +339,7 @@ def test_expired_version_check_does_not_launch_render(operator, monkeypatch):
     def timeout(cmd, **kwargs):
         assert cmd[-1] == "--version" and kwargs["timeout"] == 1
         raise subprocess.TimeoutExpired(cmd, 1)
-    monkeypatch.setattr(subprocess, "run", timeout)
+    monkeypatch.setattr(local, "_run_version", timeout)
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("started after timeout"))
     with pytest.raises(local.TelaError, match="版本检查超时"):
         local.render(plan(), timeout=1, interrupt=lambda: None, progress=lambda n: None)
@@ -483,3 +483,9 @@ def test_only_report_audio_warning_if_worker_warned(tmp_path):
     assert "negative" in local._diagnostics(log, plan())
     assert "CFG > 1" in local._diagnostics(log, plan())
     assert local._observed(log) == {}
+
+
+@pytest.mark.parametrize("knots", ["1", "1,wrong", "1,0.8,0.6,0.4,0.3,0.2,nan"])
+def test_dual_rejects_malformed_knots_before_split_index(knots):
+    with pytest.raises(ValueError, match="knots"):
+        dual(options=Options(knots=knots), split="4+2", split_sigma=.2)

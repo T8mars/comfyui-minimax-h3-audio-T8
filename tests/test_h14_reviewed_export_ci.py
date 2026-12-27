@@ -7,6 +7,8 @@ import re
 import sys
 import unittest
 
+from reviewed_export_successor import reviewed_runtime_digest
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'tools'))
 from save_h14_reviewed_workflows import CASES, MEDIA, REVIEW_ID, exact_projection, validate_feedback  # noqa: E402
@@ -51,7 +53,7 @@ class ReviewedH14Export(unittest.TestCase):
             with self.assertRaises(ValueError):
                 exact_projection(changed, record['execution_api'])
         for path, digest in ledger['runtime_source_sha256'].items():
-            self.assertEqual(sha(path), digest, path)
+            self.assertEqual(sha(path), reviewed_runtime_digest(path, digest), path)
         info = read('meta.json')['h14_token_scope_local']
         self.assertEqual(info, read('features.json')['h14_token_scope_local'])
         self.assertTrue(info['human_quality_accepted'])

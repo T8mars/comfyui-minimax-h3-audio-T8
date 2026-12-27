@@ -3,6 +3,10 @@ import hashlib
 
 KJ_SOURCE_SHA256 = "c371576b1bb31a2f518bdb4ceda43cb10b20338f0c9d68f99ed1be76ce06478f"
 KJ_REVISIONS = {
+    # aa2b5ea adds PromptWeight. All seven previous definitions (including
+    # both memory patches) are unchanged from da90cca. No PromptWeight claim.
+    "8e619caecec779fc235eb4d590296264e3e3889b9622ad2eb3855d4b043ffa44": ("aa2b5ea", True),
+    "316186f18af69c4cb255e68902a77c5cd78f4960e5613b194a8f4469c51b1e11": ("aa2b5ea", True),
     KJ_SOURCE_SHA256: ("3f20054", False),
     "6f3df10c042677270053d75223db3e05ede1106be20fc178220531b73dc868fa": ("3f20054", False),
     "acbfdd2c25ebec34b1ade23d4856931209a9e1d5b690b810f2cef0af47832642": ("da90cca", True),

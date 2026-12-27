@@ -150,11 +150,12 @@ class RequestObservation:
             if profiler is not None and profiler.records:
                 profiler.records[-1]["actual_timestep_values"] = local["timestep"].detach().to(device="cpu").reshape(-1).tolist()
 
-    def finish(self, frame, *, aborted):
-        # Core's sync execute returns None on both ordinary and handled-error
-        # paths. Never interpret a profiler `return` or aborted=False as success.
+    def finish(self, frame, *, aborted, returned=None):
+        # PromptRun owns status in current Core. Historical workers write
+        # success on the executor instead. Never use a return event as proof.
         executor = None if frame is None else frame.f_locals.get("self")
-        actual_core_success = getattr(executor, "success", None)
+        result = returned if returned is not None else executor
+        actual_core_success = None if aborted else getattr(result, "success", None)
         target_frame = self.selected["middle_frame_index"]
         observed = []
         for number, profiler in enumerate(self.models.values()):

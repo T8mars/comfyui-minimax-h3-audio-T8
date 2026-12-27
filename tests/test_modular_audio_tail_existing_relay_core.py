@@ -199,7 +199,7 @@ def _run(root, route, mode, strength, checkpoint=None, *, full=False):
     # Core before execution imports it, in both parent pytest and cold child.
     with pytest.MonkeyPatch.context() as imports:
         imports.syspath_prepend(str(ROOT.parents[1]))
-        import execution
+        from core_prompt_executor import SyncPromptExecutor
         import nodes
     assert Path(nodes.__file__).resolve() == ROOT.parents[1] / "nodes.py"
 
@@ -236,7 +236,7 @@ def _run(root, route, mode, strength, checkpoint=None, *, full=False):
             return previous_route(*args, **kwargs)
 
         patch.setattr(relay, "route_prompt_relay_attention", observed)
-        executor = execution.PromptExecutor(SimpleNamespace(client_id=None, last_node_id=None,
+        executor = SyncPromptExecutor(SimpleNamespace(client_id=None, last_node_id=None,
             sockets_metadata={}, send_sync=lambda *_a, **_k: None), cache_args={"ram": 0., "ram_inactive": 0.},
             asset_manager=SimpleNamespace(enabled=False))
         executor.execute(graph, "existing-relay-effects-" + prefix, execute_outputs=outputs)

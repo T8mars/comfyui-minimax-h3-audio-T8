@@ -11,6 +11,7 @@ from test_video_outpaint_prepare import _plan
 
 
 class DecoderOracle:
+    noncausal = False  # Standard H3 video decoder, not the PH3 image stack.
     clip_length, tokens_chunk_size, token_drop, token_overlap = 17, 5, 3, 2
     frame_pre_padding, frame_overlap, vae_ratio, vae_ratio_t = 3, 5, 16, 4
     decoder = SimpleNamespace(out_channels=3)

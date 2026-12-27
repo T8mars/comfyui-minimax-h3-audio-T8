@@ -31,6 +31,7 @@ from test_modular_audio_refine_resume_all import (
     TinyReferenceImage, TinyTurbo4Lora,
 )
 from tools import build_modular_audio_tail_effect_workflows as builder
+from tools.workflow_paths import legacy_workflow_path
 from tools.build_modular_audio_refine_resume_all import CHECKPOINT_GUARD, CHECKPOINT_LOAD
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -64,11 +65,11 @@ def _one(graph, kind):
 
 def _run_saved(tmp_path, monkeypatch, path_name, effect, mode, checkpoint):
     monkeypatch.syspath_prepend(str(ROOT.parents[1]))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
 
     path = next(path for path in PATHS if path.name == path_name)
-    filename = path.stem + "_" + effect + "_TailEffects"
+    filename = legacy_workflow_path(path).stem + "_" + effect + "_TailEffects"
     saved_frontend = json.loads((SAVED / (filename + ".json")).read_text(encoding="utf8"))
     assert saved_frontend == builder.generated(effect)[path]
     graph = deepcopy(json.loads((SAVED / (filename + ".api.json")).read_text(encoding="utf8")))
@@ -118,7 +119,7 @@ def _run_saved(tmp_path, monkeypatch, path_name, effect, mode, checkpoint):
         return previous(*args, **kwargs)
 
     monkeypatch.setattr(relay, "route_prompt_relay_attention", observed)
-    executor = execution.PromptExecutor(
+    executor = SyncPromptExecutor(
         SimpleNamespace(client_id=None, last_node_id=None, sockets_metadata={}, send_sync=lambda *_a, **_k: None),
         cache_args={"ram": 0., "ram_inactive": 0.}, asset_manager=SimpleNamespace(enabled=False))
     executor.execute(graph, "s26-fresh-tail-" + effect, execute_outputs=["capture-tail-effects"])

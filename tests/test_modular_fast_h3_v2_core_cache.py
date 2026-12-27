@@ -115,7 +115,7 @@ def _graph():
 def test_core_cache_high_only_edit_and_low_change_recompute_correct_stages(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3]))
     import comfy.model_management
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
     from comfy_extras.nodes_custom_sampler import RandomNoise, BasicGuider
 
@@ -138,7 +138,7 @@ def test_core_cache_high_only_edit_and_low_change_recompute_correct_stages(monke
     monkeypatch.setattr(modular_nodes, "sample_stage", observed)
     server = SimpleNamespace(client_id=None, last_node_id=None, sockets_metadata={},
                              send_sync=lambda *args, **kwargs: None)
-    executor = execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+    executor = SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                         asset_manager=SimpleNamespace(enabled=False))
     graph = _graph()
     V2ResultSink.seen.clear()
@@ -177,7 +177,7 @@ def test_core_cache_high_only_edit_and_low_change_recompute_correct_stages(monke
 
 def test_fresh_core_executor_loads_frozen_low_and_executes_only_high(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3]))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
     from comfy_extras.nodes_custom_sampler import RandomNoise, BasicGuider
 
@@ -204,7 +204,7 @@ def test_fresh_core_executor_loads_frozen_low_and_executes_only_high(monkeypatch
                              send_sync=lambda *args, **kwargs: None)
 
     def fresh_executor():
-        return execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+        return SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                         asset_manager=SimpleNamespace(enabled=False))
 
     freeze = _graph()
@@ -277,7 +277,7 @@ def test_fresh_core_executor_loads_frozen_low_and_executes_only_high(monkeypatch
 
 def test_fresh_core_high_only_executes_external_relay_and_eav(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3]))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
     from comfy_extras.nodes_custom_sampler import RandomNoise, BasicGuider
 
@@ -299,7 +299,7 @@ def test_fresh_core_high_only_executes_external_relay_and_eav(monkeypatch, tmp_p
                              send_sync=lambda *args, **kwargs: None)
 
     def executor():
-        return execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+        return SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                         asset_manager=SimpleNamespace(enabled=False))
 
     freeze = _graph()

@@ -257,7 +257,15 @@ def test_legacy_dynamic_setup_retains_authenticated_real_injection_and_heads(mon
         assert bound.model_options["transformer_options"]["minimax_h3_pdd_final"] is head
         split.validate_stage(bound, sigmas, source_latent(), context)
         view, contract = split.project_identity(bound)
-        assert contract["dynamic"]["schema"] == "t8.modular-sampling.pdd-dynamic.v1"
+        dynamic = contract["dynamic"]
+        assert dynamic["schema"] == "t8.modular-sampling.pdd-dynamic.v2"
+        # Only the final-layer heads are supplied in this fixture.
+        assert dynamic["backbone"] == []
+        from h3_audio_t8_pkg.long_video_dual_identity import content_identity
+        assert dynamic["head"] == content_identity({
+            key: getattr(head, key) for key in
+            ("video_weight", "video_bias", "audio_weight", "audio_bias", "strength", "variant")
+        })
         assert not view.get_injections(pdd.PDD_INJECTION_KEY)
         assert bound.get_injections(pdd.PDD_INJECTION_KEY) == [injection]
     assert patched.get_attachment(split.KEY) is None

@@ -10,8 +10,11 @@ const releases = {
     released: "已卸载", already_idle: "已空闲", scheduled: "已安排空闲卸载",
     skipped_unconfirmed: "未确认卸载", skipped_busy_or_changed: "已跳过卸载",
     unconfirmed: "未确认卸载", superseded: "新任务已接管",
+    skipped_changed_service: "服务已切换，未卸载",
 };
-let ui, active, dismissed, timer, installed = false;
+let ui, active, promptId, timer, installed = false;
+const dismissed = new Set();
+let lastSequence = -1;
 const valid = n => Number.isSafeInteger(n) && n >= 0;
 const gib = n => (n / 1024).toFixed(1);
 function hide() {
@@ -27,8 +30,9 @@ function createPanel() {
     close.textContent = "×";
     close.setAttribute("aria-label", "本次隐藏资源状态");
     close.style.cssText = "float:right;pointer-events:auto;cursor:pointer;color:inherit;background:none;border:0;padding:0 3px;font:18px/1.2 system-ui";
-    close.onclick = () => { dismissed = active; hide(); };
+    close.onclick = () => { dismissed.add(active); hide(); };
     const title = document.createElement("strong");
+    title.style.cssText = "display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis";
     const status = document.createElement("div");
     status.style.color = "#8ce3c1";
     const info = document.createElement("div");
@@ -45,6 +49,10 @@ function place() {
     if (!ui || ui.root.hidden) return;
     // Keep the graph navigator usable. No dependency on a specific frontend version.
     const map = document.querySelector(".litegraph-minimap, [data-testid='minimap-container']")?.getBoundingClientRect();
+    // The overlay is click-through: keep the close control on screen even
+    // in a short split view rather than adding a wheel-trapping scrollbar.
+    ui.root.style.maxHeight = Math.max(48, window.innerHeight - 24) + "px";
+    ui.root.style.overflow = "hidden";
     const room = Math.max(12, window.innerHeight - ui.root.offsetHeight - 92);
     const above = map?.height && map.right > window.innerWidth - 276 ? window.innerHeight - map.top + 12 : 64;
     ui.root.style.bottom = Math.min(room, Math.max(64, above)) + "px";
@@ -54,12 +62,21 @@ function update({detail: d}) {
     if (!d || !Object.hasOwn(phases, d.phase) || !Object.hasOwn(engines, d.backend)
         || !Number.isFinite(d.elapsed_s) || d.elapsed_s < 0
         || ![d.node_id, d.prompt_id].every(s => typeof s === "string" && s.length > 0 && s.length <= 128)) return;
-    active = JSON.stringify([d.prompt_id, d.node_id]);
-    if (active === dismissed) return;
+    if (promptId && promptId !== d.prompt_id) return;
+    const key = JSON.stringify([d.prompt_id, d.node_id]);
+    if (dismissed.has(key)) return;
+    // Ignore out-of-order notifications. A fresh invocation of a mapped
+    // node has its own sequence; legacy servers may omit it entirely.
+    if (valid(d.sequence)) {
+        if (d.sequence <= lastSequence) return;
+        lastSequence = d.sequence;
+    }
+    active = key;
     ui ??= createPanel();
     clearTimeout(timer);
     const end = d.phase === "done" || d.phase === "failed";
     ui.title.textContent = "Tela  ·  " + engines[d.backend] + "  #" + d.node_id;
+    ui.title.title = ui.title.textContent;
     ui.status.textContent = phases[d.phase] + "  ·  " + d.elapsed_s.toFixed(1) + " 秒";
     ui.status.style.color = d.phase === "failed" ? "#ffbca0" : "#8ce3c1";
     const lines = [];
@@ -86,8 +103,15 @@ function install() {
     if (installed) return;
     installed = true;
     api.addEventListener("t8.tela.resources", update);
-    api.addEventListener("execution_start", () => { dismissed = active = undefined; hide(); });
-    api.addEventListener("reconnecting", hide);
+    const reset = id => {
+        active = undefined;
+        promptId = typeof id === "string" ? id : undefined;
+        lastSequence = -1;
+        dismissed.clear();
+        hide();
+    };
+    api.addEventListener("execution_start", e => reset(e.detail?.prompt_id));
+    api.addEventListener("reconnecting", () => reset());
     window.addEventListener("resize", place);
 }
 app.registerExtension({ name: "minimax-h3-audio-t8.tela-resources", setup: install });

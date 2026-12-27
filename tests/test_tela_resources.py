@@ -192,7 +192,7 @@ def test_local_probe_cache_only_success_refreshes_environment(cli, monkeypatch):
         if len(probes) == 1:
             raise OSError()
         return SimpleNamespace(stdout=b"sfumato tela 0.6.1")
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(local, "_run_version", run)
     def probe():
         return local._render_settings(time.monotonic(), 60, lambda: None)
     with pytest.raises(TelaError):
@@ -376,6 +376,7 @@ def test_scope_for_live_telemetry(monkeypatch):
         ctrl.local_budgets()
         ctrl.finish(True)
     assert len(send) == 2
+    assert 0 <= send[0][1]["sequence"] < send[1][1]["sequence"]
     for event, payload, sid in send:
         assert event == "t8.tela.resources" and sid == "initiator"
         assert (payload["prompt_id"], payload["node_id"]) == ("public-prompt-id", "4")
@@ -423,3 +424,58 @@ def test_cancel_during_probe_does_not_unload_or_start_worker(memory, cli, monkey
     with pytest.raises(InterruptedError, match="stopped while checking"):
         local.render(None, timeout=3, interrupt=check, progress=lambda p: None, resources=session(policy="release"))
     assert memory.calls == [] and memory.events[0]["phase"] == "checking"
+
+
+@pytest.mark.parametrize("counter", ["jobs_in_progress", "jobs_queued"])
+def test_busy_service_does_not_evict_local_models_before_our_job(memory, counter):
+    memory.free = 128
+    s = tr.Session(nodes.SERVICE)
+    s.service_start({"vram_loaded": False, counter: 1})
+    assert not memory.calls and s.report["service_busy"]
+    assert memory.events[-1]["phase"] == "queued"
+
+
+def test_cancel_during_reference_write_precedes_even_forced_cleanup(memory, cli, monkeypatch):
+    # The callback is set only after a real temporary file has been written.
+    recipe = SimpleNamespace(fields={"model": "x", "prompt": "test"}, media=(), quant=(), loras=())
+    written = []
+    original = local.Path.write_bytes
+
+    def write(path, content):
+        n = original(path, content)
+        if path.name == "prompt.txt":
+            written.append(path)
+        return n
+
+    def check():
+        if written:
+            raise InterruptedError("cancel after writing")
+
+    monkeypatch.setattr(local.Path, "write_bytes", write)
+    monkeypatch.setattr(local, "_render_settings", lambda *args: {})
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("unexpected render"))
+    with pytest.raises(InterruptedError, match="after writing"):
+        local.render(recipe, timeout=10, interrupt=check, progress=lambda p: None, resources=session(policy="release"))
+    assert memory.calls == []
+    assert len(written) == 1 and not written[0].parent.exists()
+
+
+def test_cold_version_cancellation_reaps_only_the_probe(monkeypatch, tmp_path):
+    import sys
+
+    children = []
+    popen = subprocess.Popen
+    def launch(*args, **kwargs):
+        child = popen(*args, **kwargs)
+        children.append(child)
+        return child
+
+    def check():
+        if children:
+            raise InterruptedError("cancel probe")
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    with pytest.raises(InterruptedError, match="cancel probe"):
+        local._run_version([sys.executable, "-I", "-S", "-c", "import time; time.sleep(15)"],
+                           cwd=tmp_path, timeout=30, interrupt=check)
+    assert len(children) == 1 and children[0].poll() is not None and children[0].returncode != 0

@@ -1188,7 +1188,7 @@ for(const selection of [null,'removed','pending'])test(`stage, selected card and
     const s={id:'shot',mode:'first',first:null,last:null,refs:[],tray:['pending'],selected:selection};
     const nodes=new Map(),opened=[],notices=[];
     const state={middleRows,middleAssetIds,controlRows,controlAssetIds,controlSamplingMode,doc:{sharedRefs:[],shots:[s]},assets:new Map(['pending','removed'].map(id=>[id,{id,kind:'image',name:id+'.png',url:id+'.png',width:100,height:200}])),sh:()=>s,s,view:'input',pair:false,esc:String,tokenMap:()=>new Map([['pending','@image1']]),$:selector=>{if(!nodes.has(selector))nodes.set(selector,{});return nodes.get(selector)},notify:t=>notices.push(t),fullPreview:id=>opened.push(id)};
-    vm.createContext(state);vm.runInContext(['refIds','bindings','trayItems','previewAssetId','imageTag','renderThumbs'].map(line).join('\n')+'\n'+stage,state);
+    vm.createContext(state);vm.runInContext(['refIds','castAssets','bindings','trayItems','previewAssetId','imageTag','renderThumbs'].map(line).join('\n')+'\n'+stage,state);
     vm.runInContext("renderStage();renderThumbs();switch('zoom'){"+zoom+'}',state);
     assert.match(nodes.get('[data-stage]').innerHTML,/pending\.png/);assert.match(nodes.get('[data-thumbs]').innerHTML,/data-selected="true"/);
     assert.deepEqual(opened,['pending']);assert.equal(notices.length,0);

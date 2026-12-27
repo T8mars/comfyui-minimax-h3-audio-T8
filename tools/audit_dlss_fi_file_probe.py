@@ -41,7 +41,7 @@ def check_rows(rows, source_hashes, *, rate, origin):
 
 def audit(root, ffmpeg):
     import av
-    from dlss_nr_advanced import _audio_packet_digests, _audio_pcm_digests, _validate_audio_identity
+    from h3_t8.dlss_nr_advanced import _audio_packet_digests, _audio_pcm_digests, _validate_audio_identity
     root = Path(root)
     def read(name):
         return json.loads((root/name).read_text(encoding='utf8'))

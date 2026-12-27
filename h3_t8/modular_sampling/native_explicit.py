@@ -22,9 +22,18 @@ from .contracts import StageContext, clear_native_stage_descriptors
 RECIPE = "native.explicit_single_stage.v1"
 KEY = "t8_modular_native_explicit_v1"
 STAGES = ("native_low", "native_high")
-ER_SDE_SOURCE_SHA256 = "0f8db8e10b7d1b5311adaffe1ebfbdb41ced68c88fa31041eaa9e3a5c4d83543"
+# Core eafa1ba13 releases dead intermediates (denoised_u / denoised,
+# noise) earlier; both exact implementations still make one call per
+# interval. Bind the *selected* digest, never equate their cache identities.
+ER_SDE_SOURCE_SHA256 = frozenset({
+    "0f8db8e10b7d1b5311adaffe1ebfbdb41ced68c88fa31041eaa9e3a5c4d83543",
+    "ed00b8d5c284ed92a2eff16904a4f948d790ef3c35a8c458abe637d7d90f2157",
+})
 ER_SDE_FIRST_SIGMA_SHA256 = "38a667cea46183a84a6183d40cc0e67bb84ffe36cf09db197f4a5dee277d0ff6"
-LCM_SOURCE_SHA256 = "7c3bb88e758dbc13825f26db141026e008016d18ae0615981e08130fe15df6cb"
+LCM_SOURCE_SHA256 = frozenset({
+    "7c3bb88e758dbc13825f26db141026e008016d18ae0615981e08130fe15df6cb",
+    "42e25428a7a703caa3c7d691a0f12ac1893470b8e756d0252fe2ae3ab9a31767",
+})
 
 
 @dataclass(frozen=True)
@@ -73,7 +82,7 @@ def _exact_source_lcm(sampler):
             and sampler.sampler_function is expected.sampler_function
             and sampler.sampler_function is k_sampling.sample_lcm
             and not sampler.extra_options and not sampler.inpaint_options
-            and _lcm_core_source_hash() == LCM_SOURCE_SHA256)
+            and _lcm_core_source_hash() in LCM_SOURCE_SHA256)
 
 
 def _exact_source_er_sde(sampler):
@@ -82,7 +91,8 @@ def _exact_source_er_sde(sampler):
             and sampler.sampler_function is expected.sampler_function
             and sampler.sampler_function is k_sampling.sample_er_sde
             and not sampler.extra_options and not sampler.inpaint_options
-            and _er_sde_core_source_hashes() == (ER_SDE_SOURCE_SHA256, ER_SDE_FIRST_SIGMA_SHA256))
+            and (hashes := _er_sde_core_source_hashes())[0] in ER_SDE_SOURCE_SHA256
+            and hashes[1] == ER_SDE_FIRST_SIGMA_SHA256)
 
 
 def _er_sde_eav_forward_plan(model, sampler, sigmas, effects, block_count):

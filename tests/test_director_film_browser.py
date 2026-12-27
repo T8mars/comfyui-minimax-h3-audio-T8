@@ -1,11 +1,12 @@
 """Actual CPU-encoded video played in isolated Chromium; no Core or GPU."""
 from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler
 from pathlib import Path
 from threading import Thread
 
 from playwright.sync_api import sync_playwright, expect
 
+from director_static_server import DirectorStaticServer
 from test_director_film import setup, video
 from h3_audio_t8_pkg.director_film import prepare_film, film_media, read_repair_notes, save_repair_note
 from h3_audio_t8_pkg.director_film_export import reserve_export, run_export, export_status
@@ -26,7 +27,7 @@ def test_frozen_film_actual_playback_missing_adoption_and_navigation(tmp_path):
         def guess_type(self, path):
             return 'text/javascript' if path.endswith('.mjs') else super().guess_type(path)
 
-    server = ThreadingHTTPServer(('127.0.0.1', 0), partial(Quiet, directory=str(ROOT/'web/director')))
+    server = DirectorStaticServer(('127.0.0.1', 0), partial(Quiet, directory=str(ROOT/'web/director')))
     Thread(target=server.serve_forever, daemon=True).start()
     try:
         with sync_playwright() as playwright:
@@ -94,7 +95,7 @@ def test_frozen_film_actual_playback_missing_adoption_and_navigation(tmp_path):
             expect(page.locator('[data-repair-list]')).to_contain_text('第 1 镜')
             expect(page.locator('[data-repair-list]')).to_contain_text('第 2 镜')
             expect(page.locator('[data-repair-list] a')).to_have_attribute('href', __import__('re').compile('^data:application/json'))
-            page.locator('.w-film-export summary').click()
+            page.locator('.w-film-export > summary').click()
             page.locator('[data-film-width]').fill('896')
             page.locator('[data-film-height]').fill('512')
             page.locator('[data-film-encoding]').check()

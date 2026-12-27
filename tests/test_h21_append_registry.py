@@ -129,7 +129,12 @@ def test_live_registry_all_actual_schemas_are_unique_and_match_feature_metadata(
         assert tuple(node.GET_SCHEMA().node_id for node in registered[len(previous):]) == appended_ids
         previous = registered
     assert len(previous) == 846 and classes[:846] == previous
-    assert ids[846:] == ["MiniMaxH3StereoFoldT8", "MiniMaxH3AudioSpansT8", "MiniMaxH3SpanMasterT8"]
+    assert ids[846:849] == ["MiniMaxH3StereoFoldT8", "MiniMaxH3AudioSpansT8", "MiniMaxH3SpanMasterT8"]
+    for manifest in (features, metadata):
+        tela = manifest["tela_optional_backend"]
+        assert len(ids) == tela["registered_nodes"] == 856
+        assert ids[849:] == tela["nodes"]
+        assert ids[855] == "MiniMaxH3TelaResourcesT8"
     assert ids[818] == "MiniMaxH3SpriteAtlasExportT8"
     for value in (features, metadata):
         selected = value["h21_working_tree_development"]

@@ -370,7 +370,8 @@ def test_new_node_defaults_are_safe_and_registration_is_strictly_append_only():
         "MiniMaxH3TurboSLAProfileRouterT8Advanced",
         "MiniMaxH3PDD8StepSetupT8Advanced",
     ]
-    assert len(node_ids) == 340
+    assert node_ids[339] == "SolAttnMiniMax"
+    assert node_ids == json.loads((Path(__file__).parents[1] / "features.json").read_text("utf8"))["nodes"]
 
 
 def test_timeline_workflow_is_importable_documented_and_source_safe():

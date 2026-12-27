@@ -43,7 +43,7 @@ def test_all_nodes_register_with_unique_ids_and_valid_schemas():
         "MiniMaxH3MeridianMaterialEXPT8", "MiniMaxH3MeridianCameraEXPT8", "MiniMaxH3MeridianGenerateEXPT8"]
     assert ids[354:355] == ["MiniMaxH3DirectorProjectT8"]
     assert ids[355] == "DeciiaChunkedPass2Sampler"
-    assert ids[-3:] == ["MiniMaxH3HyperVAE2xLoaderEXPT8",
+    assert ids[553:556] == ["MiniMaxH3HyperVAE2xLoaderEXPT8",
                        "MiniMaxH3AudioRefineEffectsBindEXPT8", "MiniMaxH3AudioRefineEffectsGuiderEXPT8"]
     assert ids[318] == "MiniMaxH3ProgressiveSamplerEXPT8"
     assert ids[316] == "MiniMaxH3VDNRefinePlanT8Advanced"
@@ -53,7 +53,7 @@ def test_all_nodes_register_with_unique_ids_and_valid_schemas():
             encoding="utf-8"
         )
     )
-    assert features["nodes"] == ids[:len(features["nodes"])]
+    assert features["nodes"] == ids
     assert "MiniMaxH3AudioConditioningT8" in ids
     assert "MiniMaxH3DualClockSamplerT8" in ids
     assert "MiniMaxH3MultiRateSamplerEXPT8" in ids

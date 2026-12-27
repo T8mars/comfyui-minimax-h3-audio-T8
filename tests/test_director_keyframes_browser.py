@@ -5,7 +5,7 @@ qualification. Deferred replies exercise the production XHR/owner transaction.
 """
 from copy import deepcopy
 from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler
 import json
 from pathlib import Path
 from threading import Thread
@@ -15,6 +15,7 @@ import uuid
 from playwright.sync_api import sync_playwright, expect
 import pytest
 
+from director_static_server import DirectorStaticServer
 from h3_audio_t8_pkg.director_project import compile_project, validate_project
 from h3_audio_t8_pkg.director_routes import _DIRECTOR_UI_MODULES
 from test_director_d1 import asset
@@ -51,7 +52,7 @@ def keyframe_page(scene):
                 self.path = '/'+path.rsplit('/', 1)[-1]
             return super().do_GET()
 
-    server = ThreadingHTTPServer(('127.0.0.1', 0), partial(Quiet, directory=str(ROOT/'web/director')))
+    server = DirectorStaticServer(('127.0.0.1', 0), partial(Quiet, directory=str(ROOT/'web/director')))
     Thread(target=server.serve_forever, daemon=True).start()
     state = dict(errors=[], network=[], compilations=[], submissions=[], hold_upload=False, pending=None, old_ack=False)
     replacement = asset(store, name='replacement.png')

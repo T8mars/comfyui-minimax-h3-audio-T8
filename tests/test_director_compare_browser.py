@@ -1,13 +1,14 @@
 """Real Chromium + CPU encoded media, actual snapshot and film functions, no Core/GPU."""
 from copy import deepcopy
 from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler
 from pathlib import Path
 from threading import Thread
 import uuid
 
 from playwright.sync_api import sync_playwright, expect
 
+from director_static_server import DirectorStaticServer
 from test_director_film import setup, video
 from h3_audio_t8_pkg.director_film import prepare_film, film_media
 from h3_audio_t8_pkg.director_routes import director_result_snapshot, copy_version_project
@@ -36,7 +37,7 @@ def test_actual_compare_play_seek_audio_and_copy_version_does_not_replace_draft(
         def guess_type(self, path):
             return 'text/javascript' if path.endswith('.mjs') else super().guess_type(path)
 
-    server = ThreadingHTTPServer(('127.0.0.1', 0), partial(Quiet, directory=str(ROOT/'web/director')))
+    server = DirectorStaticServer(('127.0.0.1', 0), partial(Quiet, directory=str(ROOT/'web/director')))
     Thread(target=server.serve_forever, daemon=True).start()
     try:
         with sync_playwright() as playwright:

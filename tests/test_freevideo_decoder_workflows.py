@@ -29,8 +29,20 @@ def test_public_typed_decoder_templates_keep_audio_and_no_sampler(family, name, 
             'output': classes[kind].RETURN_TYPES,
             'output_name': getattr(classes[kind], 'RETURN_NAMES', classes[kind].RETURN_TYPES)}
         for kind in types}
-    _, api, serial = template(metadata, family)
-    assert check_serialized(graph, api) == serial
+    generated, api, serial = template(metadata, family)
+    assert check_serialized(generated, api) == serial
+    # Public templates predate five optional controls. They must still
+    # replay identically, without overriding the new controls implicitly.
+    original = {key: dict(row, inputs=dict(row['inputs'])) for key, row in api.items()}
+    for key, defaults in (
+        ('5', dict(frame_count=0, source_time_origin_seconds=0.0, audio_boundary_policy='legacy_duration')),
+        ('6', dict(preserve_audio_length=False, output_mode='legacy')),
+    ):
+        optional = metadata[api[key]['class_type']]['input']['optional']
+        for field, default in defaults.items():
+            assert optional[field][1]['default'] == default
+            assert original[key]['inputs'].pop(field) == default
+    assert check_serialized(graph, original) == serial
     assert api['1']['inputs']['manifest_path'] == api['1']['inputs']['manifest_sha256'] == ''
     assert api['3']['inputs']['decoder_config'] == '' and api['3']['inputs']['decode_mode'] == 'eager'
     assert api['4']['inputs'] == dict(samples=['3', 1], vae=['2', 0])

@@ -4,13 +4,14 @@ No Core, model or GPU is started. AX assertions are not screen-reader/OS IME
 certification. Existing product regression tests remain unchanged.
 """
 from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler
 from pathlib import Path
 from threading import Thread
 
 import pytest
 from playwright.sync_api import expect, sync_playwright
 
+from director_static_server import DirectorStaticServer
 from test_director_film import video
 
 
@@ -26,7 +27,7 @@ def audit_page(tmp_path):
         def guess_type(self, path):
             return 'text/javascript' if path.endswith('.mjs') else super().guess_type(path)
 
-    server = ThreadingHTTPServer(('127.0.0.1', 0), partial(Quiet, directory=str(ROOT/'web/director')))
+    server = DirectorStaticServer(('127.0.0.1', 0), partial(Quiet, directory=str(ROOT/'web/director')))
     Thread(target=server.serve_forever, daemon=True).start()
     media = tmp_path/'two-seconds.mp4'
     video(media, frames=48, audio=False, width=896, height=512)

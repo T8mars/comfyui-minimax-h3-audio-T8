@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from dlss_fi_contract import TwoXTimeline
+from h3_t8.dlss_fi_contract import TwoXTimeline
 from tools.dlss_fi_media import inspect_source, decode_frames, encode_video, mux_and_validate, encoder_time_base
 
 

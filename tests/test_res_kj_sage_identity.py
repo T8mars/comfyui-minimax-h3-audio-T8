@@ -61,6 +61,8 @@ def test_actual_RoPE_public_op_native_binary_partial_path_and_hot_CPU_identity()
             "d41adbb507c46868446beb1d756d3953a4fc5b9187970baf83f7abe5993c58b9",
         "a9cbf1d900e68d0a4449ccff968fbe0793f5fbc88f29afcf4e90ac3e7fd0d579":
             "5229f25c9886b2207b60162407d6da6d31b92a76a2763ac676124598b7f0e3d1",
+        "3356aaa7361606afbb5c573205800122337494070a14936b38658a9df719c8ba":
+            "e839d149d2a980df9e1dcb6489cc06c25e6bc0b6d4ef63e806989feb5715678c",
     }
     assert contract["CUDA_binary"]["sha256"] == native_by_source[contract["sources"]["comfy_kitchen"]]
     assert set(contract["candidates"]) == {"eager"}
@@ -164,8 +166,9 @@ def test_RoPE_unknown_helper_and_settings_are_content_bound_without_dispatch(act
         with pytest.raises(UnverifiedModelStack):
             inspect_rope_kitchen(module._ck)
         assert cuda._rms_rope_cuda is foreign
-    if original["RoPE_execution_chain"]["sources"]["comfy_kitchen"] == (
-            "a9cbf1d900e68d0a4449ccff968fbe0793f5fbc88f29afcf4e90ac3e7fd0d579"):
+    if original["RoPE_execution_chain"]["sources"]["comfy_kitchen"] in (
+            "a9cbf1d900e68d0a4449ccff968fbe0793f5fbc88f29afcf4e90ac3e7fd0d579",
+            "3356aaa7361606afbb5c573205800122337494070a14936b38658a9df719c8ba"):
         assert "rms_rope_gqa" in original["RoPE_execution_chain"]["CUDA_binary"]["exports"]
         with monkeypatch.context() as changed:
             changed.setattr(cuda._C, "rms_rope_gqa", foreign)

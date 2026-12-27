@@ -108,7 +108,8 @@ def test_wrong_selected_public_tokens_projection_or_scheduled_provenance_refuses
     elif fault == "unverifiable_hf_decoder":
         hf = getattr(clip.tokenizer, family).tokenizer
         clip.tokenizer = SimpleNamespace(**{family: SimpleNamespace(tokenizer=SimpleNamespace(
-            encode=hf.encode, convert_ids_to_tokens=hf.convert_ids_to_tokens))})
+            encode=hf.encode, convert_ids_to_tokens=getattr(hf, "convert_ids_to_tokens", None)
+            or hf.tokenizer.id_to_token))})
     elif fault == "public_chat_template":
         clip.tokenize = clip.tokenizer.tokenize_with_weights
     elif fault.startswith("public_"):

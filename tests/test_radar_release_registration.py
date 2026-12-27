@@ -13,8 +13,8 @@ def test_release_registry_preserves_entire_1881_prefix_and_metadata():
     ids = [cls.define_schema().node_id for cls in classes]
     original = json.loads((ROOT / 'tests/fixtures/radar_pre1881_registry_ids.json').read_text(encoding='utf8'))
     assert len(original) == 582
-    assert len(ids) == len(set(ids)) == 619
+    assert len(ids) == len(set(ids))
     assert ids[:582] == original
     assert ids[582:584] == ['MiniMaxH3FunUnion2LoaderEXPT8', 'MiniMaxH3FunUnion2ApplyEXPT8']
-    assert ids[-1] == 'MiniMaxH3HyperFlowCurveBaseLoaderEXPT8'
+    assert ids[618] == 'MiniMaxH3HyperFlowCurveBaseLoaderEXPT8'
     assert json.loads((ROOT / 'features.json').read_text(encoding='utf8'))['nodes'] == ids

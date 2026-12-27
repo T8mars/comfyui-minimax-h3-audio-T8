@@ -1,5 +1,6 @@
 """The successor cannot be used to bless other samplers or changed T21 inputs."""
 from copy import deepcopy
+import json
 import importlib.util
 from pathlib import Path
 
@@ -27,7 +28,16 @@ def test_speed_successor_is_one_to_one_and_does_not_modify_history():
     row = rules.read(ROOT)
     old = dict(zip(rules.KEYS,rules.T21_SPEED_PARENT))
     prior = deepcopy(row["previous_sites"])
-    result = rules.effective_sites(row, prior+[old])
+    baseline = json.loads((ROOT / "tests/fixtures/modular_new_sampling_baseline_v13.json").read_text("utf8"))
+    restarts = [r for r in baseline["sites"] if r["path"] == "h3_t8/detail_sampling_advanced.py"
+                and r["symbol"] == "setup_rectified_flow_restart_sampling.sampler_function"]
+    assert len(restarts) == 2
+    result = rules.effective_sites(row, prior + [old] + restarts)
+    moved = [r for r in result if r["symbol"] == "_restart_function.sampler_function"]
+    assert moved == [dict(r, symbol="_restart_function.sampler_function") for r in restarts]
+    for bad in (restarts[:1], restarts * 2, [restarts[0], dict(restarts[1], call_sha256="0" * 64)]):
+        with pytest.raises(ValueError, match="restart Euler"):
+            rules.effective_sites(row, prior + [old] + bad)
     assert len([x for x in result if x["call_sha256"]==rules.T21_SPEED_CALL]) == 1
     assert rules.key(old)==rules.T21_SPEED_PARENT
     assert prior == row["previous_sites"]

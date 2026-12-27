@@ -154,3 +154,18 @@ def test_readback_interrupt_is_propagated(monkeypatch):
     monkeypatch.setattr(model_management, "throw_exception_if_processing_interrupted", interrupt)
     with pytest.raises(model_management.InterruptProcessingException):
         _read(data)
+
+
+@pytest.mark.parametrize("with_audio", [True, False])
+def test_forced_single_mp4_requires_an_actual_track_without_a_second_decode(with_audio):
+    from h3_audio_t8_pkg.tela_plan import build, references
+
+    refs = references(video=_clip(with_audio))
+    args = dict(prompt="test", width=896, height=512, frames=73, seed=12, refs=refs)
+    if with_audio:
+        assert build(**args, audio="forced").fields["audio"] == "forced"
+    else:
+        with pytest.raises(ValueError, match="forced.*音轨"):
+            build(**args, audio="forced")
+        assert build(**args, audio="generate").media == list(refs)
+        assert build(**args, audio="none").media == list(refs)

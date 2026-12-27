@@ -165,13 +165,18 @@ def validate_legacy_artifacts(project, files, workflows):
     return legacy.validate_t8_memory_promotion(files, project=project)
 
 
+def _audited_config(project):
+    config = tomllib.loads((project / "pyproject.toml").read_text(encoding="utf8"))
+    if config["project"]["version"] not in {"1.82.0", "1.83.0"}:
+        raise ValueError("V2 candidate requires the audited 1.82.0 development or 1.83.0 source version")
+    return config
+
+
 def select_files(project=PROJECT):
     from pathspec import PathSpec
 
     project = Path(project).resolve(strict=True)
-    config = tomllib.loads((project / "pyproject.toml").read_text(encoding="utf8"))
-    if config["project"]["version"] not in {"1.82.0", "1.83.0"}:
-        raise ValueError("V2 candidate requires the audited1.82.0 development or1.83.0 source version")
+    config = _audited_config(project)
     includes = config["tool"]["comfy"]["includes"]
     for name in includes:
         if not allowed_member(name) or not (project / name).is_file():
@@ -202,8 +207,8 @@ def select_files(project=PROJECT):
     return files, includes, workflows, memory
 
 
-def candidate_status(*, bound_controls=False):
-    source_version = tomllib.loads((PROJECT / "pyproject.toml").read_text(encoding="utf8"))["project"]["version"]
+def candidate_status(*, bound_controls=False, project=None):
+    source_version = _audited_config(PROJECT if project is None else Path(project))["project"]["version"]
     status = {"schema": SCHEMA, "baseline": BASELINE, "source_release_version": source_version,
             "registered_nodes": 339, "legacy_registry_prefix": 336, "legacy_workflow_json_count": 255,
             "v2_nodes": SUFFIX, "v2_candidate_workflows_packaged": 0,
@@ -219,11 +224,11 @@ def candidate_status(*, bound_controls=False):
     return status
 
 
-def validate_candidate_receipt(receipt):
+def validate_candidate_receipt(receipt, *, project=None):
     bound = receipt.get('bound_controls_accepted', False)
     if type(bound) is not bool:
         raise ValueError('Invalid bound-control qualification flag')
-    status = candidate_status(bound_controls=bound)
+    status = candidate_status(bound_controls=bound, project=project)
     if any(receipt.get(key) != value or type(receipt.get(key)) is not type(value) for key, value in status.items()):
         raise ValueError("Receipt is not a human-pending unpublished FastH3 V2 development candidate")
 
@@ -264,7 +269,7 @@ def build(root, *, zip_python=None, project=PROJECT):
         shutil.copyfile(project / name, destination)
         if sha(destination) != digest:
             raise ValueError("Source changed while copying: " + name)
-    status = candidate_status(bound_controls=set(ACCEPTED_V2_WORKFLOWS).issubset(files))
+    status = candidate_status(bound_controls=set(ACCEPTED_V2_WORKFLOWS).issubset(files), project=project)
     (snapshot / STATUS_MEMBER).write_text(json.dumps(status, ensure_ascii=False, indent=2), encoding="utf8")
     source_files = dict(files)
     files[STATUS_MEMBER] = sha(snapshot / STATUS_MEMBER)
@@ -301,11 +306,22 @@ def build(root, *, zip_python=None, project=PROJECT):
     return receipt
 
 
+def _validate_extracted_version(package, receipt):
+    # The worker may run today's verifier against an archived checkout. Only
+    # the source-bound manifest in the verified extraction describes that build.
+    manifest = package / "pyproject.toml"
+    if (manifest.is_symlink() or not manifest.is_file() or manifest.resolve() != manifest
+            or not (sha(manifest) == receipt["files"].get("pyproject.toml")
+                    == receipt["source_files"].get("pyproject.toml"))):
+        raise ValueError("Extracted candidate version manifest changed")
+    validate_candidate_receipt(receipt, project=package)
+
+
 def cpu_worker(root, core):
     """Only called in a new interpreter with Core CPU arguments before import."""
     receipt = json.loads((root / "receipt.json").read_text(encoding="utf8"))
-    validate_candidate_receipt(receipt)
     package = root / EXTRACTED
+    _validate_extracted_version(package, receipt)
     sys.path.insert(0, str(core))
     sys.argv = ["fasth3-v2-development-package-import", "--cpu"]
     import comfy.options
@@ -330,19 +346,22 @@ def cpu_worker(root, core):
             origins[key] = str(location)
     if torch.cuda.is_initialized():
         raise ValueError("Extracted candidate initialized CUDA")
-    result = {**candidate_status(bound_controls=receipt.get('bound_controls_accepted', False)), "status": "actual_extracted_dev339_CPU_import_pass_scoped_qualification_only",
+    result = {**candidate_status(bound_controls=receipt.get('bound_controls_accepted', False), project=package), "status": "actual_extracted_dev339_CPU_import_pass_scoped_qualification_only",
               "nodes": len(ids), "prefix_sha256": PREFIX_SHA256, "package_origins": origins,
               "gpu_initialized": False, "archive_sha256": receipt["archive_sha256"]}
     with (root / "import-receipt.json").open("x", encoding="utf8") as output:
         json.dump(result, output, ensure_ascii=False, indent=2)
 
 
-def verify(root, core, *, python=None):
+def verify(root, core, *, python=None, project=None):
+    project = PROJECT if project is None else Path(project).resolve(strict=True)
     root, core = Path(root).resolve(strict=True), Path(core).resolve(strict=True)
     if not (core / "comfy/cli_args.py").is_file():
         raise ValueError("Actual ComfyUI checkout required for isolated CPU import")
     receipt = json.loads((root / "receipt.json").read_text(encoding="utf8"))
-    validate_candidate_receipt(receipt)
+    validate_candidate_receipt(receipt, project=project)
+    if sha(project / "pyproject.toml") != receipt["source_files"].get("pyproject.toml"):
+        raise ValueError("Candidate version manifest differs from source")
     archive = root / (SCOPED_ARCHIVE if receipt.get('bound_controls_accepted') else ARCHIVE)
     if (Path(receipt["archive"]) != archive or Path(receipt["extracted"]) != root / EXTRACTED
             or sha(archive) != receipt["archive_sha256"]):
@@ -355,14 +374,15 @@ def verify(root, core, *, python=None):
     actual = {path.relative_to(package).as_posix() for path in package.rglob("*") if path.is_file()}
     if actual != set(receipt["files"]):
         raise ValueError("Extra files in extracted development candidate")
-    validate_candidate_receipt(json.loads((package / STATUS_MEMBER).read_text(encoding="utf8")))
-    validate_legacy_artifacts(package, receipt["files"], baseline())
+    _validate_extracted_version(package, receipt)
+    validate_candidate_receipt(json.loads((package / STATUS_MEMBER).read_text(encoding="utf8")), project=project)
+    validate_legacy_artifacts(package, receipt["files"], baseline(project))
     env = environment(cpu=True)
     env["PYTHONPATH"] = str(core)
     run_logged([str(python or sys.executable), "-B", str(Path(__file__).resolve()), "--cpu-worker",
                 "--root", str(root), "--core", str(core)], root, "actual-CPU-import", cwd=root, env=env)
     result = json.loads((root / "import-receipt.json").read_text(encoding="utf8"))
-    validate_candidate_receipt(result)
+    validate_candidate_receipt(result, project=project)
     if result.get("nodes") != 339 or result.get("gpu_initialized") is not False or sha(receipt["index_path"]) != receipt["main_index_sha256"]:
         raise ValueError("Actual CPU import registry/CUDA/main-index gate failed")
     return result

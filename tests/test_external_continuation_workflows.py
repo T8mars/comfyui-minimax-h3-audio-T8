@@ -4,6 +4,7 @@ from copy import deepcopy
 import json
 
 import pytest
+from legacy_v2_frontend import expand_reviewed_defaults
 from tools import build_external_continuation_workflows as examples
 
 
@@ -17,6 +18,7 @@ def test_saved_graphs_match_current_typed_builder_and_core_validation(key,curren
     graph,workflow,audit=examples.build(*key,current_info)
     saved_path=examples.DESTINATION/examples.FILES[key]
     saved=json.loads(saved_path.read_text(encoding='utf8'))
+    saved = expand_reviewed_defaults(saved, current_info)
     assert {k:v for k,v in saved.items() if k!='id'}=={k:v for k,v in workflow.items() if k!='id'}
     assert audit['nodes']==len(graph)
     text=saved_path.read_text(encoding='utf8')

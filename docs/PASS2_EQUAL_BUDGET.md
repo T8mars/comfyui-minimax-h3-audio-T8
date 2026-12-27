@@ -2,6 +2,27 @@
 
 这项对照在现有 H16/T8 分块 PASS 2 上进行，只比较执行分区，不增加采样器，不复制 [SyncTile](https://github.com/alaintural/synctile-h3/releases/tag/v0.2.0) 的节点或权重，也不把它的 4K 样片当作本机资格。
 
+## DetailMixer 怎样接有空间分块的二采
+
+显存够时优先用 `full_frame_safe`。空间分块是独立采样后在重叠区混合，不是每一步全画面同步 Euler，也不是 VAE 分块。它可能改变局部表情、运动和细节。
+
+1. `MiniMaxH3ChunkedTwoPassGlobalNoisePlanT8Advanced` 选择学习型 3D 放大器和目标尺寸。只试空间时设 `temporal_strategy=full_clip_safe`、`spatial_strategy=independent_tiles_exp`。
+2. 用**目标尺寸**的 `MiniMaxH3AudioConditioningT8` 的 AV 输出和二采 sigma 表配置 `MiniMaxH3TwoPassDetailMixerT8Advanced`。将其 MODEL、SAMPLER、SIGMAS 三路一同接到 `MiniMaxH3ChunkedTwoPassUpscaleT8Advanced`。后者的 conditioning 接目标尺寸条件，latent 接**一采**去噪输出，另接全局 NOISE 和上一步的计划。
+3. 若采样完成后才在解码时显存不足，单独看 `MiniMaxH3AVDecodeSafetyT8Advanced` 的 `video_decode_route`。Core 内部分块与用户选择的 `decode_tiled_exp` 不是同一条路径，不能靠改二采块宽验证解码参数生效。
+
+外部执行器可在**每个实际块**上调用 [`rebind_dual_clock_sampler(model, piece, sampler)`](../h3_t8/sampling.py)。`piece` 是带当前视频和音频张量的原生嵌套 AV LATENT，不是裸视频或整幅画面的打包向量。用返回的采样器、同一块的 latent 和对应噪声执行，勿覆盖全幅采样器。这个函数只重算 T8 自有求解器的布局，不裁剪条件、生成噪声或改变模型；带第三方包装的采样器原样返回，包装器须自行提供相应适配。完整接法见 [分块执行器](../h3_t8/chunked_two_pass_upscale_advanced.py)。
+
+### 独立实机对照（不是下方的同预算实验）
+
+RTX 4060 Ti 16 GB，73 帧，896×512 → 1120×640，4+4 步，DetailMixer 开时间偏置，未开 STG、尾步或重启。相同首采、整段时间、同种子：
+
+| 二采布局 | 二采用时 | 二采 PyTorch 分配峰值 |
+|---|---:|---:|
+| 全幅 | 134.8 秒 | 7.87 GiB |
+| 672×640 两块，横向重叠 224 像素 | 146.1 秒 | 7.87 GiB |
+
+两版都逐字节保留首采音频潜变量，成片解码音频相同。抽帧未见明显硬竖缝，但末帧笑容不同。这里只验证这条链路能运行，不代表全幅等效、节省显存或 12 GB 显卡通过。此例使用 `decode_regular`，不是对外部 VAE tile 参数的验证。
+
 ## 对照怎么接
 
 1. 把粗采或编码得到的 LOW AV 潜空间保存为一份带独立文件 SHA 的检查点。两份工作流都读取这一个检查点；固定底模、LoRA、强度、提示词、学习型 3D 放大器、输出画幅、全局噪声种子、显式 sigmas 和 Euler 采样器。低 sigma 细化不等于从头重绘。

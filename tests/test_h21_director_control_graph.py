@@ -191,8 +191,12 @@ def test_original_recording_routes_keep_actual_window_grid_and_mux(scene, tmp_pa
     graph = built["prompt"]
     window = next(key for key, node in graph.items() if node["class_type"] == "MiniMaxH3AudioWindowT8")
     mux, port = graph["11"]["inputs"]["audio"]
-    assert graph[mux]["class_type"] in {"MiniMaxH3AudioConditioningT8", "MiniMaxH3PromptRelayConditioningT8Advanced"}
-    assert port == (3 if relay else 2)
+    # Audio window alignment moves this first frame off the generation edge.
+    # The paired MODEL output shifts the mux port even without Prompt Relay.
+    assert graph[mux]["class_type"] == "MiniMaxH3DirectorKeyframeConditioningEXPT8"
+    assert graph[mux]["inputs"]["first_frame_index"] > 0
+    assert ("prompt_relay_plan" in graph[mux]["inputs"]) is relay
+    assert port == 3
     assert graph[mux]["inputs"]["drive_audio"] == graph[mux]["inputs"]["final_audio"] == [window, 0]
     assert graph["11"]["inputs"]["start_seconds"] == [window, 2]
     sources = [node["inputs"] for node in graph.values() if node["class_type"] == SOURCE]

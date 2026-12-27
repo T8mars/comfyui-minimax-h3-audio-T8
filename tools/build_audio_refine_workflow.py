@@ -21,20 +21,10 @@ OUTPUT = (
 
 def _comfy_root() -> Path:
     for candidate in PROJECT_ROOT.parents:
-        if candidate.name.lower() == "comfyui":
+        if ((candidate / "folder_paths.py").is_file()
+                and (candidate / "comfy").is_dir() and (candidate / "execution.py").is_file()):
             return candidate
     raise ValueError("ComfyUI root was not found above the project")
-
-
-USER_OUTPUT = (
-    _comfy_root()
-    / "user"
-    / "default"
-    / "workflows"
-    / "MiniMax H3 T8"
-    / "18-audio-refine"
-    / OUTPUT.name
-)
 
 
 def build_prompt(seed: int = 2608260404) -> dict:
@@ -295,16 +285,18 @@ def main() -> int:
     parser.add_argument("--server", default="http://127.0.0.1:8197")
     parser.add_argument("--no-user-copy", action="store_true")
     args = parser.parse_args()
+    user_output = None if args.no_user_copy else (
+        _comfy_root() / "user" / "default" / "workflows" / "MiniMax H3 T8" / "18-audio-refine" / OUTPUT.name
+    )
     workflow = build(args.server)
     payload = json.dumps(workflow, ensure_ascii=False, indent=2)
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT.write_text(payload, encoding="utf-8")
-    if not args.no_user_copy:
-        USER_OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-        USER_OUTPUT.write_text(payload, encoding="utf-8")
     print(OUTPUT)
-    if not args.no_user_copy:
-        print(USER_OUTPUT)
+    if user_output is not None:
+        user_output.parent.mkdir(parents=True, exist_ok=True)
+        user_output.write_text(payload, encoding="utf-8")
+        print(user_output)
     return 0
 
 

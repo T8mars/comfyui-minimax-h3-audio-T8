@@ -1,6 +1,7 @@
 """Standalone V2 review is an explicit step, not hidden in Candidate Save."""
 
 import json
+from legacy_v2_frontend import assert_legacy_v2_frontend
 from pathlib import Path
 
 from tools import build_modular_fast_h3_v2_review_workflow as builder
@@ -26,8 +27,7 @@ def test_saved_review_graph_starts_preview_only_and_roundtrips_exactly():
     assert json.loads((CANDIDATE / (name + ".api.json")).read_text(encoding="utf-8")) == expected
     _, frontend, _ = builder.build_candidate(graph, info)
     saved = json.loads((CANDIDATE / (name + ".json")).read_text(encoding="utf-8"))
-    assert {key: value for key, value in saved.items() if key != "id"} == {
-        key: value for key, value in frontend.items() if key != "id"}
+    assert_legacy_v2_frontend(saved, frontend, info)
 
 
 def test_saved_compose_graph_gates_original_composer_on_two_source_bound_segments():
@@ -45,5 +45,4 @@ def test_saved_compose_graph_gates_original_composer_on_two_source_bound_segment
     assert json.loads((COMPOSE_CANDIDATE / (name + ".api.json")).read_text(encoding="utf-8")) == expected
     _, frontend, _ = composer.build_candidate(graph, info)
     saved = json.loads((COMPOSE_CANDIDATE / (name + ".json")).read_text(encoding="utf-8"))
-    assert {key: value for key, value in saved.items() if key != "id"} == {
-        key: value for key, value in frontend.items() if key != "id"}
+    assert_legacy_v2_frontend(saved, frontend, info)

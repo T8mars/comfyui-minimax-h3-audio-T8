@@ -44,8 +44,9 @@ DURATION_INPUTS = {
 def test_every_public_schema_has_no_project_frame_admission_maximum():
     classes = asyncio.run(h3_audio_t8_pkg.comfy_entrypoint().get_node_list())
     ids = [cls.define_schema().node_id for cls in classes]
-    assert len(ids) == 343 and len(set(ids)) == 343
-    assert ids[339:] == ['SolAttnMiniMax', 'MiniMaxH3SemanticBridgeConfigT8', 'MiniMaxH3SemanticBridgeApplyT8',
+    assert ids == json.loads((Path(__file__).resolve().parents[1] / "features.json").read_text("utf-8"))["nodes"]
+    assert len(set(ids)) == len(ids)
+    assert ids[339:343] == ['SolAttnMiniMax', 'MiniMaxH3SemanticBridgeConfigT8', 'MiniMaxH3SemanticBridgeApplyT8',
                         'MiniMaxH3LTXLatentAdapterEXPT8']
     checked = []
     for cls in classes:

@@ -134,7 +134,7 @@ def _tiny_graph(name, *, chain, resume_path=None, resume_sha=None, parent=None, 
 
 def test_saved_p7_api_low_receipt_high_only_core_cache_cancel_and_bad_receipt(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(ROOT.parent.parent))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
     import comfy.model_management
 
@@ -169,7 +169,7 @@ def test_saved_p7_api_low_receipt_high_only_core_cache_cancel_and_bad_receipt(mo
                              send_sync=lambda *_args, **_kwargs: None)
 
     def executor():
-        return execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+        return SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
             asset_manager=SimpleNamespace(enabled=False))
 
     def run(current_executor, graph, name, *, success=True):
@@ -261,7 +261,7 @@ def test_saved_p7_api_low_receipt_high_only_core_cache_cancel_and_bad_receipt(mo
 
 def test_p7_two_saved_api_segments_accept_parent_and_resume_only_second_high(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(ROOT.parent.parent))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
 
     output = tmp_path / "output"
@@ -289,7 +289,7 @@ def test_p7_two_saved_api_segments_accept_parent_and_resume_only_second_high(mon
                              send_sync=lambda *_args, **_kwargs: None)
 
     def new_executor():
-        return execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+        return SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
             asset_manager=SimpleNamespace(enabled=False))
 
     def run(current, graph, name, outputs=("100",), *, success=True):
@@ -361,7 +361,7 @@ def test_p7_two_saved_api_segments_accept_parent_and_resume_only_second_high(mon
 
 def test_p7_saved_api_exact_124_plus_68_window_with_external_effects(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(ROOT.parent.parent))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
 
     output = tmp_path / "output"
@@ -381,7 +381,7 @@ def test_p7_saved_api_exact_124_plus_68_window_with_external_effects(monkeypatch
                              send_sync=lambda *_args, **_kwargs: None)
 
     def executor():
-        return execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+        return SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
             asset_manager=SimpleNamespace(enabled=False))
 
     def run(current, graph, name, outputs=("100",)):

@@ -72,7 +72,7 @@ def run_cold(kind, artifact_root, artifact_path, artifact_sha256):
     if not (core / "nodes.py").is_file() or not (core / "execution.py").is_file():
         raise ValueError("Saved-workflow test Core directory is invalid")
     sys.path.insert(0, str(core))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
     from comfy_extras.nodes_custom_sampler import BasicGuider, RandomNoise
     from comfy_extras.nodes_primitive import Int
@@ -227,7 +227,7 @@ def run_cold(kind, artifact_root, artifact_path, artifact_sha256):
         torch.set_num_threads(1)
         server = SimpleNamespace(client_id=None, last_node_id=None, sockets_metadata={},
                                  send_sync=lambda *args, **kwargs: None)
-        executor = execution.PromptExecutor(server,
+        executor = SyncPromptExecutor(server,
             cache_args={"ram": 0., "ram_inactive": 0.},
             asset_manager=SimpleNamespace(enabled=False))
         outputs = (["102", "103"] if kind == "rf_two_pass_detail_mixer" else

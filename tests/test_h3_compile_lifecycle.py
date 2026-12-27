@@ -119,8 +119,12 @@ def test_real_h3_compile_graphs_keep_ownership_and_restore_on_error_and_cancel(
                 assert len(executions) > count
                 assert model.model.diffusion_model is original_diffusion
             corrupted = copy.deepcopy(options)
-            corrupted["patches_replace"]["dit"][("double_block", 0)] = lambda *args: None
-            with pytest.raises(RuntimeError, match="indices.*0"):
+            # A changed owner is advisory. It must run and its own failure
+            # must propagate without leaking the compiled diffusion instance.
+            def replacement(*args):
+                raise RuntimeError("selected block aborted")
+            corrupted["patches_replace"]["dit"][("double_block", 0)] = replacement
+            with pytest.raises(RuntimeError, match="selected block aborted"):
                 run(runtime_options=corrupted)
             assert model.model.diffusion_model is original_diffusion
             actual = run()

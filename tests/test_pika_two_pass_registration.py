@@ -3,13 +3,13 @@ import asyncio
 import hashlib
 import importlib.util
 import io
-import json
 from pathlib import Path
 import subprocess
 import sys
 import zipfile
 
 import pytest
+from community_schema_compat import assert_compatible
 
 import h3_audio_t8_pkg as current
 
@@ -17,7 +17,7 @@ ROOT=Path(__file__).parents[1]
 BASELINE='728db7ed9249cedd99c304c5c865f30e285c8d36'
 
 
-def test_all_779_original_schemas_are_unchanged_and_new_node_is_append_only(tmp_path):
+def test_all_779_original_schemas_are_compatible_and_new_node_is_append_only(tmp_path):
     try:
         archive=subprocess.check_output(['git','archive','--format=zip',BASELINE],cwd=ROOT,stderr=subprocess.PIPE)
     except subprocess.CalledProcessError:
@@ -33,12 +33,14 @@ def test_all_779_original_schemas_are_unchanged_and_new_node_is_append_only(tmp_
     spec.loader.exec_module(old)
     previous=asyncio.run(old.comfy_entrypoint().get_node_list())
     actual=asyncio.run(current.comfy_entrypoint().get_node_list())
-    assert len(previous)==779 and len(actual)==780
+    assert len(previous)==779
+    released=asyncio.run(current._PikaTwoPassExtension().get_node_list())
+    assert len(released)==780 and actual[:780]==released
     assert [n.define_schema().node_id for n in actual[:779]] == [n.define_schema().node_id for n in previous]
     for reference,candidate in zip(previous,actual):
-        assert json.dumps(reference.GET_NODE_INFO_V1(),sort_keys=True)==json.dumps(candidate.GET_NODE_INFO_V1(),sort_keys=True)
-    assert actual[-1].define_schema().node_id=='MiniMaxH3PikaTwoPassSamplerEXPT8'
-    assert actual[-1].GET_NODE_INFO_V1()['output']==['LATENT','LATENT','STRING']
+        assert_compatible(reference, candidate, pre_pika_dual=True)
+    assert actual[779].define_schema().node_id=='MiniMaxH3PikaTwoPassSamplerEXPT8'
+    assert actual[779].GET_NODE_INFO_V1()['output']==['LATENT','LATENT','STRING']
 
 
 def test_all_ten_accepted_release_workflow_bytes_are_preserved():

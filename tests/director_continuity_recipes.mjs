@@ -1,6 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {directorServiceBase, directorViewEndpoint} from '../web/director/session.mjs';
 import {continuityRecipe, fillContinuityRecipeForm} from '../web/director/continuity_recipes.mjs';
+
+test('Director assets and video URLs stay under the mounted Core API', () => {
+    for (const prefix of ['', '/api', '/studio/a-2', '/studio/a-2/api']) {
+        const root = 'https://example.invalid' + prefix;
+        const base = root + '/minimax_h3_t8/director/';
+        for (const relative of ['ui?project_id=abc#edit', 'session.mjs?v=2', 'ui-modules/session.mjs']) {
+            assert.equal(directorServiceBase(base + relative).href, base);
+            assert.equal(directorViewEndpoint(base + relative).href, root + '/view');
+        }
+    }
+    const ext = 'https://example.invalid/sub/path/extensions/custom-folder/director/index.html';
+    assert.equal(directorServiceBase(ext).href, 'https://example.invalid/sub/path/api/minimax_h3_t8/director/');
+    assert.equal(directorViewEndpoint(ext).href, 'https://example.invalid/sub/path/api/view');
+    assert.equal(directorViewEndpoint('https://example.invalid/index.html').pathname, '/view');
+});
 
 const fields = () => Object.fromEntries(['name', 'text', 'scope', 'parameter_schema', 'parameters'].map(key => [key, {value: key.includes('parameter') ? '{}' : ''}]));
 for (const id of ['continuity', 'offscreen']) {

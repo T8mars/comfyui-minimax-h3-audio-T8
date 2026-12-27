@@ -276,3 +276,43 @@ def test_reopen_while_old_frame_pending_does_not_block_new_preview(caption_page)
         pending[0].abort()
     expect(page.locator("[data-mask-position]")).to_contain_text("第 0 帧")
     assert "未读取" not in page.locator("[data-mask-status]").inner_text()
+    assert page.locator("[data-mask-image]").evaluate("e=>e.complete && e.naturalWidth>0")
+
+
+def test_mask_preview_failure_stops_loading_and_allows_same_frame_retry(caption_page):
+    page, _, store, _ = caption_page
+    connect(page, store)
+    canvas = page.locator("[data-mask-canvas]")
+    retry = page.locator("[data-mask-retry]")
+    image = page.locator("[data-mask-image]")
+    canvas.click()
+    original = alpha(page)
+    assert original > 0
+
+    def broken_png(route):
+        parts = urlsplit(route.request.url).path.split("/")
+        parts = parts[parts.index("films") + 1:]
+        result = masks.preview_frame(store, parts[0], parts[1], int(parts[3]), int(parts[4]))
+        route.fulfill(json={**result, "data_url": "data:image/png;base64,AAAA"})
+
+    page.route("**/films/*/*/mask-frames/*/1", broken_png, times=1)
+    page.route("**/films/*/*/mask-frames/*/1", lambda route: route.abort("failed"), times=1)
+    page.locator("[data-mask-next]").click()
+    expect(retry).to_be_visible()
+    expect(canvas).to_have_attribute("aria-busy", "false")
+    expect(page.locator("[data-mask-status]")).to_contain_text("源帧未读取")
+    assert image.get_attribute("src") is None
+    canvas.click()
+    assert alpha(page) == 0  # No painting over a blank frame or stale preview.
+    retry.click()
+    expect(page.locator("[data-mask-status]")).to_contain_text("解码失败")
+    expect(retry).to_be_visible()
+    retry.click()
+    expect(canvas).to_have_attribute("aria-busy", "false")
+    expect(retry).not_to_be_visible()
+    expect(page.locator("[data-mask-position]")).to_contain_text("第 1 帧")
+    expect(page.locator("[data-mask-status]")).not_to_contain_text("未读取")
+    assert image.evaluate("e=>e.complete && e.naturalWidth>0")
+    page.locator("[data-mask-prev]").click()
+    expect(canvas).to_have_attribute("aria-busy", "false")
+    assert alpha(page) == original

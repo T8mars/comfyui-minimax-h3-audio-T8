@@ -3,13 +3,15 @@ import json
 
 import pytest
 
+from legacy_v2_frontend import expand_reviewed_defaults
 from tools import build_formal_rf_split_workflows as formal
 
 
 @pytest.mark.parametrize("path", sorted(formal.generated()))
 def test_s29_public_graph_matches_builder_and_separates_rf_stages(path):
     graph = formal.generated()[path]
-    assert json.loads(path.read_text(encoding="utf8")) == graph
+    saved = json.loads(path.read_text(encoding="utf8"))
+    assert expand_reviewed_defaults(saved, formal.rf.manual.load_info()) == graph
     kinds = [node["type"] for node in graph["nodes"]]
     assert kinds.count("MiniMaxH3RFRestartStageSetupEXPT8") == 1
     if "resume_effects" in path.name:

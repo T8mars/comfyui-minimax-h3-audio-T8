@@ -97,7 +97,7 @@ def test_registration_preserves_entire_577_prefix_and_appends_only_two_policy_no
     policy_prefix = previous + nodes.NODES
     assert len(previous) == 577 and len(policy_prefix) == 579
     assert actual[:579] == policy_prefix
-    assert actual[579:] == h3_audio_t8_pkg._face_source_node_classes
-    assert [node.define_schema().node_id for node in actual[579:]] == [
+    assert actual[579:581] == h3_audio_t8_pkg._face_source_node_classes
+    assert [node.define_schema().node_id for node in actual[579:581]] == [
         "MiniMaxH3MultiFaceSourceSaveEXPT8", "MiniMaxH3MultiFaceSourceLoadEXPT8"]
     assert len(actual) == len({node.define_schema().node_id for node in actual})

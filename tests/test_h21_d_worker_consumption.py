@@ -202,11 +202,12 @@ def scenario(monkeypatch, tmp_path, *, nonuniform, cancel=False, use_bootstrap=F
         return adapter.RequestObservation(selected, selected_id, deps=deps, assets=assets)
 
     def end(state, frame, returned, aborted):
-        report = state.finish(frame, aborted=aborted)
+        report = state.finish(frame, aborted=aborted, returned=returned)
         report["execute_return_is_None"] = returned is None
         observed.append(report)
 
-    router = router_module.OwnedWorkerRouter(main.prompt_worker, execution.PromptExecutor.execute,
+    router = router_module.OwnedWorkerRouter(main.prompt_worker,
+        router_module.OwnedWorkerRouter.core_request(main.prompt_worker, execution.PromptExecutor),
         begin=begin, observe=lambda state, frame, event, value: state.event(frame, event, value), end=end)
     jobs, graphs = [], []
     for ordinal, mode in enumerate(("baseline", "observed", "next_plain")):
@@ -278,13 +279,13 @@ def scenario(monkeypatch, tmp_path, *, nonuniform, cancel=False, use_bootstrap=F
     report = observed[0]
     (tmp_path / "actual-worker-report.json").write_text(json.dumps(report, indent=2), encoding="utf8")
     if use_bootstrap:
-        assert report["actual_request_return_value_is_None"] is True
+        assert report["actual_request_return_value_is_None"] is (not hasattr(execution, "PromptRun"))
         assert report["actual_owned_worker_router"]["diagnostics"] == []
         assert report["actual_owned_worker_router"]["worker_ident"] == report["request_thread_ident"]
         assert report["actual_owned_worker_router"]["future_default_restored"] is True
         assert report["actual_process_PID"] == os.getpid()
     else:
-        assert report["execute_return_is_None"] is True
+        assert report["execute_return_is_None"] is (not hasattr(execution, "PromptRun"))
     assert report["actual_Core_executor_success_observed"] is (not cancel)
     assert report["actual_sampler_completion_or_trained_GPU_qualified"] is False
     assert report["diagnostics"] == []

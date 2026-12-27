@@ -27,6 +27,21 @@ TIMELINE_UI_SHA256 = "e36410f57e0f36ae07c245889b99a6a16cf3b1e64f077441fcd50fb97d
 SPEECH_MIGRATION_SHA256 = "046b6411958e39c9888cde8139606ed55083f3d10f0eb85d310bd862df186bd9"
 MARKDOWN_MIGRATION_SHA256 = "77c849843926d9481da1576e178dc8ea66a1aa9e29d69456849b844ab01e3ce3"
 VHS_MIGRATION_SHA256 = "d015a6aa993b1c541af68961eb06eb292d22eddcc10333cfb8e276e2b12b3ef9"
+# Only these two reviewed UI revisions preserve the existing inert DOM
+# widget names and serialize:false contract. Keep all value and order checks.
+PANEL_SUCCESSORS = {
+    ("web/readable_audio.js", "20e8099690cc9f69a517daffa7bd664535ac27ebea205598eae351a281d8b15f"):
+        "7ab8764b708eb7f5fb1b58d549cba90ddf6b609e0cc4f513c3a1a7167c43a626",
+    ("web/taeh3_preview.js", "e1d97a2b01c4bf0e9ae184bca143d13bddcd42aff406927efcfd1d4339ef3ecc"):
+        "d06fbd82b30f24c6b643c276c5bbd930616c3d93ddfb1c38f66a8b81d949250f",
+}
+
+
+def _reviewed_panel(path, original):
+    actual = _sha(ROOT / path)
+    return actual == original or actual == PANEL_SUCCESSORS.get((path, original))
+
+
 READABLE_AUDIO_SHA256 = "20e8099690cc9f69a517daffa7bd664535ac27ebea205598eae351a281d8b15f"
 M0_WIDGET_SLOTS_SHA256 = "b20ee9b771a218e4e17cfc44598dd01ae1ac5729fe3844c0595e3305b2db6d14"
 LANPAINT_INFO_SHA256 = "c6a60f29ca4f29b864063e05013ab256e8e7b6911fd600f2352ddc161a8e6740"
@@ -565,7 +580,7 @@ def schema_default_appends(original: dict, saved: dict, current_nodes: dict) -> 
                             and not options.get("forceInput", False)):
                         fields.append(name)
             named = new.get("widgets_values_named") or {}
-            if (_sha(ROOT / source) != source_sha256 or len(old_values) != len(fields)
+            if (not _reviewed_panel(source, source_sha256) or len(old_values) != len(fields)
                     or list(named) != [*fields, panel]
                     or len(new_values) != len(old_values) + 1
                     or not all(_same_json_default(a, b) for a, b in zip(
@@ -578,7 +593,7 @@ def schema_default_appends(original: dict, saved: dict, current_nodes: dict) -> 
             required = info["input_order"].get("required", [])
             optional = info["input_order"].get("optional", [])
             named = new.get("widgets_values_named") or {}
-            if (_sha(ROOT / "web/readable_audio.js") != READABLE_AUDIO_SHA256
+            if (not _reviewed_panel("web/readable_audio.js", READABLE_AUDIO_SHA256)
                     or optional or len(old_values) != len(required)
                     or list(named) != [*required, "t8_readable_report"]
                     or len(new_values) != len(old_values) + 1

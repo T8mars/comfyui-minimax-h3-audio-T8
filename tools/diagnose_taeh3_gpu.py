@@ -90,8 +90,10 @@ def main():
                 check = await execution.validate_prompt(str(uuid.uuid4()), graph, None)
                 assert check[0] and not check[3] and set(check[2]) == {'16', '17'}, str(check)
                 executor = execution.PromptExecutor(Server(), cache_args={'ram': 16., 'ram_inactive': 16., 'lru': 0})
-                await executor.execute_async(graph, str(uuid.uuid4()), {'client_id': 'owned-diagnostic'}, ['9', '10', '17'])
-                assert executor.success, str(executor.status_messages)
+                prompt_run = await executor.execute_async(graph, str(uuid.uuid4()), {'client_id': 'owned-diagnostic'}, ['9', '10', '17'])
+                if prompt_run is None:  # Older Core records the result on its executor.
+                    prompt_run = executor
+                assert prompt_run.success, str(prompt_run.status_messages)
                 settings = {}
                 for key, value in graph['11']['inputs'].items():
                     if isinstance(value, list):

@@ -112,7 +112,7 @@ def _graph():
 def test_core_v1_two_segment_high_only_edit_cache_and_cancel(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3]))
     import comfy.model_management
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
 
     for cls in (*SOURCE_NODES, *STAGE_NODES, TinyChunkedSource,
@@ -138,7 +138,7 @@ def test_core_v1_two_segment_high_only_edit_cache_and_cancel(monkeypatch):
     monkeypatch.setattr(old, "_spatial_resample", fake_spatial)
     server = SimpleNamespace(client_id=None, last_node_id=None, sockets_metadata={},
                              send_sync=lambda *args, **kwargs: None)
-    executor = execution.PromptExecutor(
+    executor = SyncPromptExecutor(
         server, cache_args={"ram": 0., "ram_inactive": 0.},
         asset_manager=SimpleNamespace(enabled=False),
     )

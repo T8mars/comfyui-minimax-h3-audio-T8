@@ -483,6 +483,13 @@ def _normal_qk(attn, q, k, rope, x):
         )
     q = q.view(1, rows, attn.heads, attn.head_dim)
     k = k.view(1, rows, attn.heads, attn.head_dim)
+    if comfy.model_management.in_training and "eager" in _NATIVE_ATTN.__code__.co_names:
+        # Core's training API now applies the modules' weight casts/patches.
+        with attn.q_norm.cast_weight(q) as (qw, _), attn.k_norm.cast_weight(k) as (kw, _):
+            q, k = core.eager.rms_rope_split_half(
+                q, k, rope, qw, kw, epsilon=attn.q_norm.eps, rot_dim=rope.shape[-3] * 2
+            )
+        return q[0], k[0]
     qw = comfy.model_management.cast_to(attn.q_norm.weight, device=x.device)
     kw = comfy.model_management.cast_to(attn.k_norm.weight, device=x.device)
     if comfy.model_management.in_training:
@@ -499,8 +506,10 @@ def _normal_qk(attn, q, k, rope, x):
 def _native_rope_owner(rope):
     if rope is None:
         return True
-    kitchen = getattr(comfy.quant_ops, "ck", None)
-    name = "rms_rope_split_half" if comfy.model_management.in_training else "rms_rope_split_half_"
+    training = comfy.model_management.in_training
+    kitchen = (getattr(core, "eager", None) if training and "eager" in _NATIVE_ATTN.__code__.co_names
+               else getattr(comfy.quant_ops, "ck", None))
+    name = "rms_rope_split_half" if training else "rms_rope_split_half_"
     # A legal public helper may couple sequence rows. Keep its original full
     # call instead of changing it into one invocation per projection chunk.
     return kitchen is not None and _source_exact(getattr(kitchen, name, None), kitchen, name)

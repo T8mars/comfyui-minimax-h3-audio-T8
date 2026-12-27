@@ -2,14 +2,16 @@
 
 from copy import deepcopy
 from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler
 import json
 from pathlib import Path
 import re
 from threading import Thread
+from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
+from director_static_server import DirectorStaticServer
 from h3_audio_t8_pkg.director_project import compile_project
 from test_director_radar_routes import radar_routes as _radar_fixture, dispatch
 
@@ -55,7 +57,8 @@ def test_new_template_real_button_explicit_candidate_save_reopen_and_original_pr
             if not before:
                 before.append(deepcopy(body["project"]))
             if self.path.endswith("/radar/operate"):
-                status, value = dispatch(handlers[self.path], body)
+                assert self.path == "/api/minimax_h3_t8/director/radar/operate"
+                status, value = dispatch(handlers[self.path.removeprefix("/api")], body)
                 return self.reply(value, status)
             if "/projects/" in self.path:
                 value = store.save(body["project"], body["expected_revision"])
@@ -63,7 +66,7 @@ def test_new_template_real_button_explicit_candidate_save_reopen_and_original_pr
                 return self.reply(value)
             raise AssertionError("Unexpected side effect or generation: " + self.path)
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=str(ROOT / "web/director")))
+    server = DirectorStaticServer(("127.0.0.1", 0), partial(Handler, directory=str(ROOT / "web/director")))
     Thread(target=server.serve_forever, daemon=True).start()
     try:
         with sync_playwright() as playwright:
@@ -123,7 +126,9 @@ def test_new_template_real_button_explicit_candidate_save_reopen_and_original_pr
             updated()
             expect(page.locator("[data-radar-candidate-state]")).to_contain_text("已回退")
             assert errors == []
-            assert not any("/generate" in path or "/batches" in path or "/prompt" in path for _, path in requests)
+            # Static /prompt_batch*.mjs assets are not prompt submissions.
+            assert not any({"generate", "batches", "prompt"} & set(urlsplit(path).path.split("/"))
+                           for _, path in requests), requests
             browser.close()
     finally:
         server.shutdown()

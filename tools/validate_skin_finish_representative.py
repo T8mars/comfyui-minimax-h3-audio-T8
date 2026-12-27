@@ -19,17 +19,9 @@ import torch
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_NAME = "h3_audio_t8_skin_validation"
-DEFAULT_SOURCE = next(
-    (
-        ROOT
-        / "artifacts"
-        / "human-face-0p6mp-clipproj-runtime-v1"
-        / "clipproj_4b"
-    ).rglob("*_00001-audio.mp4")
-)
 DEFAULT_OUTPUT = ROOT / "artifacts" / "skin-finish-p0-representative-20260824"
-COMFY_ROOT = ROOT.parents[1]
-INSTALL_ROOT = ROOT.parents[2]
+COMFY_ROOT = ROOT.parent.parent
+INSTALL_ROOT = COMFY_ROOT.parent
 FFMPEG = INSTALL_ROOT / "ffmpeg" / "bin" / "ffmpeg.exe"
 FFPROBE = INSTALL_ROOT / "ffmpeg" / "bin" / "ffprobe.exe"
 MODELS = COMFY_ROOT / "models"
@@ -239,9 +231,16 @@ def _contact_sheet(source, candidate, used_mask, output: Path):
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--source", type=Path, default=DEFAULT_SOURCE)
+    parser.add_argument("--source", type=Path, help="Source video; defaults to the local 4B validation clip when present")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     args = parser.parse_args()
+    # A clean checkout does not ship the private validation take. Imports,
+    # --help and a caller's explicit --source must not depend on that directory.
+    if args.source is None:
+        sample = ROOT / "artifacts" / "human-face-0p6mp-clipproj-runtime-v1" / "clipproj_4b"
+        args.source = next(sample.rglob("*_00001-audio.mp4"), None)
+    if args.source is None or not args.source.is_file():
+        parser.error("Source video not found. Provide an existing file with --source.")
     source_path = args.source.resolve()
     output_root = args.output.resolve()
     output_root.mkdir(parents=True, exist_ok=True)

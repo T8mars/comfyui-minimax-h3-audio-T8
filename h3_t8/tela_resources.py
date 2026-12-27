@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import count
 import os
 import sys
 import threading
@@ -80,6 +81,11 @@ def snapshot():
     return out
 
 
+# Websocket scheduling can reorder notifications from worker threads.
+# Process-local only: no project/session data or client identifier in this counter.
+_event_sequence = count()
+
+
 def _sender():
     try:
         from comfy_execution.utils import get_executing_context
@@ -91,7 +97,9 @@ def _sender():
         sid = srv.client_id
         ids = {"prompt_id": str(ctx.prompt_id), "node_id": str(ctx.node_id)}
         if all(1 <= len(v) <= 128 for v in ids.values()):
-            return lambda data: srv.send_sync("t8.tela.resources", {**ids, **data}, sid)
+            return lambda data: srv.send_sync(
+                "t8.tela.resources", {**ids, **data, "sequence": next(_event_sequence)}, sid,
+            )
     except Exception:
         pass
     return None
@@ -165,6 +173,8 @@ class Session:
             dev = _device()
             if dev is None or (self.backend == "tela_service" and not _same_host_gpu()):
                 self.report["cleanup"] = "no_matching_device"
+                if force:
+                    self.warnings.append("无法确认 Tela 与 ComfyUI 使用同一张显卡，未执行主动卸载。")
                 return data
             from comfy import model_management as mm
             self._emit("reclaim", data)
@@ -182,6 +192,8 @@ class Session:
             self.report["cleanup"] = "unavailable"
             self.warnings.append("当前 ComfyUI 无法按设备回收显存；依照可测余量继续。")
             data = snapshot()
+        if free is not None and "vram_free_mb" not in data:
+            self.warnings.append("回收后无法复测显存；不使用过期读数调整本次预算。")
         self.report["after_cleanup"] = data
         return data
 
@@ -225,6 +237,11 @@ class Session:
                 arg for flag, amount in (("--vram-budget", p.vram_mb), ("--ram-budget", p.ram_mb))
                 if amount for arg in (flag, f"{amount}mb")]
             self.warnings.append("常驻服务仅在启动时设置 --vram-budget / --ram-budget；未将预算发送给运行中的服务。")
-        data = self._prepare(p.reserve_mb + (0 if warm else 8192))
-        self._emit("warm" if warm else "starting", data)
+        # The service can be shared. Queueing behind another render should not
+        # evict local Comfy models based on the other job's transient peak.
+        busy = any(type(state.get(k)) is int and state[k] > 0
+                   for k in ("jobs_queued", "jobs_in_progress"))
+        self.report["service_busy"] = busy
+        data = self._prepare(p.reserve_mb + (0 if warm else 8192), keep=busy)
+        self._emit("queued" if busy else "warm" if warm else "starting", data)
         self.next_sample = time.monotonic() + 1.

@@ -27,6 +27,23 @@ def assert_gone(receipt):
     assert not any(psutil.pid_exists(pid) for pid in pids)
 
 
+def test_exited_root_is_not_mistaken_for_orphan_on_delayed_job_accounting(monkeypatch):
+    actual = WindowsJob.active
+    polls = []
+
+    def lagged_active(job):
+        active = actual(job)
+        polls.append(active)
+        # The process handle has signalled but the job notification is one tick behind.
+        return 1 if len(polls) == 1 else active
+
+    monkeypatch.setattr(WindowsJob, "active", lagged_active)
+    receipt = run_isolated(TASK, ["complete"], timeout=10)
+    assert len(polls) >= 2 and receipt["status"] == "complete"
+    assert "OWNED_TASK_COMPLETE" in receipt["stdout_tail"]
+    assert_gone(receipt)
+
+
 def test_normal_task_is_owned_before_execution():
     receipt = run_isolated(TASK, ['complete'], timeout=10)
     assert receipt['status'] == 'complete' and receipt['job_assigned_before_task']

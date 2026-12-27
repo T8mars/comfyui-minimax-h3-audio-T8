@@ -15,7 +15,9 @@ from test_h21_projection_chunks import block, block_inputs, run_block
 def test_actual_foreign_row_coupled_RoPE_keeps_full_native_call(monkeypatch, training):
     monkeypatch.setattr(mm, "in_training", training)
     monkeypatch.setattr(native, "optimized_attention", attention.attention_pytorch)
-    kitchen = comfy.quant_ops.ck
+    # Patch the helper actually used by the installed Core, on both APIs.
+    kitchen = (native.eager if training and "eager" in native.Attention.forward.__code__.co_names
+               else comfy.quant_ops.ck)
     name = "rms_rope_split_half" if training else "rms_rope_split_half_"
     original, calls = getattr(kitchen, name), []
 

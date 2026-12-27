@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+from legacy_v2_frontend import expand_reviewed_defaults
 from tools.build_radar_recipe_workflows import DESTINATION, FILES, graph_for, load_info, build_candidate
 
 
@@ -10,11 +11,13 @@ from tools.build_radar_recipe_workflows import DESTINATION, FILES, graph_for, lo
 def test_public_recipe_files_preserve_execution_types_inputs_and_roundtrip(variant):
     graph = graph_for(variant)
     workflow = json.loads((DESTINATION / FILES[variant]).read_text(encoding='utf8'))
-    expected, rebuilt, report = build_candidate(variant, load_info())
+    info = load_info()
+    expected, rebuilt, report = build_candidate(variant, info)
     assert expected == graph
     assert report['nodes'] == len(graph)
     # Generated workflow identity can vary; all execution nodes/edges/widgets
     # and explicit notes are exact and independent of UUID metadata.
+    workflow = expand_reviewed_defaults(workflow, info)
     assert workflow['nodes'] == rebuilt['nodes'] and workflow['links'] == rebuilt['links']
     assert workflow['extra']['t8_radar_recipe']['human_quality_accepted'] is False
     assert workflow['extra']['t8_radar_recipe']['public_inputs_are_placeholders'] is True

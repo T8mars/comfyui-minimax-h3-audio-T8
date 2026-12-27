@@ -29,7 +29,8 @@ def test_full_master_is_real_dependency_after_required_final_rgb_audio(info):
     assert nodes[1]["type"] == SAFE
     assert [(v["name"], v["link"]) for v in nodes[1]["inputs"][:2]] == [("images", None), ("audio", None)]
     assert [v["name"] for v in nodes[1]["inputs"]] == ["images", "audio"]
-    assert nodes[1]["widgets_values"] == ["MiniMaxH3/Radar/master", 18]
+    assert nodes[1]["widgets_values"] == ["MiniMaxH3/Radar/master", 18, False, "legacy"]
+    assert nodes[1]["widgets_values"][2] is False
     assert prompt["2"]["inputs"]["video"] == ["1", 0]
     assert prompt["4"]["inputs"]["master_video"] == ["1", 0]
     assert prompt["4"]["inputs"]["processed_frames"] == ["3", 0]

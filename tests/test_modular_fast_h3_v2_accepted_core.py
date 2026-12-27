@@ -133,7 +133,7 @@ def _decoded_delivery_hashes(path):
 
 def test_real_core_executes_accepted_second_low_then_high(accepted, monkeypatch, tmp_path, request):  # noqa: F811
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3]))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
     from comfy_extras.nodes_custom_sampler import BasicGuider, RandomNoise
     from comfy_extras.nodes_preview_any import PreviewAny
@@ -194,7 +194,7 @@ def test_real_core_executes_accepted_second_low_then_high(accepted, monkeypatch,
     torch.set_num_threads(1)
     server = SimpleNamespace(client_id=None, last_node_id=None, sockets_metadata={},
                              send_sync=lambda *args, **kwargs: None)
-    executor = execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+    executor = SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                         asset_manager=SimpleNamespace(enabled=False))
     graph = tiny_graph(accepted)
     executor.execute(deepcopy(graph), "accepted-v2-second-cpu", execute_outputs=["16", "45", "46", "50", "51", "80"])
@@ -210,7 +210,7 @@ def test_real_core_executes_accepted_second_low_then_high(accepted, monkeypatch,
     frozen["60"]["inputs"].update(artifact_path=low_manifest.relative_to(tmp_path).as_posix(),
                                   artifact_sha256=file_sha(low_manifest))
     stages.clear()
-    fresh = execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+    fresh = SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                      asset_manager=SimpleNamespace(enabled=False))
     fresh.execute(deepcopy(frozen), "accepted-v2-second-frozen-cpu", execute_outputs=["16", "46", "51", "80"])
     assert fresh.success, fresh.status_messages
@@ -223,7 +223,7 @@ def test_real_core_executes_accepted_second_low_then_high(accepted, monkeypatch,
     damaged = deepcopy(frozen)
     damaged["60"]["inputs"]["artifact_sha256"] = "0" * 64
     stages.clear()
-    rejected = execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+    rejected = SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                         asset_manager=SimpleNamespace(enabled=False))
     rejected.execute(damaged, "accepted-v2-second-wrong-sha-cpu", execute_outputs=["46"])
     assert not rejected.success and stages == []
@@ -237,7 +237,7 @@ def test_real_core_executes_accepted_second_low_then_high(accepted, monkeypatch,
     monkeypatch.setattr(current_attest, "stage_model_identity", fake_identity)
     monkeypatch.setattr(current_attest, "_raw_model_from_stage", fake_identity)
     auditable = tiny_graph(accepted, with_stage_attestation=True)
-    stage_run = execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+    stage_run = SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                          asset_manager=SimpleNamespace(enabled=False))
     stage_run.execute(deepcopy(auditable), "accepted-v2-second-stage-audit-cpu",
                       execute_outputs=["86", "88"])
@@ -246,14 +246,14 @@ def test_real_core_executes_accepted_second_low_then_high(accepted, monkeypatch,
     monkeypatch.setattr(current_origin, "_component_identity", fake_identity)
     provenance = tiny_graph(accepted, with_stage_attestation=True,
                             with_condition_provenance=True)
-    proven = execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+    proven = SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                       asset_manager=SimpleNamespace(enabled=False))
     proven.execute(deepcopy(provenance), "accepted-v2-second-condition-origin-cpu",
                    execute_outputs=["86", "88"])
     assert proven.success, proven.status_messages
     fixed = tiny_graph(accepted, with_stage_attestation=True,
                        with_condition_provenance=True, with_old_fixed_window=True)
-    fixed_run = execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+    fixed_run = SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                          asset_manager=SimpleNamespace(enabled=False))
     fixed_run.execute(deepcopy(fixed), "accepted-v2-second-old-fixed-124-cpu",
                       execute_outputs=["16", "86", "88"])
@@ -278,7 +278,7 @@ def test_real_core_executes_accepted_second_low_then_high(accepted, monkeypatch,
     monkeypatch.setattr(current_job_nodes, "attest_current_handoff", observed_handoff)
     provenance = tiny_graph(accepted, with_stage_attestation=True,
                             with_condition_provenance=True, with_handoff_provenance=True)
-    handoff_run = execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+    handoff_run = SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                            asset_manager=SimpleNamespace(enabled=False))
     handoff_run.execute(deepcopy(provenance), "accepted-v2-second-handoff-origin-cpu",
                         execute_outputs=["93"])
@@ -292,7 +292,7 @@ def test_real_core_executes_accepted_second_low_then_high(accepted, monkeypatch,
     old_parent_job = tiny_graph(accepted, with_stage_attestation=True,
         with_condition_provenance=True, with_handoff_provenance=True,
         with_job_binding=True)
-    rejected_job = execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+    rejected_job = SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                             asset_manager=SimpleNamespace(enabled=False))
     rejected_job.execute(deepcopy(old_parent_job), "accepted-v2-different-current-job-cpu",
                          execute_outputs=["95"])
@@ -333,7 +333,7 @@ def test_real_core_executes_accepted_second_low_then_high(accepted, monkeypatch,
     matched_parent_job = tiny_graph(accepted, with_stage_attestation=True,
         with_condition_provenance=True, with_handoff_provenance=True,
         with_job_binding=True)
-    matched_run = execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+    matched_run = SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                            asset_manager=SimpleNamespace(enabled=False))
     matched_run.execute(deepcopy(matched_parent_job), "accepted-v2-matching-current-job-cpu",
                         execute_outputs=["95"])
@@ -348,7 +348,7 @@ def test_real_core_executes_accepted_second_low_then_high(accepted, monkeypatch,
         with_condition_provenance=True, with_handoff_provenance=True,
         with_job_binding=True, with_media_provenance=True,
         with_frozen_low_bundle=True)
-    bundle_run = execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+    bundle_run = SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                           asset_manager=SimpleNamespace(enabled=False))
     bundle_run.execute(deepcopy(bundled_full), "accepted-v2-second-current-low-bundle-cpu",
                        execute_outputs=["103"])
@@ -368,7 +368,7 @@ def test_real_core_executes_accepted_second_low_then_high(accepted, monkeypatch,
             artifact_path=selected_manifest.relative_to(tmp_path).as_posix(),
             artifact_sha256=file_sha(selected_manifest))
     stages.clear()
-    cold_run = execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+    cold_run = SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                         asset_manager=SimpleNamespace(enabled=False))
     cold_run.execute(deepcopy(bundled_cold), "accepted-v2-second-current-frozen-high-cpu",
                      execute_outputs=["95"])
@@ -389,7 +389,7 @@ def test_real_core_executes_accepted_second_low_then_high(accepted, monkeypatch,
     media_graph = tiny_graph(accepted, with_stage_attestation=True,
         with_condition_provenance=True, with_handoff_provenance=True,
         with_job_binding=True, with_media_provenance=True)
-    media_run = execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+    media_run = SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                          asset_manager=SimpleNamespace(enabled=False))
     media_run.execute(deepcopy(media_graph), "accepted-v2-matching-media-cpu",
                       execute_outputs=["16", "97"])
@@ -399,7 +399,7 @@ def test_real_core_executes_accepted_second_low_then_high(accepted, monkeypatch,
     native_graph = tiny_graph(accepted, with_stage_attestation=True,
         with_condition_provenance=True, with_handoff_provenance=True,
         with_job_binding=True)
-    native_run = execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+    native_run = SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                           asset_manager=SimpleNamespace(enabled=False))
     native_run.execute(deepcopy(native_graph), "accepted-v2-matching-native-trim-cpu",
                        execute_outputs=["16"])

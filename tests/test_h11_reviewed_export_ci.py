@@ -5,6 +5,8 @@ from pathlib import Path
 import re
 import unittest
 
+from reviewed_export_successor import reviewed_runtime_digest
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -49,7 +51,7 @@ class ReviewedH11Export(unittest.TestCase):
             if path in h14['prior_runtime_source_sha256']:
                 self.assertEqual(h14['prior_runtime_source_sha256'][path], digest, path)
                 digest = h14['runtime_source_sha256'][path]
-            self.assertEqual(sha(path), digest, path)
+            self.assertEqual(sha(path), reviewed_runtime_digest(path, digest), path)
         for name in ('meta.json','features.json'):
             info = read(name)['h11_native_extensions_local']
             self.assertEqual(info['human_feedback_revision'], 7)
@@ -63,7 +65,7 @@ class ReviewedH11Export(unittest.TestCase):
         self.assertEqual(len(nodes), len(set(nodes)))
         self.assertEqual(nodes[720:733], read('meta.json')['h11_native_extensions_local']['new_nodes'])
         self.assertEqual(nodes[733:735], read('meta.json')['h13_audio_first_hybrid_local']['new_nodes'])
-        self.assertEqual(nodes[735:], h14['new_nodes'])
+        self.assertEqual(nodes[735:737], h14['new_nodes'])
         historical = read('tests/fixtures/h09_reviewed_sampling_1_98.json')
         self.assertIn('prior_runtime_file_sha256_before_H11_observation', historical)
         self.assertEqual(len(historical['runtime_file_sha256']),

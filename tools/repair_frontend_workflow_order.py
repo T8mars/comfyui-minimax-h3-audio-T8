@@ -4,8 +4,10 @@ from __future__ import annotations
 import argparse
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
 import shutil
+import tempfile
 from typing import Any
 import urllib.request
 
@@ -231,7 +233,9 @@ def node_needs_repair(node: dict[str, Any], info: dict[str, Any]) -> bool:
     saved_names = [str(item.get("name", "")) for item in saved_inputs]
     entries, unknown = canonical_entries(info, saved_names)
     if unknown:
-        return False
+        # The known class may have been saved by a newer extension. Do
+        # not let downstream normalization strip its unrecognized sockets.
+        return True
     if any(
         "widget" in item and item.get("link") is None
         for item in saved_inputs
@@ -274,7 +278,37 @@ def repair_node(
     if unknown:
         raise ValueError("unknown saved input(s): " + ", ".join(unknown))
     saved_by_name = {str(item.get("name", "")): item for item in saved_inputs}
-    widget_groups = _decode_saved_widgets(node, entries)
+    if len(saved_by_name) != len(saved_names):
+        raise ValueError("duplicate saved input name")
+    # Native canvases may serialize only the linked widgets as sockets.
+    # Their widgets_values still follows the complete schema, not that
+    # subset: the first value can be prompt, not the linked width.
+    # Only a displaced, explicitly named widget list needs decoding here.
+    # API conversion (force=True) supplies its own partial named values.
+    widgets = [item for item in saved_inputs if "widget" in item]
+    if any(not isinstance(item["widget"], dict) or item["widget"].get("name") != item["name"]
+           for item in widgets):
+        raise ValueError("saved widget and socket names disagree")
+    ordered = [(name, optional) for name, spec, optional in entries if _is_widget_spec(spec)]
+    prefix = [name for name, _ in ordered[:len(widgets)]]
+    values = node.get("widgets_values")
+    keep_positions = (
+        not force and bool(widgets) and isinstance(values, list)
+        and (all(item.get("link") is not None for item in widgets)
+             or ([item["name"] for item in widgets] == prefix
+                 and all(optional for _, optional in ordered[len(widgets):])))
+    )
+    if keep_positions:
+        if len(values) < sum(item.get("link") is None for item in widgets):
+            raise ValueError("serialized widget values end before all unlinked widgets")
+        # Earlier frontend builds saved a trailing null for the Director
+        # launch button. Do not discard it or invent an extra socket.
+        expected = _expected_widget_count(entries)
+        button = (node.get("type") == "MiniMaxH3DirectorProjectT8"
+                  and len(values) == expected + 1 and values[-1] is None)
+        if len(values) > expected and not button:
+            raise ValueError("too many positional values for the saved widget schema")
+    widget_groups = {} if keep_positions else _decode_saved_widgets(node, entries)
     new_inputs: list[dict[str, Any]] = []
     new_widgets: list[Any] = []
     for name, spec, optional in entries:
@@ -296,7 +330,8 @@ def repair_node(
                 item.setdefault("shape", 7)
         new_inputs.append(item)
     node["inputs"] = new_inputs
-    node["widgets_values"] = new_widgets
+    if not keep_positions:
+        node["widgets_values"] = new_widgets
     return True
 
 
@@ -310,6 +345,7 @@ def repair_workflow(
     repaired: list[str] = []
     repaired_ids: set[int] = set()
     skipped: list[str] = []
+    skipped_ids: set[int] = set()
     for node in nodes.values():
         node_type = str(node.get("type", ""))
         info = object_info.get(node_type)
@@ -320,6 +356,7 @@ def repair_workflow(
                 repaired.append(f"{node['id']}:{node_type}")
                 repaired_ids.add(node["id"])
         except ValueError as error:
+            skipped_ids.add(node["id"])
             skipped.append(f"{node['id']}:{node_type}: {error}")
     link_slots: dict[tuple[int, int], tuple[int, str]] = {}
     for node_id, node in nodes.items():
@@ -333,7 +370,10 @@ def repair_workflow(
         key = (link[3], link[0])
         if key in link_slots:
             link[4], link[5] = link_slots[key]
-    normalized = normalize_native_widget_inputs(workflow)
+    normalized = normalize_native_widget_inputs({
+        "nodes": [node for node_id, node in nodes.items() if node_id not in skipped_ids],
+        "links": workflow.get("links", []),
+    })
     for item in normalized["normalized"]:
         if item not in repaired:
             repaired.append(item)
@@ -355,6 +395,32 @@ def _iter_workflows(paths: list[Path]) -> list[Path]:
     return files
 
 
+def _replace_workflow(path: Path, source: bytes, updated: bytes, backup: Path | None) -> None:
+    """Never truncate a user's workflow or replace an earlier backup."""
+    target = path.resolve(strict=True)
+    if backup is not None:
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        with backup.open("xb") as stream:
+            stream.write(source)
+            stream.flush()
+            os.fsync(stream.fileno())
+        shutil.copystat(target, backup)
+    staged = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=target.parent, suffix=".tmp", delete=False) as stream:
+            staged = Path(stream.name)
+            stream.write(updated)
+            stream.flush()
+            os.fsync(stream.fileno())
+        shutil.copymode(target, staged)
+        if path.resolve(strict=True) != target or target.read_bytes() != source:
+            raise RuntimeError(f"Workflow changed during repair; not replacing {path}")
+        os.replace(staged, target)
+    finally:
+        if staged is not None:
+            staged.unlink(missing_ok=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Repair positional ComfyUI widget values and target slots from object_info."
@@ -368,27 +434,25 @@ def main() -> int:
     changed = 0
     skipped: list[str] = []
     for path in _iter_workflows(args.paths):
-        workflow = json.loads(path.read_text(encoding="utf-8"))
+        source = path.read_bytes()
+        workflow = json.loads(source)
         if not isinstance(workflow, dict) or not isinstance(workflow.get("nodes"), list):
             continue
         original = deepcopy(workflow)
         result = repair_workflow(workflow, object_info)
         if result["skipped"]:
             skipped.extend(f"{path}: {item}" for item in result["skipped"])
+            # Never persist a partly repaired graph with ambiguous inputs.
+            continue
         if workflow == original:
             continue
         changed += 1
         print(f"{path}: repaired {len(result['repaired'])} node(s)")
         if not args.write:
             continue
-        if args.backup_dir is not None:
-            destination = args.backup_dir / path.parent.name / path.name
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(path, destination)
-        path.write_text(
-            json.dumps(workflow, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
+        destination = args.backup_dir / path.parent.name / path.name if args.backup_dir else None
+        updated = (json.dumps(workflow, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        _replace_workflow(path, source, updated, destination)
     print(json.dumps({"changed_files": changed, "skipped": skipped}, ensure_ascii=False))
     return 1 if skipped else 0
 

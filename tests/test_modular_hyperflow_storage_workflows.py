@@ -49,7 +49,9 @@ def test_all_422_prior_schemas_remain_exact_except_reviewed_named_deltas(info):
     root = Path(__file__).resolve().parents[1]
     baseline = json.loads((root / "artifacts/development/modular-sampling-m3-hyperflow-storage-20260923/before-registration.json").read_text(encoding="utf-8"))
     assert len(baseline["nodes"]) == 422
-    assert_reviewed_legacy_schemas(baseline["nodes"], info)
+    assert_reviewed_legacy_schemas(
+        baseline["nodes"], info, review_missing_files=True, review_installed=True,
+    )
 
 
 def test_four_public_nodes_really_save_load_and_detect_mutation(tmp_path, monkeypatch):
@@ -77,7 +79,7 @@ def test_four_public_nodes_really_save_load_and_detect_mutation(tmp_path, monkey
 @pytest.mark.parametrize("kind", ["head", "tail"])
 def test_actual_core_frozen_load_cache_checks_current_file(tmp_path, monkeypatch, kind):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3]))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
     monkeypatch.setattr(stored, "_store_root", lambda: tmp_path)
     low, high, source, positive = inputs(monkeypatch)
@@ -107,7 +109,7 @@ def test_actual_core_frozen_load_cache_checks_current_file(tmp_path, monkeypatch
     for cls in (*public.NODES, *stored.NODES, TinyHyperBase, SyntheticHyperLoader, TinyCondition, HyperResultSink):
         monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, cls.__name__, cls)
     server = SimpleNamespace(client_id=None, last_node_id=None, sockets_metadata={}, send_sync=lambda *a, **kw: None)
-    executor = execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+    executor = SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                         asset_manager=SimpleNamespace(enabled=False))
     calls = []
     original = stages._run

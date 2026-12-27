@@ -112,7 +112,7 @@ def _graph(*, stages=2, resume_stage=None, with_effects=False):
 @pytest.mark.parametrize("stages", [2, 3])
 def test_core_speed_graph_cache_edit_and_exact_resume(monkeypatch, tmp_path, stages):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3]))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
     import comfy.model_management
 
@@ -141,7 +141,7 @@ def test_core_speed_graph_cache_edit_and_exact_resume(monkeypatch, tmp_path, sta
                              send_sync=lambda *args, **kwargs: None)
 
     def new_executor():
-        return execution.PromptExecutor(
+        return SyncPromptExecutor(
             server, cache_args={"ram": 0., "ram_inactive": 0.},
             asset_manager=SimpleNamespace(enabled=False),
         )
@@ -217,7 +217,7 @@ def test_core_speed_graph_cache_edit_and_exact_resume(monkeypatch, tmp_path, sta
 @pytest.mark.parametrize("stages", [2, 3])
 def test_core_speed_external_relay_eav_edit_and_exact_resume(monkeypatch, tmp_path, stages):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3]))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
     import comfy.model_management
 
@@ -261,7 +261,7 @@ def test_core_speed_external_relay_eav_edit_and_exact_resume(monkeypatch, tmp_pa
                              send_sync=lambda *args, **kwargs: None)
 
     def new_executor():
-        return execution.PromptExecutor(
+        return SyncPromptExecutor(
             server, cache_args={"ram": 0., "ram_inactive": 0.},
             asset_manager=SimpleNamespace(enabled=False),
         )

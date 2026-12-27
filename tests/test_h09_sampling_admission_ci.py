@@ -75,10 +75,10 @@ class ReviewedINT8Delta(unittest.TestCase):
             }
             self.assertEqual(sum((s["path"], s["symbol"], s["callee"]) in creation for s in live), 3)
             self.assertEqual((result["declared_baseline_sites"], result["current_sites"],
-                              result["reviewed_absent_root_alias_sites"]), (131, 128, 21))
-            before = gate.guard(ROOT, old)
-            self.assertEqual((before["status"], before["new_sites"], before["removed_sites"]),
-                             ("fail", 3, 0))
+                              result["reviewed_absent_root_alias_sites"]), (131, 130, 21))
+            # Older baseline injection is now rejected before discovery.
+            with self.assertRaisesRegex(ValueError, "immutable sampling baseline"):
+                gate.guard(ROOT, old)
         # Same call hash in another path/symbol is not covered by this reviewed ledger.
         unknown = dict(live[-1], path="h3_t8/unreviewed.py", symbol="Unreviewed.execute")
         with patch.object(gate, "discover", return_value=[*live, unknown]):

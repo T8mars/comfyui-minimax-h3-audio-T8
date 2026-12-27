@@ -101,3 +101,73 @@ def test_only_ordered_physical_assets_of_the_exact_declared_menu_owner_are_revie
     else:
         with pytest.raises((AssertionError, ValueError)):
             assert_reviewed_legacy_schemas(entries, info, tmp_path)
+
+
+def _m3_review(node_id, old, new):
+    return assert_reviewed_legacy_schemas([{'id': node_id, 'info': old}], {node_id: new},
+                                          review_missing_files=True, review_installed=True)
+
+
+@pytest.mark.parametrize('defect', ['wrong_type', 'default', 'enum', 'omitted', 'order', 'extra', 'old_input'])
+def test_m3_checks_complete_typed_tail_without_accepting_positional_drift(defect):
+    from modular_schema_successor import OPTIONAL_SUFFIX
+    node_id = 'MiniMaxH3OutputTrimT8'
+    old = {'input': {'optional': {'audio': ['AUDIO', {}]}}, 'input_order': {'optional': ['audio']}}
+    current = deepcopy(old)
+    fields = current['input']['optional']
+    fields.update(deepcopy(OPTIONAL_SUFFIX[node_id]))
+    current['input_order']['optional'] = list(fields)
+    assert _m3_review(node_id, old, current)[0]['review'] == 'exact_optional_suffix'
+    if defect == 'wrong_type':
+        fields['frame_count'][1]['default'] = False
+    elif defect == 'default':
+        fields['frame_count'][1]['default'] = 1
+    elif defect == 'enum':
+        fields['audio_boundary_policy'][1]['options'].reverse()
+    elif defect == 'omitted':
+        del fields['source_time_origin_seconds']
+    elif defect == 'order':
+        current['input_order']['optional'].reverse()
+    elif defect == 'extra':
+        fields['undocumented'] = ['INT', {}]
+    else:
+        fields['audio'] = ['IMAGE', {}]
+    with pytest.raises(AssertionError):
+        _m3_review(node_id, old, current)
+
+
+def test_m3_accepts_real_provider_additions_not_removals_reorders_or_foreign_owners(monkeypatch):
+    from h3_audio_t8_pkg import sampling
+    node_id = 'MiniMaxH3DualClockSamplerT8'
+
+    def info(options):
+        return {'input': {'optional': {'sampler_name': ['COMBO', {'options': options, 'default': 'a'}]}}}
+
+    before, after = info(['a', 'b']), info(['a', 'new', 'b'])
+    monkeypatch.setattr(sampling, 'SAMPLER_OPTIONS', ['a', 'new', 'b'])
+    assert _m3_review(node_id, before, after)[0]['added'] == ['new']
+    with pytest.raises(AssertionError):
+        _m3_review('AnotherNode', before, after)
+    with pytest.raises(AssertionError):
+        _m3_review(node_id, before, info(['a', 'bogus', 'b']))
+    for items in (['b', 'a'], ['a'], ['a', 'a', 'b']):
+        monkeypatch.setattr(sampling, 'SAMPLER_OPTIONS', items)
+        with pytest.raises(AssertionError):
+            _m3_review(node_id, before, info(items))
+
+
+def test_m3_empty_file_or_invented_entry_is_not_a_broken_menu_link(tmp_path, monkeypatch):
+    import folder_paths
+    monkeypatch.setattr(folder_paths, 'models_dir', str(tmp_path))
+    monkeypatch.setattr(folder_paths, 'get_folder_paths', lambda name: [])
+    monkeypatch.setattr(folder_paths, 'get_filename_list', lambda name: ['missing.safetensors'])
+    monkeypatch.setattr(folder_paths, 'get_full_path', lambda *args: None)
+    old = {'input': {'required': {'lora_name': ['COMBO', {'options': []}]}}}
+    new = deepcopy(old)
+    new['input']['required']['lora_name'][1]['options'] = ['missing.safetensors']
+    with pytest.raises(AssertionError):
+        _m3_review('Example', old, new)
+    (tmp_path / 'loras').mkdir()
+    (tmp_path / 'loras' / 'missing.safetensors').touch()
+    with pytest.raises(AssertionError):
+        _m3_review('Example', old, new)

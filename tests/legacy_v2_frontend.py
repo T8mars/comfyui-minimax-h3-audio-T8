@@ -9,11 +9,59 @@ from copy import deepcopy
 
 
 REVIEWED_OPTIONAL_TAILS = {
+    'MiniMaxH3LongVideoComposeAcceptedT8': (6, 'delivery_mode', 'stream_reencode'),
     'MiniMaxH3FastH3V2AcceptedWindowEXPT8': (1, 'render_policy', 'compact_remainder'),
     'MiniMaxH3FastH3V2AcceptedDeliveryWindowEXPT8': (1, 'render_policy', 'compact_remainder'),
     'MiniMaxH3FastH3V2AcceptedRelayProjectEXPT8': (1, 'accepted_end_frame', 0),
     'MiniMaxH3FastH3V2CurrentRecipeEXPT8': (7, 'continuation_render_frames', 90),
 }
+
+
+
+# Pre-1.116 examples can omit exactly these appended, default-neutral
+# positional controls. Never change a present value or mutate a saved graph.
+_KNOWN_TAILS = {
+    "MiniMaxH3OutputTrimT8": (3, (
+        ("frame_count", 0), ("source_time_origin_seconds", 0.0),
+        ("audio_boundary_policy", "legacy_duration"),
+    )),
+    "MiniMaxH3LoRACompatibilityLoaderT8Advanced": (2, (
+        ("file_alpha_policy", "legacy_tensor_only"), ("prefix_policy", "legacy"),
+    )),
+    "MiniMaxH3SafeAVSaveT8Advanced": (2, (
+        ("preserve_audio_length", False), ("output_mode", "legacy"),
+    )),
+}
+
+
+def expand_reviewed_defaults(saved, info):
+    """Return a copy for exact schema-order comparisons, never an export."""
+    result = deepcopy(saved)
+    for node in result["nodes"]:
+        kind = node["type"]
+        values = node.get("widgets_values")
+        if not isinstance(values, list):
+            continue
+        if kind == "CreateVideo" and len(values) == 4 and values[-1] == "none":
+            optional = info[kind]["input"]["optional"]
+            if "chroma_subsampling" in optional:
+                assert list(optional)[-4:] == ["bit_depth", "color_space", "chroma_subsampling", "codec"]
+                assert optional["chroma_subsampling"][1]["default"] == "auto"
+                assert optional["codec"][1]["default"] == "none"
+                values.insert(3, "auto")
+        if kind not in _KNOWN_TAILS:
+            continue
+        count, tail = _KNOWN_TAILS[kind]
+        if len(values) >= count + len(tail):
+            continue
+        assert len(values) >= count, kind
+        optional = info[kind]["input"]["optional"]
+        assert list(optional)[-len(tail):] == [name for name, _ in tail]
+        for name, expected in tail[len(values) - count:]:
+            current = optional[name][1]["default"]
+            assert type(current) is type(expected) and current == expected, (kind, name)
+            values.append(current)
+    return result
 
 
 def assert_legacy_v2_frontend(saved, current, info):
@@ -35,6 +83,14 @@ def assert_legacy_v2_frontend(saved, current, info):
                 assert optional['chroma_subsampling'][1]['default'] == after[3] == 'auto'
                 assert optional['codec'][1]['default'] == before[3] == after[4] == 'none'
                 node['widgets_values'] = after[:3] + after[4:]
+        if previous is not None and node["type"] in _KNOWN_TAILS:
+            assert previous["type"] == node["type"]
+            before, after = previous.get("widgets_values"), node.get("widgets_values")
+            if type(before) is list and type(after) is list and len(before) < len(after):
+                exact = expand_reviewed_defaults({"nodes": [previous]}, info)["nodes"][0]["widgets_values"]
+                assert len(after) == len(exact)
+                assert all(type(a) is type(b) and a == b for a, b in zip(after, exact, strict=True))
+                node["widgets_values"] = before
         reviewed = REVIEWED_OPTIONAL_TAILS.get(node['type'])
         if previous is None or reviewed is None:
             continue

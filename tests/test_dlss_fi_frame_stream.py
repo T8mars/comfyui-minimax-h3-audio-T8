@@ -3,7 +3,7 @@ from fractions import Fraction
 import numpy as np
 import pytest
 
-from dlss_fi_contract import TwoXTimeline
+from h3_t8.dlss_fi_contract import TwoXTimeline
 from tools.dlss_fi_frame_stream import FrameStream
 
 

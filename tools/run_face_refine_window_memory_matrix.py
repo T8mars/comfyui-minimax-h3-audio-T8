@@ -20,6 +20,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from typing import Any
@@ -42,7 +43,7 @@ SCHEMA = "t8.minimax_h3.face_refine_window_memory_matrix.v1"
 STAIRCASE_LIMIT_MIB = 256.0
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SOURCE_OUTPUT = (
-    ROOT.parents[1]
+    ROOT.parent.parent
     / "output"
     / "MiniMaxH3"
     / "roadmap29_window_p0_stock20_seed42_accept0_23_20260905_00001_.mp4"
@@ -592,10 +593,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--server-start-timeout", type=float, default=180.0)
     parser.add_argument("--prompt-timeout-seconds", type=float, default=1800.0)
     parser.add_argument(
-        "--comfy-root", type=Path, default=ROOT.parents[1]
+        "--comfy-root", type=Path, default=ROOT.parent.parent
     )
     parser.add_argument(
-        "--python", type=Path, default=ROOT.parents[2] / "python" / "python.exe"
+        "--python", type=Path, help="Defaults to the portable Python beside ComfyUI or this interpreter."
     )
     parser.add_argument("--source-output", type=Path, default=DEFAULT_SOURCE_OUTPUT)
     parser.add_argument(
@@ -605,7 +606,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     args = parser.parse_args(argv)
     args.comfy_root = args.comfy_root.resolve()
-    args.python = args.python.resolve()
+    portable = args.comfy_root.parent / "python" / "python.exe"
+    args.python = (args.python or (portable if portable.is_file() else Path(sys.executable))).resolve()
     args.source_output = args.source_output.resolve()
     args.run_root = args.run_root.resolve()
     args.ffmpeg = shutil.which("ffmpeg") or str(

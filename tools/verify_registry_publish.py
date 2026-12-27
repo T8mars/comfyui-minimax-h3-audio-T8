@@ -10,6 +10,7 @@ version Flagged/Banned while the node endpoint keeps an older Active release as
 from __future__ import annotations
 
 import argparse
+import math
 import json
 import re
 import time
@@ -92,23 +93,29 @@ def evaluate_registry_state(
     if not isinstance(node, dict):
         raise ValueError("Registry node endpoint did not return an object")
 
-    target = next(
-        (
-            item
-            for item in versions
-            if isinstance(item, dict) and str(item.get("version", "")) == target_version
-        ),
-        None,
-    )
+    if not node_id or not target_version:
+        raise ValueError("Registry node ID and version must be non-empty")
+    matches = [item for item in versions
+               if isinstance(item, dict) and item.get("version") == target_version]
+    if len(matches) > 1:
+        raise ValueError("Registry returned an ambiguous target version")
+    target = matches[0] if matches else None
     latest = node.get("latest_version")
     public_latest = (
         str(latest.get("version", "")) if isinstance(latest, dict) else ""
     )
+    latest_status = latest.get("status") if isinstance(latest, dict) else None
+    node_status = node.get("status")
+    if any(value is not None and not isinstance(value, str)
+           for value in (latest_status, node_status, target and target.get("status"))):
+        raise ValueError("Registry returned a malformed status")
     result: dict[str, Any] = {
         "schema": "t8.registry.publish_activation.v1",
         "node_id": node_id,
         "target_version": target_version,
         "public_latest_version": public_latest or None,
+        "public_latest_status": latest_status,
+        "node_status": node_status,
     }
     if target is None:
         return {
@@ -120,7 +127,11 @@ def evaluate_registry_state(
 
     target_status = str(target.get("status", ""))
     result["target_status"] = target_status or None
-    if target_status in BLOCKED_STATUSES:
+    # The endpoints can disagree while a release is being re-scanned. Never
+    # accept a stale Active row over a blocked or still pending public entry.
+    if (target_status in BLOCKED_STATUSES
+            or (public_latest == target_version and latest_status in BLOCKED_STATUSES)
+            or node_status in {"NodeStatusBanned", "NodeStatusFlagged"}):
         return {
             **result,
             "state": "blocked",
@@ -138,6 +149,12 @@ def evaluate_registry_state(
             "state": "waiting",
             "reason": "public_latest_not_updated",
         }
+    if node.get("id", node_id) != node_id:
+        return {**result, "state": "waiting", "reason": "unexpected_node"}
+    if "status" in node and node_status != "NodeStatusActive":
+        return {**result, "state": "waiting", "reason": "node_not_active"}
+    if "status" in latest and latest_status != ACTIVE_STATUS:
+        return {**result, "state": "waiting", "reason": "public_latest_not_active"}
     return {**result, "state": "active", "reason": "published_and_installable"}
 
 
@@ -154,7 +171,8 @@ def verify_registry_publish(
 ) -> tuple[int, dict[str, Any]]:
     if int(attempts) < 1:
         raise ValueError("attempts must be at least 1")
-    if float(interval_seconds) < 0 or float(timeout_seconds) <= 0:
+    if (not math.isfinite(float(interval_seconds)) or not math.isfinite(float(timeout_seconds))
+            or float(interval_seconds) < 0 or float(timeout_seconds) <= 0):
         raise ValueError("interval must be non-negative and timeout must be positive")
     root = str(api_root).rstrip("/")
     versions_url = f"{root}/nodes/{node_id}/versions"

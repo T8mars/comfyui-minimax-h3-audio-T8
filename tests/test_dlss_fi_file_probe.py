@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from dlss_fi_contract import TwoXTimeline
+from h3_t8.dlss_fi_contract import TwoXTimeline
 from tools import run_dlss_fi_file_probe as control
 
 

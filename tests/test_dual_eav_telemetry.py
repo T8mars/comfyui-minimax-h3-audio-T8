@@ -31,7 +31,7 @@ def test_stock20_recipe_keeps_second_lora_and_bypasses_only_first(enabled):
 
 
 @pytest.mark.parametrize('outcome', ['success', 'abort', 'foreign'])
-def test_combined_owner_records_its_actual_backend_after_execution(request, monkeypatch, outcome):
+def test_combined_owner_records_its_actual_backend_after_execution(request, monkeypatch, outcome, caplog):
     installed_kj = request.getfixturevalue('kj')
     source, _ = selector(installed_kj)
     binding, layout = bound_layout('video_only_paper')
@@ -58,7 +58,8 @@ def test_combined_owner_records_its_actual_backend_after_execution(request, monk
     if outcome == 'foreign':
         original = options['optimized_attention_override']
         def foreign(*args, **kwargs):
-            pytest.fail('Foreign copied-marker function must not execute')
+            # A user override must run, but must not receive T8 telemetry credit.
+            raise RuntimeError('intentional foreign override')
         foreign.__dict__.update(original.__dict__)
         options['optimized_attention_override'] = foreign
 
@@ -77,10 +78,12 @@ def test_combined_owner_records_its_actual_backend_after_execution(request, monk
     if outcome == 'success':
         run()
     else:
-        with pytest.raises(RuntimeError):
+        expected = 'intentional foreign override' if outcome == 'foreign' else 'intentional downstream abort'
+        with pytest.raises(RuntimeError, match=expected):
             run()
     assert relay.PROMPT_RELAY_RUNTIME_KEY not in options and eav.EAV_RUNTIME_KEY not in options
     if outcome == 'foreign':
+        assert 'attention override was replaced after binding' in caplog.text
         assert backend.report()['completed_calls'] == {}
     else:
         assert backend.report()['completed_calls']

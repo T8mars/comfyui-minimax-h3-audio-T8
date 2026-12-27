@@ -37,7 +37,7 @@ CANDIDATES = ROOT / "artifacts/development/modular-sampling-m2-native-dual-20260
 @pytest.mark.parametrize("refine", [3, 4, 5])
 def test_saved_native_dual_pair_and_cold_high_only(monkeypatch, tmp_path, coarse, refine):
     monkeypatch.syspath_prepend(str(ROOT.parents[1]))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
     from comfy_extras.nodes_custom_sampler import BasicGuider, RandomNoise
     from comfy_extras.nodes_preview_any import PreviewAny
@@ -104,7 +104,7 @@ def test_saved_native_dual_pair_and_cold_high_only(monkeypatch, tmp_path, coarse
                              send_sync=lambda *args, **kwargs: None)
 
     def executor():
-        return execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+        return SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                         asset_manager=SimpleNamespace(enabled=False))
 
     core = executor()

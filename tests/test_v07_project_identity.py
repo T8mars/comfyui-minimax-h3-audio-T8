@@ -91,6 +91,10 @@ def test_stage_report_presence_is_not_a_completed_stage_file(tmp_path,monkeypatc
     receipt.update(snapshot=snapshot,snapshot_sha256=sha(snapshot))
     receipt['terminal']={'state':'success','outputs':{}}
     atomic_json(path,receipt)
+    with pytest.raises(ValueError,match='种子与配置快照不一致'):
+        routes._low_take_parent(store,owner,shot,path.stem)
+    receipt['result']['seed']=snapshot['seed']
+    atomic_json(path,receipt)
     with pytest.raises(ValueError,match='未返回 LOW 阶段报告'):
         routes._low_take_parent(store,owner,shot,path.stem)
     monkeypatch.setattr(folder_paths,'get_output_directory',lambda:str(tmp_path/'video-output'))

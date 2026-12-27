@@ -148,13 +148,13 @@ def graph(path, continuous=False):
 
 
 def executor(monkeypatch):
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
     for cls in (*public.NODES, *stage_nodes.NODES, PTDCacheTinyInputs, PTDCacheResult, PTDCacheOffResult,
                 BasicGuider, RandomNoise, SamplerCustomAdvanced):
         monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, cls.__name__, cls)
     server = SimpleNamespace(client_id=None, last_node_id=None, sockets_metadata={}, send_sync=lambda *a, **k: None)
-    return execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+    return SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
         asset_manager=SimpleNamespace(enabled=False))
 
 

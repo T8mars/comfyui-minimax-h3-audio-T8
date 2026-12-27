@@ -62,6 +62,20 @@ class CommunityAdmission(unittest.TestCase):
             ("pass", 130, 130, 0, 0, 21),
         )
 
+    def test_post_116_exact_predecessors_and_live_inputs_are_still_required(self):
+        for name, (before, current) in successor.POST_116_REVIEW.items():
+            with self.subTest(name=name):
+                self.assertEqual(successor.current_source(self.review, name, before), current)
+                with self.assertRaisesRegex(ValueError, "exact predecessor"):
+                    successor.current_source(self.review, name, "0" * 64)
+        for name in ("h3_t8/chunked_two_pass_upscale_advanced.py", "h3_t8/tela_client.py",
+                     "h3_t8/h3_world_advanced.py", "h3_t8/speech_verification.py"):
+            with self.subTest(name=name), self.mutate(name):
+                source = self.root / name
+                source.write_bytes(source.read_bytes() + b"\n# byte drift\n")
+                with self.assertRaises(ValueError):
+                    gate.guard(self.root, self.base)
+
     def test_moback_posterior_and_turbo_schedule_are_bound(self):
         for name, before, after in (
             (successor.MOBACK_VAE, b"posterior.sample()", b"posterior.sample(None)"),

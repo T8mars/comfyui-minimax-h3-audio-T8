@@ -31,6 +31,48 @@ from h3_audio_t8_pkg.speech_verification import (
 from helpers import FakeAudioVAE, FakeClip, FakeVideoVAE, make_audio
 
 
+@pytest.mark.parametrize("policy", ["unload_all_models", "clear_execution_cache"])
+def test_completed_audio_survives_embedded_executor_without_prompt_server(monkeypatch, caplog, policy):
+    from server import PromptServer
+    from h3_audio_t8_pkg.nodes_speech_exp import MiniMaxH3SpeechFinalizeT8
+
+    monkeypatch.setattr(PromptServer, "instance", None, raising=False)
+    audio = sine_audio(0.1)
+    result = MiniMaxH3SpeechFinalizeT8.execute(audio, policy, '{"kept":true}')
+    assert result.result[0] is audio
+    report = json.loads(result.result[1])
+    assert report["upstream"] == {"kept": True}
+    assert report["release"] == {
+        "release_policy": policy, "scope": "none", "requested": False,
+        "reason": "no_prompt_server", "release_owner": "embedding_application",
+    }
+    assert "no ComfyUI PromptServer" in caplog.text
+    with pytest.raises(ValueError, match="unknown release policy"):
+        MiniMaxH3SpeechFinalizeT8.execute(audio, "invalid")
+
+
+def test_finalize_keeps_server_queue_contract_and_reports_real_errors(monkeypatch):
+    from types import SimpleNamespace
+    from server import PromptServer
+    from h3_audio_t8_pkg.nodes_speech_exp import request_speech_release
+
+    events = []
+    queue = SimpleNamespace(set_flag=lambda k, v: events.append((k, v)))
+    monkeypatch.setattr(PromptServer, "instance", SimpleNamespace(prompt_queue=queue), raising=False)
+    assert not request_speech_release("keep_loaded")["requested"] and not events
+    for policy in ("clear_execution_cache", "unload_all_models"):
+        assert request_speech_release(policy)["requested"]
+        assert events == [("unload_models", policy == "unload_all_models"), ("free_memory", True)]
+        events.clear()
+
+    def broken(*args):
+        raise RuntimeError("failed flag write")
+
+    queue.set_flag = broken
+    with pytest.raises(RuntimeError, match="failed flag write"):
+        request_speech_release("clear_execution_cache")
+
+
 def sine_audio(seconds=6.0, sample_rate=48000, channels=1, frequency=220.0):
     samples = round(seconds * sample_rate)
     time = torch.arange(samples, dtype=torch.float32) / sample_rate
@@ -295,6 +337,84 @@ def test_asr_exact_target_mode_trims_and_retranscribes(monkeypatch):
     assert report["text_verification"]["trim"]["applied"] is True
     assert report["text_verification"]["asr"]["vad_filter"] is True
     assert report["text_verification"]["asr"]["unload"]["released"] is True
+
+
+@pytest.mark.parametrize("words,target", [
+    ([(0.0, 0.5, "你好"), (1.0, 1.5, "你好")], "你好"),
+    ([(0.0, 1.0, "喂你好")], "你好"),
+    ([(0.0, 1.0, "你好呀")], "你好"),
+    ([(0.5, 0.7, "你"), (0.2, 0.3, "好")], "你好"),
+    ([(0.5, 0.5, "你好")], "你好"),
+    ([(float("nan"), 1.1, "你好")], "你好"),
+    ([(0.0, float("inf"), "你好")], "你好"),
+    ([(None, 1.0, "你好")], "你好"),
+    ([(-0.1, 1.0, "你好")], "你好"),
+])
+def test_exact_trim_never_guesses_between_repeats_or_inside_a_word(words, target):
+    rows = [dict(start=start, end=end, word=text) for start, end, text in words]
+    assert exact_target_word_bounds(rows, target) is None
+
+
+@pytest.mark.parametrize("case", [
+    "japanese", "adjacent", "untimed", "outside", "full", "verify_only", "overlap",
+    "missing_repeat",
+])
+def test_speech_lead_in_and_precise_trim(monkeypatch, case):
+    target = "こんにちは。今日はいい天気ですね。"
+    audio = make_audio(5.875, 32000, value=0.1)
+    audio["waveform"][..., :86400] = 0.002
+    before = audio["waveform"].clone()
+    words = [dict(start=2.7, end=5.3, word=target)]
+    if case in ("adjacent", "overlap"):
+        words = [dict(start=0.2, end=2.74 if case == "overlap" else 2.67, word="え"),
+                 *words, dict(start=5.35, end=5.7, word="よ")]
+    if case == "full":
+        words[0].update(start=0.1, end=5.8)
+    if case == "outside":
+        words[0]["end"] = 6.5
+    calls = []
+
+    def transcribe(model, source, language, beam_size):
+        calls.append(source["waveform"].shape[-1])
+        return {"text": target, "words": words, "language": "ja", "language_probability": 1.0,
+                "duration_after_vad": 5.75 if case == "missing_repeat" else 3.3 if case == "japanese" else None,
+                "untimed_words": [{"word": "え"}] if case == "untimed" else []}
+
+    monkeypatch.setattr(speech_verification, "resolve_asr_model_directory", Path)
+    monkeypatch.setattr(speech_verification, "_load_asr_model", lambda *a: (object(), False))
+    monkeypatch.setattr(speech_verification, "_transcribe", transcribe)
+    mode = "verify_only" if case == "verify_only" else "trim_exact_target"
+    output, *_, report = verify_speech_audio(audio, target, mode, "fixture", unload_after_verify=False)
+    trim = json.loads(report)["text_verification"]["trim"]
+    assert torch.equal(audio["waveform"], before)
+    if case in ("japanese", "adjacent"):
+        expected = (2.58, 5.55) if case == "japanese" else (2.67, 5.35)
+        assert trim["applied"]
+        assert (trim["start_seconds"], trim["end_seconds"]) == pytest.approx(expected)
+        assert trim["lead_in"]["sample_count"] == 86400
+        assert trim["lead_in"]["rms_dbfs"] == pytest.approx(20 * math.log10(.002), abs=.001)
+        assert calls == [188000, round((expected[1] - expected[0]) * 32000)]
+    else:
+        assert not trim["applied"] and trim["reason"]
+        assert calls == [188000]
+        assert torch.equal(output["waveform"], before)
+
+
+@pytest.mark.parametrize("target,other", [
+    ("こんにちは。今日はいい天気ですね。", "はい。こんにちは。今日はよい天気ですね。"),
+    ("turn on the light", "turn off the light please"),
+    ("this sound is warm", "this sound warm"),
+    ("this sound is warm", "ok this sound is very warm"),
+])
+def test_near_repeats_only_veto_never_authorize_a_cut(target, other):
+    for labels in ((other, target), (target, other)):
+        rows = [dict(start=i, end=i + 0.8, word=w) for i, w in enumerate(labels)]
+        assert speech_verification._target_alignment(rows, target) == ([], "ambiguous_near_repeat")
+    assert not exact_target_word_bounds([dict(start=0, end=1, word=other)], target)
+    assert exact_target_word_bounds([
+        dict(start=0, end=1, word="different words outside this phrase"),
+        dict(start=1.1, end=2, word=target),
+    ], target) == (1.1, 2)
 
 
 def test_asr_transcribe_enables_vad_for_timeline_accurate_word_bounds():

@@ -46,6 +46,32 @@ _SOL_0243_PINS = {
 _SOL_0243_CUDA = "5229f25c9886b2207b60162407d6da6d31b92a76a2763ac676124598b7f0e3d1"
 
 
+# Windows cp312-abi3 0.2.45: same registry, eager and RoPE kernels, new
+# dispatcher/constraints, CUDA order, dtype rule and binary. Do not mix
+# individual sources or native exports across these two builds.
+_SOL_0245_PINS = {
+    **_SOL_0243_PINS,
+    "comfy_kitchen": "3356aaa7361606afbb5c573205800122337494070a14936b38658a9df719c8ba",
+    "comfy_kitchen.constraints": "c1617b3d1380ee2ad9444eac30bf1731303cae1e3458965e392ccc959789bf75",
+    "comfy_kitchen.backends.cuda": "7faf19c04c51d847569be76630616fec657331106d6b2d2f919b6f4edf6e0ad8",
+}
+_SOL_0245_CUDA = "e839d149d2a980df9e1dcb6489cc06c25e6bc0b6d4ef63e806989feb5715678c"
+
+
+def _kitchen_cohort(ck):
+    digest = hashlib.sha256(Path(ck.__file__).read_bytes()).hexdigest()
+    if digest == _SOL_0245_PINS["comfy_kitchen"]:
+        return "0245"
+    if digest == _SOL_0243_PINS["comfy_kitchen"]:
+        return "0243"
+    _require(digest == _SOURCE_PINS["comfy_kitchen"], "source requires a fresh kernel-chain audit: comfy_kitchen")
+    return None
+
+
+def _cohort_binary(cohort):
+    return {"0243": _SOL_0243_CUDA, "0245": _SOL_0245_CUDA}[cohort]
+
+
 def _require(condition, message):
     if not condition:
         raise UnverifiedModelStack("RES kitchen " + message)
@@ -63,8 +89,9 @@ def _data(value):
 
 
 class _SourceAudit:
-    def __init__(self, extra_source_pins=None, *, sol_0243=False):
-        self.source_pins = dict(_SOL_0243_PINS if sol_0243 else _SOURCE_PINS)
+    def __init__(self, extra_source_pins=None, *, cohort=None):
+        pins = {None: _SOURCE_PINS, "0243": _SOL_0243_PINS, "0245": _SOL_0245_PINS}
+        self.source_pins = dict(pins[cohort])
         for name, digest in (extra_source_pins or {}).items():
             _require(name not in self.source_pins, "new inspector must not replace an existing source pin")
             self.source_pins[name] = digest
@@ -257,8 +284,8 @@ def _inspect_sol_kitchen(ck):
     registry = ck.registry
     _require(registry is registry_module.registry and type(registry) is registry_module.BackendRegistry,
              "selected registry has a foreign owner")
-    sol_0243 = hashlib.sha256(Path(ck.__file__).read_bytes()).hexdigest() == _SOL_0243_PINS["comfy_kitchen"]
-    audit = _SourceAudit(sol_0243=sol_0243)
+    cohort = _kitchen_cohort(ck)
+    audit = _SourceAudit(cohort=cohort)
     for module in (ck, registry_module, constraints, importlib.import_module("comfy_kitchen.backends.eager"), eager, cuda):
         audit.module(module)
     for name in ("get_implementation", "get_capable_backend", "validate_backend_for_call", "is_available"):
@@ -282,13 +309,24 @@ def _inspect_sol_kitchen(ck):
     audit.function(cuda.sol_attn)
     audit.function(eager.sol_attn)
     op = _custom_op(audit, ck, eager, registry)
-    if sol_0243:
-        for name in ("sol_key_order", "_feature_basis", "_group_rows"):
+    if cohort:
+        helpers = ("sol_key_order", "_group_rows")
+        exports = ("sol_attn", "sol_attn_plan", "sol_group_leaves")
+        if cohort == "0245":
+            helpers += ("_key_basis", "_sol_input_dtype_rule")
+            exports += ("sol_group_top", "sol_key_basis")
+            if "cuda" in candidates:
+                rules = registry._constraints[("cuda", "sol_attn")].call_rules
+                _require(len(rules) == 3 and rules[2] is cuda._sol_input_dtype_rule,
+                         "foreign Sol input dtype constraint")
+        else:
+            helpers += ("_feature_basis",)
+        for name in helpers:
             helper = getattr(cuda, name)
             audit.function(helper, cuda)
             _require(helper.__code__.co_qualname == name, "unexpected Sol key-order helper")
-        binary = _binary(cuda, ("sol_attn", "sol_attn_plan", "sol_group_leaves"))
-        _require(binary["sha256"] == _SOL_0243_CUDA, "native binary does not match the Sol source cohort")
+        binary = _binary(cuda, exports)
+        _require(binary["sha256"] == _cohort_binary(cohort), "native binary does not match the Sol source cohort")
         # Eager and CUDA share function code, but the closure determines
         # which head widths actually reach each backend. Never execute it.
         widths = {"eager": (128,), "cuda": (64, 96, 128, 256)}

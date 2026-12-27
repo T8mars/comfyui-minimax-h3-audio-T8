@@ -1,6 +1,6 @@
 """Owned headless Chromium, actual tiny media and caption store; no user tabs."""
 from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler
 import json
 from pathlib import Path
 from threading import Thread
@@ -10,6 +10,7 @@ import uuid
 from playwright.sync_api import sync_playwright, expect
 import pytest
 
+from director_static_server import DirectorStaticServer
 from test_director_film import setup
 from h3_audio_t8_pkg.director_captions import (
     INPUT_SCHEMA, _compile, caption_file, load_captions, prepare_captions, track_from_speech_report,
@@ -50,7 +51,7 @@ def caption_page(tmp_path):
             except (ValueError, FileNotFoundError):
                 self.send_error(400)
 
-    server = ThreadingHTTPServer(('127.0.0.1', 0), partial(Quiet, directory=str(ROOT/'web/director')))
+    server = DirectorStaticServer(('127.0.0.1', 0), partial(Quiet, directory=str(ROOT/'web/director')))
     Thread(target=server.serve_forever, daemon=True).start()
     state = {'films': [], 'saves': [], 'submissions': [], 'errors': [], 'lose_reply_once': False,
              'hold_save_reply': False, 'pending_save': None}

@@ -131,7 +131,7 @@ def _graph():
 def test_core_h16_seven_windows_cache_cancel_and_upstream_edit(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3]))
     import comfy.model_management
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
 
     for cls in (*SOURCE_NODES, *STAGE_NODES, *H16_NODES, TinyH16Source,
@@ -151,7 +151,7 @@ def test_core_h16_seven_windows_cache_cancel_and_upstream_edit(monkeypatch):
     monkeypatch.setattr(legacy, "_spatial_resample", fake_spatial)
     server = SimpleNamespace(client_id=None, last_node_id=None, sockets_metadata={},
                              send_sync=lambda *args, **kwargs: None)
-    executor = execution.PromptExecutor(
+    executor = SyncPromptExecutor(
         server, cache_args={"ram": 0., "ram_inactive": 0.},
         asset_manager=SimpleNamespace(enabled=False),
     )
@@ -194,7 +194,7 @@ def test_core_h16_seven_windows_cache_cancel_and_upstream_edit(monkeypatch):
 def test_core_h16_exact_artifact_resumes_only_later_windows_in_fresh_executor(
         monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3]))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
     from h3_audio_t8_pkg.modular_sampling import h16_nodes
 
@@ -214,7 +214,7 @@ def test_core_h16_exact_artifact_resumes_only_later_windows_in_fresh_executor(
                              send_sync=lambda *args, **kwargs: None)
 
     def fresh_executor():
-        return execution.PromptExecutor(
+        return SyncPromptExecutor(
             server, cache_args={"ram": 0., "ram_inactive": 0.},
             asset_manager=SimpleNamespace(enabled=False),
         )

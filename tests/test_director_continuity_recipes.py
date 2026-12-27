@@ -32,12 +32,13 @@ def test_actual_js_form_boundaries_and_snapshot_defaults():
 def test_actual_html_module_selection_preserves_both_native_core_entries():
     html = (ROOT / "web/director/index.html").read_text(encoding="utf8")
     declaration = next(line for line in html.splitlines() if line.startswith("const directorModules = "))
-    paths = ["/minimax_h3_t8/director/ui", "/api/minimax_h3_t8/director/ui", "/extensions/minimax-h3-audio-T8/director/index.html"]
+    paths = ["/minimax_h3_t8/director/ui", "/api/minimax_h3_t8/director/ui",
+             "/studio/123/api/minimax_h3_t8/director/ui", "/extensions/minimax-h3-audio-T8/director/index.html"]
     script = "const paths=" + json.dumps(paths) + ";console.log(JSON.stringify(paths.map(pathname=>{const location={pathname};" + declaration + "return directorModules;})));"
     result = subprocess.run([shutil.which("node"), "--input-type=module", "-e", script],
         capture_output=True, text=True, encoding="utf8", timeout=30)
     assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == ["./ui-modules/"] * 2 + ["./"]
+    assert json.loads(result.stdout) == ["./ui-modules/"] * 3 + ["./"]
     for filename in ("creation_library.mjs", "workbench.mjs", "modal_ui.mjs"):
         assert "import(directorModules + '" + filename + "')" in html
         assert (ROOT / "web/director" / filename).is_file()

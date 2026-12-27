@@ -113,8 +113,9 @@ def _word_unit_stream(words: list[dict]) -> tuple[list[str], list[int]]:
     return heard_units, owners
 
 
-def _levenshtein(expected: list[str], heard: list[str]) -> int:
-    row = list(range(len(heard) + 1))
+def _levenshtein(expected: list[str], heard: list[str], *, substring=False) -> int:
+    # Free prefix/suffix only for the duplicate veto, never for scoring/cutting.
+    row = [0] * (len(heard) + 1) if substring else list(range(len(heard) + 1))
     for expected_index, expected_unit in enumerate(expected, 1):
         next_row = [expected_index]
         for heard_index, heard_unit in enumerate(heard, 1):
@@ -126,7 +127,7 @@ def _levenshtein(expected: list[str], heard: list[str]) -> int:
                 )
             )
         row = next_row
-    return row[-1]
+    return min(row) if substring else row[-1]
 
 
 def transcript_metrics(expected: str, heard: str) -> dict:
@@ -177,38 +178,82 @@ def transcript_metrics(expected: str, heard: str) -> dict:
     }
 
 
-def exact_target_word_spans(words: list[dict], expected: str) -> list[dict]:
-    expected_units = normalized_asr_units(expected)
-    if not expected_units:
+def _target_alignment(words, expected, *, duration=None, untimed=(), vad_seconds=None):
+    """Only whole, uniquely timed ASR words can define an audio cut."""
+    target = normalized_asr_units(expected)
+    if not target:
         raise ValueError("expected_text cannot be empty")
-    heard_units, owners = _word_unit_stream(words)
-    if len(heard_units) < len(expected_units):
-        return []
+    if any(normalized_asr_units(word.get("word", "")) for word in untimed):
+        return [], "untimed_words"
+    units, owners = _word_unit_stream(words)
+    times = {}
+    previous = (0.0, 0.0)
+    for index in dict.fromkeys(owners):
+        word = words[index]
+        try:
+            start, end = float(word["start"]), float(word["end"])
+        except (TypeError, ValueError, KeyError, OverflowError):
+            return [], "invalid_timestamps"
+        if (not math.isfinite(start) or not math.isfinite(end)
+                or start < previous[0] or end < previous[1] or end < start
+                or (duration is not None and end > duration)):
+            return [], "invalid_timestamps"
+        times[index] = previous = (start, end)
+
     spans = []
-    for start in range(len(heard_units) - len(expected_units) + 1):
-        end = start + len(expected_units)
-        if heard_units[start:end] != expected_units:
+    partial = False
+    for i in range(len(units) - len(target) + 1):
+        j = i + len(target)
+        if units[i] != target[0] or units[i:j] != target:
             continue
-        first_word_index = owners[start]
-        last_word_index = owners[end - 1]
-        first = words[first_word_index]
-        last = words[last_word_index]
-        spans.append(
-            {
-                "start_seconds": float(first["start"]),
-                "end_seconds": float(last["end"]),
-                "start_unit_index": start,
-                "end_unit_index": end,
-                "start_word_index": first_word_index,
-                "end_word_index": last_word_index + 1,
-            }
-        )
-    return spans
+        first, last = owners[i], owners[j - 1]
+        if (i and owners[i - 1] == first) or (j < len(units) and owners[j] == last):
+            partial = True
+            continue
+        start, end = times[first][0], times[last][1]
+        left = times[owners[i - 1]][1] if i else 0.0
+        right = times[owners[j]][0] if j < len(units) else duration
+        if end <= start or left > start or (right is not None and right < end):
+            return [], "overlapping_or_empty_target"
+        spans.append({
+            "start_seconds": start, "end_seconds": end,
+            "start_unit_index": i, "end_unit_index": j,
+            "start_word_index": first, "end_word_index": last + 1,
+            "previous_word_end": left, "next_word_start": right,
+        })
+    if partial:
+        return [], "partial_word_match"
+    if not spans:
+        return [], "target_not_found"
+    if len(spans) != 1:
+        return spans, "ambiguous_multiple_exact_targets"
+    # Whisper can collapse repeated lines into one transcript. The VAD duration
+    # includes padding (typically 400 ms each side), so veto only a substantial
+    # unexplained excess over the entire timed transcript, not the target alone.
+    if vad_seconds is not None:
+        extent = times[owners[-1]][1] - times[owners[0]][0]
+        if not math.isfinite(vad_seconds) or vad_seconds < 0 or vad_seconds > extent + 1.0:
+            return [], "incomplete_vad_coverage"
+    # A second reading with a small recognition error is ambiguous too.
+    # Never turn an approximate match into a valid crop.
+    errors = min(2, len(target) // 4)
+    if errors:
+        left = units[:spans[0]["start_unit_index"]]
+        right = units[spans[0]["end_unit_index"]:]
+        for context in (left, right):
+            if (len(context) >= len(target) - errors
+                    and _levenshtein(target, context, substring=True) <= errors):
+                return [], "ambiguous_near_repeat"
+    return spans, "unique_exact_target"
+
+
+def exact_target_word_spans(words: list[dict], expected: str) -> list[dict]:
+    return _target_alignment(words, expected)[0]
 
 
 def exact_target_word_bounds(words: list[dict], expected: str) -> tuple[float, float] | None:
     spans = exact_target_word_spans(words, expected)
-    if not spans:
+    if len(spans) != 1:
         return None
     return spans[0]["start_seconds"], spans[0]["end_seconds"]
 
@@ -462,6 +507,7 @@ def _transcribe(
         "language": str(info.language),
         "language_probability": float(info.language_probability),
         "duration_seconds": float(info.duration),
+        "duration_after_vad": getattr(info, "duration_after_vad", None),
         "words": words,
         "untimed_words": untimed_words,
     }
@@ -502,7 +548,10 @@ def analyze_dialogue_boundary(
 
     words = result["words"]
     heard_units, _owners = _word_unit_stream(words)
-    spans = exact_target_word_spans(words, expected_text)
+    spans, alignment = _target_alignment(
+        words, expected_text, duration=waveform.shape[-1] / sample_rate,
+        untimed=result.get("untimed_words", ()), vad_seconds=result.get("duration_after_vad"),
+    )
     unique_target_found = len(spans) == 1
     start_seconds = 0.0
     end_seconds = 0.0
@@ -548,7 +597,7 @@ def analyze_dialogue_boundary(
 
     clean_exact = unique_target_found and not before_units and not after_units
     if len(spans) == 0:
-        status = "target_not_found"
+        status = alignment
     elif len(spans) > 1:
         status = "ambiguous_multiple_exact_targets"
     elif clean_exact:
@@ -633,7 +682,9 @@ def _trim_audio_to_bounds(
         round((bounds[1] + post_padding_seconds) * sample_rate),
     )
     if end <= start:
-        raise ValueError("ASR target bounds produced an empty trim")
+        return dict(audio), {"applied": False, "reason": "empty_sample_range"}
+    if start == 0 and end == waveform.shape[-1]:
+        return dict(audio), {"applied": False, "reason": "already_full_range"}
     trimmed = waveform[..., start:end].detach().to(device="cpu", dtype=torch.float32).clone()
     fade = min(round(0.012 * sample_rate), trimmed.shape[-1] // 2)
     if fade:
@@ -645,6 +696,8 @@ def _trim_audio_to_bounds(
         "waveform": trimmed.contiguous(),
         "sample_rate": int(sample_rate),
     }, {
+        "applied": True,
+        "reason": "unique_exact_target",
         "start_sample": start,
         "end_sample": end,
         "start_seconds": start / sample_rate,
@@ -696,7 +749,7 @@ def verify_speech_audio(
     unload_speaker_after_verify: bool = True,
     peak_limit_dbfs: float = -1.0,
 ):
-    validate_audio(audio, "speech_audio")
+    waveform, sample_rate = validate_audio(audio, "speech_audio")
     verify_mode = str(verify_mode)
     if verify_mode not in {"off", "verify_only", "trim_exact_target"}:
         raise ValueError("verify_mode must be off, verify_only, or trim_exact_target")
@@ -723,8 +776,8 @@ def verify_speech_audio(
         raise ValueError("beam_size must be between 1 and 20")
     if not 1 <= int(cpu_threads) <= 64:
         raise ValueError("cpu_threads must be between 1 and 64")
-    if min(pre_padding_seconds, post_padding_seconds) < 0.0:
-        raise ValueError("ASR trim padding cannot be negative")
+    if not all(math.isfinite(t) and t >= 0.0 for t in (pre_padding_seconds, post_padding_seconds)):
+        raise ValueError("ASR trim padding must be finite and nonnegative")
 
     output = dict(audio)
     transcript = ""
@@ -738,21 +791,40 @@ def verify_speech_audio(
             released = False
             try:
                 raw_result = _transcribe(model, audio, language, int(beam_size))
-                bounds = exact_target_word_bounds(raw_result["words"], expected_text)
+                spans, reason = _target_alignment(
+                    raw_result["words"], expected_text, duration=waveform.shape[-1] / sample_rate,
+                    untimed=raw_result.get("untimed_words", ()),
+                    vad_seconds=raw_result.get("duration_after_vad"),
+                )
                 trim_report = {
                     "applied": False,
-                    "exact_target_span_found": bounds is not None,
+                    "exact_target_span_found": len(spans) == 1,
+                    "exact_target_span_count": len(spans),
+                    "reason": reason,
                 }
                 final_result = raw_result
-                if verify_mode == "trim_exact_target" and bounds is not None:
-                    output, trim_details = _trim_audio_to_bounds(
-                        audio,
-                        bounds,
-                        float(pre_padding_seconds),
-                        float(post_padding_seconds),
-                    )
-                    trim_report.update({"applied": True, **trim_details})
-                    final_result = _transcribe(model, output, language, int(beam_size))
+                if len(spans) == 1:
+                    span = spans[0]
+                    start, end = span["start_seconds"], span["end_seconds"]
+                    # Measure the original timeline, not the padded/faded result. ASR
+                    # does not distinguish music from breath, noise, or other speech.
+                    lead = waveform[..., :round(start * sample_rate)]
+                    rms = float(lead.detach().float().square().mean().sqrt()) if lead.numel() else 0.0
+                    trim_report["lead_in"] = {
+                        "sample_count": lead.shape[-1], "seconds": lead.shape[-1] / sample_rate,
+                        "rms_dbfs": 20.0 * math.log10(max(rms, 1e-12)),
+                        "is_not_a_speech_classifier": True,
+                    }
+                    trim_report["reason"] = "verify_only"
+                    if verify_mode == "trim_exact_target":
+                        output, details = _trim_audio_to_bounds(
+                            audio, (start, end),
+                            min(float(pre_padding_seconds), start - span["previous_word_end"]),
+                            min(float(post_padding_seconds), span["next_word_start"] - end),
+                        )
+                        trim_report.update(details)
+                        if trim_report["applied"]:
+                            final_result = _transcribe(model, output, language, int(beam_size))
                 metrics = transcript_metrics(expected_text, final_result["text"])
                 transcript = final_result["text"]
                 text_similarity = float(metrics["normalized_similarity"])

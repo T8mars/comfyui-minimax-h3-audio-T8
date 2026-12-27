@@ -131,6 +131,38 @@ class _ForwardSyncTransformer(ast.NodeTransformer):
         return node
 
 
+def _cache_split_tag_runs(function, original):
+    """Core also ships a split _tag_runs helper. Reuse its actual grouping math."""
+    calls = [node for node in ast.walk(function)
+             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+             and node.func.id == "_tag_runs"]
+    if len(calls) != 1:
+        return False
+    call = calls[0]
+    if (call.keywords or len(call.args) != 4 or not isinstance(call.args[3], ast.Name)
+            or call.args[3].id != "text_tags"):
+        return False
+    fn = getattr(original, "__func__", original)
+    helper = getattr(fn, "__globals__", {}).get("_tag_runs")
+    if (not isinstance(helper, types.FunctionType) or helper.__globals__ is not fn.__globals__
+            or helper.__closure__ or helper.__name__ != "_tag_runs"):
+        return False
+    source = ast.parse(_source_of(helper))
+    if len(source.body) != 1 or not isinstance(source.body[0], ast.FunctionDef):
+        return False
+    local = source.body[0]
+    if (local.decorator_list or ast.unparse(local.args) != "a, b, row_base, tags"
+            or len(local.body) < 2 or ast.unparse(local.body[0]) != "tags = tags.view(-1).tolist()"):
+        return False
+    # Keep the helper private to this cloned forward. The module global and
+    # all other models must continue to accept the original tensor contract.
+    local.name = call.func.id = "_t8_cached_tag_runs"
+    del local.body[0]
+    call.args[3].id = "tags"
+    function.body.insert(0, local)
+    return True
+
+
 def _rewrite_forward_source(callable_object) -> tuple[str, dict[str, Any]]:
     source = _source_of(callable_object)
     if not source:
@@ -147,6 +179,9 @@ def _rewrite_forward_source(callable_object) -> tuple[str, dict[str, Any]]:
         optimize_tags=optimize_tags,
     )
     function = transformer.visit(function)
+    if optimize_tags and not transformer.text_conversion_removed_count:
+        if _cache_split_tag_runs(function, callable_object):
+            transformer.text_conversion_removed_count = 1
 
     rewritten_body: list[ast.stmt] = []
     inserted_sigma = 0

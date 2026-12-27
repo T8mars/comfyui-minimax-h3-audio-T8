@@ -172,7 +172,7 @@ def _assert_exported_media(path):
 
 def test_saved_full_and_resume_candidate_execute_real_high_only_relay_eav(monkeypatch, tmp_path, request):
     monkeypatch.syspath_prepend(str(ROOT.parents[1]))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
     from comfy_extras.nodes_custom_sampler import RandomNoise, BasicGuider
     from comfy_extras.nodes_preview_any import PreviewAny
@@ -218,7 +218,7 @@ def test_saved_full_and_resume_candidate_execute_real_high_only_relay_eav(monkey
                              send_sync=lambda *args, **kwargs: None)
 
     def fresh_executor():
-        return execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+        return SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                         asset_manager=SimpleNamespace(enabled=False))
 
     stages = []

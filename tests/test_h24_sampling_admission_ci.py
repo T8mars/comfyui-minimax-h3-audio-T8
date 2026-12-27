@@ -40,7 +40,7 @@ class H24ReviewedSource(unittest.TestCase):
         release = json.loads((ROOT / release_path).read_text(encoding='utf8'))
         sulphur_path = 'tests/fixtures/sulphur_corrector_source.json'
         sulphur = json.loads((ROOT / sulphur_path).read_text(encoding='utf8'))
-        for name in [*self.review['files'], self.path, 'tests/fixtures/h21_reviewed_sampling_1_102.json',
+        for name in [gate.community.RECORD, *self.review['files'], self.path, 'tests/fixtures/h21_reviewed_sampling_1_102.json',
                      *h27['files'], h27_path, *pika['files'], pika_path, *dual['files'], dual_path,
                      *compat['files'], compat_path, *november['files'], november_path,
                      *nov12['files'], nov12_path, *audio['files'], audio_path,

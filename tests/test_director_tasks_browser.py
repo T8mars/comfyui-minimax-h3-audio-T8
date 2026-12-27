@@ -1,11 +1,13 @@
 """Isolated real Chromium task drawer polling; mocked read-only Core API."""
 from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler
 from pathlib import Path
 from threading import Thread
 import uuid
 
 from playwright.sync_api import sync_playwright, expect, Error
+
+from director_static_server import DirectorStaticServer
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -18,10 +20,7 @@ def test_task_drawer_polls_without_editing_or_submitting_and_discards_late_respo
         def guess_type(self, path):
             return 'text/javascript' if path.endswith('.mjs') else super().guess_type(path)
 
-    class LocalServer(ThreadingHTTPServer):
-        request_queue_size = 64  # module graph may start many concurrent requests
-
-    server = LocalServer(('127.0.0.1', 0), partial(Quiet, directory=str(ROOT/'web/director')))
+    server = DirectorStaticServer(('127.0.0.1', 0), partial(Quiet, directory=str(ROOT/'web/director')))
     Thread(target=server.serve_forever, daemon=True).start()
     try:
         with sync_playwright() as playwright:

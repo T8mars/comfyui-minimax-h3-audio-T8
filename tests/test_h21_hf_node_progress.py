@@ -190,9 +190,11 @@ def test_actual_worker_Core_progress_messages_and_failure_nextplain(monkeypatch,
         return state
 
     def end(state, frame, returned, aborted):
-        state.update(success=frame.f_locals["self"].success, returned_None=returned is None, aborted=aborted)
+        result = returned if returned is not None else frame.f_locals["self"]
+        state.update(success=result.success, returned_None=returned is None, aborted=aborted)
 
-    router = OwnedWorkerRouter(main.prompt_worker, execution.PromptExecutor.execute,
+    router = OwnedWorkerRouter(main.prompt_worker,
+        OwnedWorkerRouter.core_request(main.prompt_worker, execution.PromptExecutor),
         begin=begin, observe=lambda state, frame, event, returned: observe(frame, event, state), end=end)
     jobs = []
     for ordinal, label in enumerate(labels):
@@ -230,7 +232,8 @@ def test_actual_worker_Core_progress_messages_and_failure_nextplain(monkeypatch,
     assert values == sorted(set(values)) and values[0] == 1
     assert all(1 <= value <= 8 for value in values)
     selected = requests[ids["selected"]]
-    assert selected["returned_None"] and selected["success"] is (failure is None)
+    assert selected["returned_None"] is (not hasattr(execution, "PromptRun"))
+    assert selected["success"] is (failure is None)
     assert requests[ids["baseline"]]["updates"] == requests[ids["next_plain"]]["updates"] == []
     assert requests[ids["baseline"]]["forwards"] == requests[ids["next_plain"]]["forwards"] == list(range(8))
     if failure is None:

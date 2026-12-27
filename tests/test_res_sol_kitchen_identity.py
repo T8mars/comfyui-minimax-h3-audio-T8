@@ -26,6 +26,8 @@ def test_actual_custom_op_registry_native_binary_and_hot_CPU_dispatch_are_conten
             "d41adbb507c46868446beb1d756d3953a4fc5b9187970baf83f7abe5993c58b9",
         "a9cbf1d900e68d0a4449ccff968fbe0793f5fbc88f29afcf4e90ac3e7fd0d579":
             "5229f25c9886b2207b60162407d6da6d31b92a76a2763ac676124598b7f0e3d1",
+        "3356aaa7361606afbb5c573205800122337494070a14936b38658a9df719c8ba":
+            "e839d149d2a980df9e1dcb6489cc06c25e6bc0b6d4ef63e806989feb5715678c",
     }
     assert contract["CUDA_binary"]["sha256"] == native_by_source[contract["sources"]["comfy_kitchen"]]
     assert set(contract["candidates"]) == {"eager"}
@@ -62,13 +64,18 @@ def test_key_order_cohort_rejects_changed_native_export_helper_or_binary(monkeyp
         changed.setattr(cuda, "_sol_attn_head_dims_rule", constraints.sol_attn_head_dims_call_rule((128,)))
         with pytest.raises(UnverifiedModelStack, match="head-width closure"):
             inspect_sol_kitchen(ck)
-    for owner, name in ((cuda, "sol_key_order"), (cuda, "_group_rows"), (cuda._C, "sol_group_leaves")):
+    modern = contract["sources"]["comfy_kitchen"] == identity._SOL_0245_PINS["comfy_kitchen"]
+    helpers = [(cuda, "sol_key_order"), (cuda, "_group_rows"), (cuda._C, "sol_group_leaves")]
+    if modern:
+        helpers += [(cuda, "_key_basis"), (cuda, "_sol_input_dtype_rule"),
+                    (cuda._C, "sol_group_top"), (cuda._C, "sol_key_basis")]
+    for owner, name in helpers:
         with monkeypatch.context() as changed:
             changed.setattr(owner, name, lambda: pytest.fail("foreign code executed"))
             with pytest.raises(UnverifiedModelStack):
                 inspect_sol_kitchen(ck)
     with monkeypatch.context() as changed:
-        changed.setattr(identity, "_SOL_0243_CUDA", "d41adbb507c46868446beb1d756d3953a4fc5b9187970baf83f7abe5993c58b9")
+        changed.setattr(identity, "_SOL_0245_CUDA" if modern else "_SOL_0243_CUDA", "d41adbb507c46868446beb1d756d3953a4fc5b9187970baf83f7abe5993c58b9")
         with pytest.raises(UnverifiedModelStack, match="source cohort"):
             inspect_sol_kitchen(ck)
     assert not torch.cuda.is_initialized()

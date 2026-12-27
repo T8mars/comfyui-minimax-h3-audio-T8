@@ -19,7 +19,7 @@
     "examples/workflows/111-j20/02_拖动定位与第三槽参考扩画_EXP.json": "2a2a52e97f233b173fb34b84b7636373da67b73c1ea34d68b057923a2c1c188a",
     "h3_t8/audio_spans.py": "b2c2b7ad554c85fc337d3a3bd70cdf8d8a42fae452ab3036ddba16278843bae7",
     "h3_t8/chunked_two_pass_parity.py": "6cc67f87f9aef18c43d5297f097d063e56375ba4e074995e730d264bd9ba7968",
-    "h3_t8/chunked_two_pass_upscale_advanced.py": "c57d176cf3919d42437c2b55ea7869a25d702885f474cec5cb8d67d3a7284372",
+    "h3_t8/chunked_two_pass_upscale_advanced.py": "b288979f8df0b732b5d9a216adfd40684dc645207486406930c9b1f283c611fa",
     "h3_t8/latent_spatial_geometry.py": "bb201e44233e4ba46eba2de0fd0b4c5b23ff8115e1aa4d4cc7971499892431bc",
     "h3_t8/long_video_in_node_loop_effects_advanced.py": "2e6b992926daede0eea55138fcd1916e6f203936913c8b3e61e0d2ab3421e4f4",
     "h3_t8/lora_file_identity.py": "70661291dbe280bb75edf2a9c2c5a16528489640db500bfced3823763c7eed51",
@@ -31,8 +31,8 @@
     "h3_t8/pih3_dwd.py": "62e135c523e901cd9874e218fcad7cb4b04fb4f30558cdf745397e316f4247e4",
     "h3_t8/prompt_edit_scope.py": "ddc3faa5d0b38637053f24bd9c24ca572d2dc8bfb2d9896072a90305e2feb974",
     "h3_t8/video_outpaint_identity.py": "5dca86fdab2052f6ac41f412ee88ed40ca19970c895e97a5e12ea6d0386ab576",
-    "tests/test_community_sampling_admission_ci.py": "433da74027157f3e913638589ca6c7cb603ace2a849508ec2993c5810cd03ada",
-    "tools/sampling_admission_successor.py": "d9b15e69c7b75747bbf6e5ff050fcba6e918158c5a69134480c4a14190022153",
+    "tests/test_community_sampling_admission_ci.py": "af24cedc11172d641fcc3c540b9bcdcced134258d3279f523a4db1c4aefa654a",
+    "tools/sampling_admission_successor.py": "90ad2ba2f7b35080324abb92e677d2b9491a7197418920dedc176b1f9a3d5f9e",
     "tools/verify_sampling_history.py": "bcb6e258968c9ff2a34251c6c52a92cfee43133d648518de2d6df54216b9ef38"
   },
   "baseline_commit": "2820d285ce2b563008715a4a04b8b000727f3de7",
@@ -353,7 +353,7 @@
       "previous": "3edb0e68cf18603e0907cf32ffefdd764bf05fdb881854aea26bf72a9b2f6f38"
     },
     "tests/test_h21_append_registry.py": {
-      "current": "629ac9925c371e83dd42fcf59adf78b8f2333559220fe4b4b33dce3b01c76462",
+      "current": "9b11ebb9b35c0cebbc4eb5611ae80256d78f5e5401c588199298d1bffceaeded",
       "previous": "965f5197647fa2b18faafa80f3800f9575a642b5aeb826f9b9a41bc90d17b66f"
     },
     "tests/test_h27_mask_author.py": {
@@ -361,7 +361,7 @@
       "previous": "0c24c9843c28f6863d2052e24c1949081812816a7367a149f766755b23b9ce97"
     },
     "tests/test_h27_mask_author_browser.py": {
-      "current": "198f90e125bdd6e764b7f3a66150c5cdddd59611cb9106f01dda9e07011420e6",
+      "current": "fc828c627821b4558dc3ec0a762e568227c09ef190150437abc80aa2d6762860",
       "previous": "e580ff42cecdf991b3fa3b302623a2e57bf19500258841352fdd70f62e9e602c"
     },
     "tests/test_h27_visible_keyframe_clock.py": {
@@ -385,11 +385,11 @@
       "previous": "d773b573ebe86d37764a2821f085a0adb29de423f79a4de1da0d64949db097c3"
     },
     "web/director/index.html": {
-      "current": "972139040f20c1c24b1dad431ee88eb2bfc823bbee6ff51931a1124e76c890c5",
+      "current": "653b3c8ec6b5c3e1164ed28026e364f3c0fd88e93dc319e8f11e698905e079a0",
       "previous": "13883431542786949ca9c4e4dd7a9d5f10dff3ab580d62f998f4eecb361f0858"
     },
     "web/director/mask_author_ui.mjs": {
-      "current": "4eaf83f11322f5e6062ed836a1f71c5ddbdcb76f2038aac794ec41771f00f0e8",
+      "current": "97a0b51258374b115ea083689f7fa93004fddc3551fe5cc0b74f21d24091edd5",
       "previous": "2e85088e025ce5e12503a133df3d817d2fdaf1a38c0c88d8215ded413542432c"
     },
     "web/director/sampling_ui.mjs": {
@@ -397,7 +397,7 @@
       "previous": "ee436293f8a6b61ca9b79f8def13c701e090ca3aee21203fd51c5baecb24c3a5"
     },
     "web/director/session.mjs": {
-      "current": "8bf258d4fc0b25d2db8009ae6c693863dec7574d27a49eb0bc16572c2ff7c29c",
+      "current": "e0702db4f86f6bd0a557f37f36120153a53a527b9ca4ead809753a1d29363dc8",
       "previous": "f813ee5043a7d6164fba6a8e7ff56e4dabdfec66ff66e3a0ba1007498745c37e"
     },
     "web/director/workbench.mjs": {

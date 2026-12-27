@@ -4,10 +4,22 @@ import {shotDuration,middleAssetIds,middleInputState,remapMiddleAsset,requiresMi
 import {controlAssetIds,controlInputState,controlSamplingMode,remapControlAsset,requiresControlProtocol,assertControlProtocol,validateControlProject} from './control_state.mjs';
 import {sha256UTF8} from './content_hash.mjs';
 import {configurationEvidenceText} from './candidate_diagnostics.mjs';
-export function directorServiceBase(moduleURL) {
+// Keep the mount point selected by ComfyUI (including /api and subpath proxies).
+function directorMount(moduleURL) {
     const local = new URL('.', moduleURL);
-    return /^\/(?:api\/)?minimax_h3_t8\/director\/$/.test(local.pathname)
-        ? local : new URL('/api/minimax_h3_t8/director/', moduleURL);
+    if (local.pathname.endsWith('/minimax_h3_t8/director/ui-modules/')) return new URL('../', local);
+    if (local.pathname.endsWith('/minimax_h3_t8/director/')) return local;
+    if (/\/extensions\/[^/]+\/director\/$/.test(local.pathname)) {
+        return new URL('../../../api/minimax_h3_t8/director/', local);
+    }
+    return null;
+}
+export function directorServiceBase(moduleURL) {
+    return directorMount(moduleURL) ?? new URL('/api/minimax_h3_t8/director/', moduleURL);
+}
+export function directorViewEndpoint(pageURL) {
+    const base = directorMount(pageURL);
+    return base ? new URL('../../view', base) : new URL('/view', pageURL);
 }
 export function directorUUID() {
     if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
@@ -786,7 +798,7 @@ export function makeDirectorServices(ctx) {
     }
     function viewURL(item) {
         if (!item || !item.filename) return "";
-        const url = new URL("/view", location.origin);
+        const url = directorViewEndpoint(location.href);
         url.searchParams.set("filename", item.filename);
         url.searchParams.set("type", item.type || "output");
         if (item.subfolder) url.searchParams.set("subfolder", item.subfolder);

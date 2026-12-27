@@ -130,7 +130,7 @@ def install(package_file):
         state.event(frame, event, returned)
 
     def finish(state, frame, returned, aborted):
-        report = state.finish(frame, aborted=aborted)
+        report = state.finish(frame, aborted=aborted, returned=returned)
         report["actual_owned_worker_router"] = router.report()
         report["actual_process_PID"] = os.getpid()
         report["actual_request_return_value_is_None"] = returned is None
@@ -138,7 +138,10 @@ def install(package_file):
         report["manifest_sha256"] = record["manifest_sha256"]
         write_new(output / ("prompt-" + state.prompt_id + ".json"), report)
 
-    router = OwnedWorkerRouter(worker, execution.PromptExecutor.execute, begin=begin, observe=observe, end=finish)
+    router = OwnedWorkerRouter(
+        worker, OwnedWorkerRouter.core_request(worker, execution.PromptExecutor),
+        begin=begin, observe=observe, end=finish,
+    )
     active = router.arm()
     write_new(output / "bootstrap.json", dict(status=router.status, activated=active,
         actual_worker_code_file=worker.__code__.co_filename, actual_worker_code_qualname=worker.__code__.co_qualname,

@@ -92,7 +92,7 @@ def graph():
 @pytest.mark.parametrize("change", ["high_prompt", "high_model_patch", "high_video_noise", "low_prompt", "high_cancel"])
 def test_actual_core_cache_only_invalidates_the_changed_phase(monkeypatch, change):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3]))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
     from comfy_extras.nodes_custom_sampler import RandomNoise
     from comfy_extras.nodes_minimax_h3 import EmptyMiniMaxH3LatentAV
@@ -100,7 +100,7 @@ def test_actual_core_cache_only_invalidates_the_changed_phase(monkeypatch, chang
                  MiniMaxH3DualClockSamplerT8, RandomNoise, EmptyMiniMaxH3LatentAV):
         monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, node.__name__, node)
     server = SimpleNamespace(client_id=None, last_node_id=None, sockets_metadata={}, send_sync=lambda *a, **k: None)
-    executor = execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.}, asset_manager=object())
+    executor = SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.}, asset_manager=object())
     calls = []
     cancel = {"enabled": False}
     original = stages._run

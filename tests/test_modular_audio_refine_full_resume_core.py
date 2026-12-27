@@ -154,7 +154,7 @@ def make_tiny_refine_lora(path):
 def _run_saved_resume(tmp_path, monkeypatch, export_media, lora_strength):
     assert os.environ.get("CUDA_VISIBLE_DEVICES") == "-1"
     monkeypatch.syspath_prepend(str(ROOT.parents[1]))
-    import execution
+    from core_prompt_executor import SyncPromptExecutor
     import nodes
     from comfy_extras.nodes_video import CreateVideo, SaveVideo
 
@@ -218,7 +218,7 @@ def _run_saved_resume(tmp_path, monkeypatch, export_media, lora_strength):
     monkeypatch.setattr(relay, "route_prompt_relay_attention", observed)
     server = SimpleNamespace(client_id=None, last_node_id=None, sockets_metadata={},
                              send_sync=lambda *_args, **_kwargs: None)
-    executor = execution.PromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
+    executor = SyncPromptExecutor(server, cache_args={"ram": 0., "ram_inactive": 0.},
                                         asset_manager=SimpleNamespace(enabled=False))
     executor.execute(graph, f"s26-saved-full-resume-{export_media}-cpu",
                      execute_outputs=["200", "31"] if export_media else ["200"])

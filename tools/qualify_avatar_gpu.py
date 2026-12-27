@@ -99,12 +99,14 @@ def main():
                     if not validation[0]:
                         raise RuntimeError(json.dumps(validation, default=str))
                     start, before = time.monotonic(), len(counter)
-                    await executor.execute_async(graph, str(uuid.uuid4()), {'client_id': 'owned-probe'}, ['16', '17'])
-                    events = [e for e, _ in executor.status_messages]
+                    prompt_run = await executor.execute_async(graph, str(uuid.uuid4()), {'client_id': 'owned-probe'}, ['16', '17'])
+                    if prompt_run is None:  # Older Core records the result on its executor.
+                        prompt_run = executor
+                    events = [e for e, _ in prompt_run.status_messages]
                     success = 'execution_success' in events and 'execution_error' not in events
                     item = dict(name=name, success=success, seconds=time.monotonic()-start,
                         forwards=len(counter)-before, validation=validation, resource_after=reader.sample(),
-                        status_events=events, executor_success=executor.success)
+                        status_events=events, executor_success=prompt_run.success)
                     if interrupted:
                         valid_count = 1 <= item['forwards'] < 8 if name == 'cancel_after_actual_preview' else item['forwards'] == 1
                         if success or 'execution_interrupted' not in events or not valid_count:
@@ -113,9 +115,9 @@ def main():
                         item['interrupted_without_output'] = True
                     else:
                         if not success or item['forwards'] != expected:
-                            errors = [{k: v for k, v in data.items() if k in {'node_id', 'exception_message', 'exception_type', 'traceback'}} for event, data in executor.status_messages if event == 'execution_error']
+                            errors = [{k: v for k, v in data.items() if k in {'node_id', 'exception_message', 'exception_type', 'traceback'}} for event, data in prompt_run.status_messages if event == 'execution_error']
                             raise RuntimeError('Actual generation failed: ' + json.dumps(item) + str(errors))
-                        item['history'] = executor.history_result
+                        item['history'] = prompt_run.history_result
                         if name.startswith('avatar_progressive'):
                             cached = await executor.caches.outputs.get('11')
                             item['avatar_report'] = json.loads(cached.outputs[1][0])

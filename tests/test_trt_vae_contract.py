@@ -16,14 +16,15 @@ from h3_audio_t8_pkg.trt_vae_decode import decode_raw_latent
 def fake_tile(z):
     # Tile-local statistics intentionally expose ordering / blending differences.
     raw = z[:, :3].repeat_interleave(4, 2).repeat_interleave(16, 3).repeat_interleave(16, 4)
-    return raw + z.mean() * 0.05
+    # Core can batch several tiles; keep each batch item's statistics local.
+    return raw + z.mean(dim=(1, 2, 3, 4), keepdim=True) * 0.05
 
 
 def core_shell():
     # Execute actual installed Core methods without constructing/loading weights.
     core = MiniMaxH3VideoVAE.__new__(MiniMaxH3VideoVAE)
     torch.nn.Module.__init__(core)
-    for name, value in dict(vae_ratio=16, vae_ratio_t=4, clip_length=17,
+    for name, value in dict(noncausal=False, still_frame=None, vae_ratio=16, vae_ratio_t=4, clip_length=17,
                             token_drop=3, frame_pre_padding=3, tokens_chunk_size=5,
                             token_overlap=2, frame_overlap=5, tile_size=256,
                             tile_overlap_min=64, tiling=True).items():
