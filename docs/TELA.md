@@ -53,7 +53,7 @@ $env:T8_TELA_VRAM_MB = '8192'
 - **实时状态**：运行时只向发起任务的客户端发送简短状态，约每秒刷新一次，右下角可关闭。显示的是**整卡**用量与系统可用内存，不是 Tela 进程独占量。CPU 前端会尝试通过可选的 NVML 读取单卡数据，不为监控初始化 CUDA；无法确认设备就不代卸模型。关闭「实时状态」不影响预算决策。
 - 在极速生成的 `report_json → resources` 查看回收前后、实际请求预算和状态。`scheduled` 只是已安排，不代表已卸载；延迟结果见后台日志或稍后查「环境检查」的 `vram_loaded`。不支持卸载不影响已取回的成片。任务删除回执 `job_removed` 不是显存释放回执。
 
-做速度或逐帧对照时请尽量保持同卡余量一致。显存紧张时，即使种子和采样表不变，Tela 内部调度也可能影响耗时和结果。[查看本版速度和一致性实测](RELEASE_1.116.0.md)。
+做速度或逐帧对照时请尽量保持同卡余量一致。显存紧张时，即使种子和采样表不变，Tela 内部调度也可能影响耗时和结果。[查看 v1.116.0 速度和一致性实测](RELEASE_1.116.0.md)。
 
 ### 排队、超时和回收怎么判断
 
@@ -65,7 +65,7 @@ $env:T8_TELA_VRAM_MB = '8192'
 
 ## 潜空间双采：先选哪一种？
 
-从 [v1.116.0 工作流包](https://github.com/T8mars/comfyui-minimax-h3-audio-T8/releases/download/v1.116.0/T8_Tela_Workflows_v1.116.0.zip) 解压后，把根目录的 **01_Pika_4加2_快速.json** 或 **02_Pika_6加3_完整细化.json** 拖进画布。先在 Load Image 选择自己的图片。API 子目录只用于程序提交，不要拖入画布。详见[版本说明与工作流选择](RELEASE_1.116.0.md)。
+从 [v1.117.0 工作流包](https://github.com/T8mars/comfyui-minimax-h3-audio-T8/releases/download/v1.117.0/T8_Tela_Workflows_v1.117.0.zip) 解压后，把根目录的 **01_Pika_4加2_快速.json** 或 **02_Pika_6加3_完整细化.json** 拖进画布。先在 Load Image 选择自己的图片。API 子目录只用于程序提交，不要拖入画布。详见[版本说明与工作流选择](RELEASE_1.117.0.md)。
 
 **想快就选 split；想保留完整一采再细化，选 refine。** 两者都在同一次 Tela 任务里完成，不经过 MP4 二次编码，不需要手动再加载一次相同的底模或 LoRA。
 
@@ -99,7 +99,7 @@ $env:T8_TELA_VRAM_MB = '8192'
 **原版 0.6.1 的 HTTP 服务**在读取图像或视频参考时可能报 `cannot upgrade shared ledger gate`（[上游 #562](https://github.com/sfumato-ai/tela/issues/562)）。本地直跑不经过这段代码。只更新 T8 节点会增加提示，**不会替你修改正在运行的引擎**。
 
 - 不需要常驻：上面的 `tela_local` 可继续用官方 0.6.1，无需补丁。
-- 需要常驻且使用 Windows x64 cu134：从 [T8 v1.116.0 附件](https://github.com/T8mars/comfyui-minimax-h3-audio-T8/releases/tag/v1.116.0) 下载 **Tela_0.6.1_T8_RefFix1_Windows_x64_cu134.zip**，核对 SHA256SUMS.txt。先解压原版 [tela-windows-x86_64-cu134.zip](https://github.com/sfumato-ai/tela/releases/download/v0.6.1/tela-windows-x86_64-cu134.zip)。将附件内的 `bin/tela-t8.exe` 放在原版 `bin/tela.exe` **旁边**，保留附件许可、原目录的 DLL、assets 和 presets。不要覆盖原文件、混用 cu128 或把 EXE 放进 custom_nodes。另需 FFmpeg 与 ffprobe 在 PATH 中。
+- 需要常驻且使用 Windows x64 cu134：从 [T8 v1.117.0 附件](https://github.com/T8mars/comfyui-minimax-h3-audio-T8/releases/tag/v1.117.0) 下载 **Tela_0.6.1_T8_RefFix1_Windows_x64_cu134.zip**，核对 SHA256SUMS.txt。先解压原版 [tela-windows-x86_64-cu134.zip](https://github.com/sfumato-ai/tela/releases/download/v0.6.1/tela-windows-x86_64-cu134.zip)。将附件内的 `bin/tela-t8.exe` 放在原版 `bin/tela.exe` **旁边**，保留附件许可、原目录的 DLL、assets 和 presets。不要覆盖原文件、混用 cu128 或把 EXE 放进 custom_nodes。另需 FFmpeg 与 ffprobe 在 PATH 中。
 - 这是独立、非官方的 `0.6.1+t8.ref1`，基于 [mangfufu 的 PR #565](https://github.com/sfumato-ai/tela/pull/565) 的 `cefaf78` 构建。源码差异和编译说明随附件提供。请先阅读 [Tela BUSL-1.1 许可及生产使用条件](https://github.com/sfumato-ai/tela/blob/v0.6.1/LICENSE)，不适用本插件的 GPL-3.0-or-later 许可。其他平台可选本地直跑或自行使用包含相应修复的服务。
 - 已有服务：停止旧服务后启动新进程，再做环境检查，确认 `health.version`。仅替换客户端或复制文件而不重启服务不会生效。回退时停止修订版，重新调用原来的 `tela.exe` 即可。原版 0.6.1 带参考请用直跑。
 

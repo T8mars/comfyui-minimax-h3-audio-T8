@@ -2,7 +2,7 @@
   "tela_optional_backend": {
     "preserved_registered_prefix": 855,
     "registered_nodes": 856,
-    "release_version": "1.116.0",
+    "release_version": "1.117.0",
     "status": "experimental_opt_in",
     "guide": "docs/TELA.md",
     "backends": ["tela_local", "tela_service", "native"],
@@ -1681,7 +1681,7 @@
     ]
   },
   "name": "minimax-h3-audio-T8",
-  "version": "1.116.0",
+  "version": "1.117.0",
   "release_1_79_0": {
     "scope": "Dual-MODEL4+learned-upscale+4, KJ/Sol integration, official regular Topaz upscaling, R1 reliability, VDN upstream override coexistence",
     "qualification": "Reviewed two-segment8s prefix-lock sample accepted; old workflow defaults preserved.177 targetedCPU and62 VDN/Core checks passed; no GPU rerun for override gate removal.",
