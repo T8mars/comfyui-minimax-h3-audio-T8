@@ -504,7 +504,9 @@ def _after_restart(receipt, core_epoch):
 def batch_status(store, batch_id, status_lookup, output_root, *, core_epoch=None):
     """Reconcile receipts against Core and media, with no queue side effect."""
     batch = load_batch(store, batch_id)
-    receipts, prompts = scan_request_receipts(store)
+    request_ids = (rid for item in batch["items"]
+                   for rid in (item["request_id"], *item["previous_request_ids"]))
+    receipts, prompts = scan_request_receipts(store, request_ids=request_ids)
     records = []
     for item in batch["items"]:
         receipt_path = contained(store.root, f"requests/{item['request_id']}.json")

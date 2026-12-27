@@ -57,6 +57,47 @@ def dispatch(handler, body, *, length=1000, match_info=None):
     return response.status, json.loads(response.body)
 
 
+def test_read_only_path_check_requires_catalogue_and_file(radar_routes, monkeypatch, tmp_path):
+    import folder_paths
+    _, handlers = radar_routes
+    handler = handlers[director_routes.PREFIX + "/model-recipe/paths"]
+    hits = []
+    namespace = ["lost/file.safetensors", "other/file.safetensors", "ok.safetensors",
+                 "unrelated.safetensors", "../file.safetensors"]
+    existing = tmp_path / "good.safetensors"
+    existing.write_bytes(b"only checking existence, do not open as weights")
+
+    def resolve(category, name):
+        hits.append((category, name))
+        assert category == "loras" and name in namespace
+        assert not name.startswith("../") and name != "unrelated.safetensors"
+        return str(tmp_path / "gone" if name.startswith("lost") else existing)
+
+    monkeypatch.setattr(folder_paths, "get_filename_list", lambda folder: namespace)
+    monkeypatch.setattr(folder_paths, "get_full_path", resolve)
+    body = [{"category": "loras", "selection": s} for s in (
+        "lost/file.safetensors", "old\\file.safetensors", "ok.safetensors", "unlisted.safetensors")]
+    status, report = dispatch(handler, body)
+    assert status == 200
+    assert report["results"] == [
+        dict(found=False, listed=True, same_name=["other/file.safetensors"]),
+        dict(found=False, listed=False, same_name=["other/file.safetensors"]),
+        dict(found=True, listed=True, same_name=[]),
+        dict(found=False, listed=False, same_name=[]),
+    ]
+    assert not any(report[k] for k in ("automatic_changes", "saved", "queued"))
+    assert len(hits) == 3 and str(tmp_path) not in json.dumps(report)
+    existing.unlink()
+    assert not dispatch(handler, body)[1]["results"][2]["found"]
+    hits.clear()
+    for invalid in ("", "C:/file", "/file", "../file", "..\\file", None, [], "a\0b"):
+        assert dispatch(handler, [*body, dict(category="loras", selection=invalid)])[0] == 400
+    assert dispatch(handler, body * 17)[0] == 400
+    assert dispatch(handler, body, length=None)[0] == 400
+    assert dispatch(handler, [dict(category="input", selection="secret.png")])[0] == 400
+    assert not hits
+
+
 def test_recipe_card_route_is_explicit_bounded_and_never_saves_or_queues(radar_routes, monkeypatch):
     from h3_audio_t8_pkg import model_recipe_cards
 

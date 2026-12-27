@@ -195,6 +195,14 @@ class MiniMaxH3TelaVideoT8(io.ComfyNode):
                 client = TelaClient(timeout=timeout_s, interrupt=interrupt, resources=session)
                 video, report = client.render(recipe.http(), recipe.decode, bar.update_absolute)
                 report["backend"] = SERVICE
+            # Report timing anomalies without modifying or discarding the movie.
+            info = report.get("result", {})
+            session.decoded(info)
+            alerts = info.get("timing", {}).get("warnings", [])
+            if alerts:
+                session.warnings.extend(alerts)
+                report["warning"] = " ".join(filter(None, (report.get("warning"), *alerts,
+                                                          "成片与原音保持不变，请核对。")))
             ok = True
         finally:
             session.finish(ok)

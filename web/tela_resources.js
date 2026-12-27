@@ -3,7 +3,9 @@ import { api } from "../../scripts/api.js";
 
 const phases = {
     checking: "检查本地引擎", starting: "准备引擎", reclaim: "按需释放显存", warm: "复用常驻服务",
-    queued: "等待服务", running: "正在生成", done: "生成完成", failed: "本次未完成",
+    submitting: "正在提交 · 取消需先确认任务 ID", queued: "等待服务", running: "正在生成",
+    receiving: "取回成片", verifying: "校验画面与声音", cleanup: "清理本次任务",
+    done: "生成完成", failed: "本次未完成",
 };
 const engines = { tela_local: "本地直跑", tela_service: "常驻服务" };
 const releases = {
@@ -80,6 +82,14 @@ function update({detail: d}) {
     ui.status.textContent = phases[d.phase] + "  ·  " + d.elapsed_s.toFixed(1) + " 秒";
     ui.status.style.color = d.phase === "failed" ? "#ffbca0" : "#8ce3c1";
     const lines = [];
+    if (d.phase === "done") {
+        if ([d.width,d.height,d.frames].every(n=>valid(n) && n > 0))
+            lines.push("实测  " + d.width + "×" + d.height + " · " + d.frames + " 帧");
+        if (d.timing_warning === true) {
+            lines.push("请核对音画时间，详见 report_json");
+            ui.status.style.color = "#ffd493";
+        }
+    }
     const free = d.vram_free_mb, total = d.vram_total_mb;
     ui.meter.hidden = !(valid(free) && valid(total) && total > 0 && free <= total);
     if (!ui.meter.hidden) {
@@ -114,4 +124,119 @@ function install() {
     api.addEventListener("reconnecting", () => reset());
     window.addEventListener("resize", place);
 }
-app.registerExtension({ name: "minimax-h3-audio-t8.tela-resources", setup: install });
+// Annotate the existing graph; never insert, reorder, or serialize a widget.
+const twoPass = "MiniMaxH3TelaTwoPassT8";
+const optionsNode = "MiniMaxH3TelaOptionsT8";
+const renderNode = "MiniMaxH3TelaVideoT8";
+const resourcesNode = "MiniMaxH3TelaResourcesT8";
+const typeOf = node => node?.comfyClass || node?.type;
+const installedNodes = new WeakSet();
+const dimmed = new WeakMap();
+
+function socket(node, name) {
+    const index = node?.inputs?.findIndex(input=>input.name===name) ?? -1;
+    if (index < 0) return null;
+    if (node.isInputConnected) return node.isInputConnected(index) ? index : null;
+    return node.inputs[index].link != null ? index : null;
+}
+function field(node, name) {
+    if (socket(node,name) !== null) return undefined; // Don't guess a linked widget's value.
+    return node?.widgets?.find(w=>w.name===name)?.value;
+}
+function upstream(node) {
+    const visited = new Set();
+    while (node && !visited.has(node)) {
+        visited.add(node);
+        const input = socket(node,"options");
+        if (input === null) return null;
+        node = node.getInputNode?.(input);
+        if (typeOf(node) !== resourcesNode) return node;
+    }
+    return null;
+}
+function downstream(node) {
+    const visited = new Set();
+    while (node && !visited.has(node)) {
+        visited.add(node);
+        const next = node.getOutputNodes?.(0);
+        if (next?.length !== 1) return null;
+        node = next[0];
+        if (typeOf(node) !== resourcesNode) return typeOf(node) === renderNode ? node : null;
+    }
+    return null;
+}
+
+function dimInactive(node) {
+    const mode = field(node, "mode");
+    for (const w of node.widgets || []) {
+        const skip = (mode === "split" && ["denoise","refine_steps"].includes(w.name)) ||
+                     (mode === "refine" && ["split","split_sigma"].includes(w.name));
+        if (skip && !dimmed.has(w) && !w.disabled) {
+            dimmed.set(w, {disabled:w.disabled,tooltip:w.tooltip});
+            w.disabled = true;
+            w.tooltip = "当前模式不使用此值。切换模式会恢复原设置。";
+        } else if (!skip && dimmed.has(w)) {
+            Object.assign(w, dimmed.get(w)); dimmed.delete(w);
+        }
+    }
+}
+
+function recipeLabel(node) {
+    const isVideo = typeOf(node) === renderNode;
+    const dual = isVideo ? upstream(node) : node;
+    if (typeOf(dual) !== twoPass) return "";
+    const video = isVideo ? node : downstream(dual);
+    if (field(video,"backend") === "native") return "原生直通 · 不执行 Tela";
+    const mode = field(dual,"mode");
+    if (!["split","refine"].includes(mode)) return "双采方式由上游提供";
+    const options = upstream(dual);
+    const knots = typeOf(options) === optionsNode ? field(options,"knots") : null;
+    const steps = field(video,"steps");
+    const stepSource = !video || steps === undefined || (options && knots === undefined) ? "上游" : null;
+    const count = typeof knots==="string" && knots.trim() ? knots.split(",").length-1 : 0;
+    if (steps && count) return "steps 和 knots 同时指定 · 请核对";
+    const sampler = field(dual,"stage2_sampler");
+    const method = sampler === "inherit" ? field(options,"sampler") : sampler;
+    const stage = method && method!=="inherit" ? String(method).toUpperCase() : "沿用采样器";
+    const size = (n,x,y) => field(n,x) && field(n,y) ? field(n,x)+"×"+field(n,y) : "动态尺寸";
+    const dest = size(dual,"target_width","target_height");
+    const dims = video ? size(video,"width","height")+" → "+dest : dest;
+    const refine = field(dual,"refine_steps");
+    const segments = mode==="split" ? field(dual,"split") || "上游分段" :
+        (stepSource || steps || count || "自动") + " + " + (refine === undefined ? "上游" : refine || "引擎决定");
+    const note = mode==="split" ? "分段" : "细化 "+(field(dual,"denoise") ?? "动态");
+    return "配方 " + [segments, dims, stage, note].join(" · ");
+}
+function attachRecipe(node) {
+    if (![twoPass,renderNode].includes(typeOf(node)) || installedNodes.has(node)) return;
+    installedNodes.add(node);
+    if (typeOf(node) === twoPass) {
+        const sync = () => { dimInactive(node); node.setDirtyCanvas?.(true,false); };
+        for (const event of ["onConfigure","onWidgetChanged","onConnectionsChange"]) {
+            const original = node[event];
+            node[event] = function(...args) {
+                const result = original?.apply(this,args);
+                sync();
+                return result;
+            };
+        }
+        const mode = node.widgets?.find(w=>w.name==="mode");
+        if (mode) {
+            const original = mode.callback;
+            mode.callback = function(...args) {
+                const result = original?.apply(this,args);
+                sync();
+                return result;
+            };
+        }
+        dimInactive(node);
+    }
+    if (typeof window.LGraphBadge !== "function" || !Array.isArray(node.badges)) return;
+    const badge = new window.LGraphBadge({text:"",fgColor:"#cff8ea",bgColor:"#163a34",fontSize:12});
+    node.badges.push(()=>{
+        // Nodes can be disconnected or only partially configured during graph loading.
+        try { badge.text = recipeLabel(node); } catch { badge.text = ""; }
+        return badge;
+    });
+}
+app.registerExtension({ name: "minimax-h3-audio-t8.tela-resources", setup: install, nodeCreated: attachRecipe });

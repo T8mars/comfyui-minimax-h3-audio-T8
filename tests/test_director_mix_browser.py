@@ -37,6 +37,8 @@ def test_native_browser_waveform_gain_drag_solo_and_frozen_wav_export(tmp_path,m
         control('music').select_option(project['assets'][1]['id'])
         control('analyze').click()
         expect(control('status')).to_contain_text('已固定 46 帧',timeout=40000)
+        expect(control('timing')).to_contain_text('分析处理')
+        expect(control('timing')).to_contain_text('排队')
         control('track').select_option('music')
         # One-frame trims still have two legal envelope boundaries.
         out_frame=panel.locator('[data-mix-field="out_frame"]')
@@ -52,9 +54,12 @@ def test_native_browser_waveform_gain_drag_solo_and_frozen_wav_export(tmp_path,m
         # A failed solo must not offer the last full-track WAV as its result.
         control('preview').click()
         expect(control('status')).to_contain_text('全轨试听就绪')
+        expect(control('timing')).to_contain_text('渲染处理')
+        expect(control('timing')).to_contain_text('传输及其他')
         page.route('**/mix/*/renders/*',lambda r:r.fulfill(status=400,json={'error':'试听失败测试'}),times=1)
         control('solo').click()
         expect(control('status')).to_contain_text('试听失败测试')
+        expect(control('timing')).not_to_contain_text('渲染处理')
         expect(control('download')).to_be_hidden()
         expect(control('use')).to_be_disabled()
         assert control('audio').get_attribute('src') is None
@@ -96,6 +101,7 @@ def test_native_browser_waveform_gain_drag_solo_and_frozen_wav_export(tmp_path,m
         control('preview').click()
         expect(control('status')).to_contain_text('全轨试听就绪')
         page.wait_for_function("document.querySelector('[data-mix-audio]')?.readyState>=1")
+        expect(control('timing')).to_contain_text('WAV 元数据')
         wav_url=control('download').get_attribute('href')
         wav=page.request.get(wav_url).body()
         control('use').click()

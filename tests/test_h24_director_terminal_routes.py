@@ -437,3 +437,52 @@ def test_duplicate_retains_original_terminal_and_media_even_after_core_epoch_cha
             assert row["retry_available"] is False
     assert calls == []
     assert all(item.read_bytes() == value for item, value in before.items())
+
+
+def test_incremental_lookup_refreshes_selected_and_recounts_unrelated_changes(tmp_path, monkeypatch):
+    from h3_audio_t8_pkg.director_outcomes import scan_request_receipts
+    store, project, path, original = receipt_job(tmp_path)
+    other = path.with_name(str(uuid.uuid4()) + ".json")
+    other_id = str(uuid.uuid4())
+    unrelated = {"project_id": str(uuid.uuid4()), "prompt_id": other_id, "state": "submitting"}
+    atomic_json(other, unrelated)
+    prompt = original["prompt_id"]
+    full, counts = scan_request_receipts(store)
+    assert len(full) == 2 and counts[prompt] == 1
+    read = Path.read_text
+    reads = []
+
+    def record(item, *args, **kwargs):
+        reads.append(item)
+        return read(item, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", record)
+    selected, counts = scan_request_receipts(store, prompt_id=prompt)
+    assert list(selected) == reads == [path]
+    assert counts[other_id] == 1
+    selected[path]["state"] = "do not cache me"
+    assert scan_request_receipts(store, project_id=project)[0][path] == original
+    atomic_json(other, {**unrelated, "prompt_id": prompt})
+    assert routes._observe_director_job(store, prompt)["state"] == "needs_review"
+    assert scan_request_receipts(store, request_ids=[path.stem])[1][prompt] == 2
+    # Damage, deletion and recreation must not keep a stale routing entry.
+    other.write_text("{", encoding="utf-8")
+    selected, counts = scan_request_receipts(store, request_ids=[other.stem])
+    assert selected == {other: None} and counts[prompt] == 1
+    other.unlink()
+    assert scan_request_receipts(store, request_ids=[other.stem])[0] == {}
+    atomic_json(other, unrelated)
+    assert scan_request_receipts(store, project_id=unrelated["project_id"])[0] == {other: unrelated}
+
+
+def test_incremental_lookup_separates_roots_with_identical_names(tmp_path):
+    from h3_audio_t8_pkg.director_outcomes import scan_request_receipts
+    from h3_audio_t8_pkg.director_project import ProjectStore
+    store, _, path, original = receipt_job(tmp_path)
+    another = ProjectStore(tmp_path/"other", tmp_path/"input")
+    p = another.root / "requests" / path.name
+    atomic_json(p, {**original, "prompt_id": str(uuid.uuid4())})
+    prompt = original["prompt_id"]
+    for _ in range(2):
+        assert list(scan_request_receipts(store, prompt_id=prompt)[0]) == [path]
+        assert scan_request_receipts(another, prompt_id=prompt)[0] == {}

@@ -11,7 +11,7 @@ def test_tela_panel_rejects_delayed_messages_and_preserves_hidden_nodes():
         "/": ("text/html", '<!doctype html><meta charset="utf-8"><script type="module" '
               'src="/extensions/t8/tela_resources.js"></script><main>graph</main>'),
         "/extensions/t8/tela_resources.js": ("text/javascript", module),
-        "/scripts/app.js": ("text/javascript", "export const app={registerExtension(e){e.setup(); e.setup()}}"),
+        "/scripts/app.js": ("text/javascript", "export const app={registerExtension(e){window.extension=e;e.setup();e.setup()}}"),
         "/scripts/api.js": ("text/javascript", "export const api = window.events = new EventTarget()"),
     }
     origin = "http://127.0.0.1:28976"
@@ -48,9 +48,11 @@ def test_tela_panel_rejects_delayed_messages_and_preserves_hidden_nodes():
             event("execution_start", prompt_id="second")
             send("first", 2, phase="failed")
             assert not panel.is_visible()
-            send("second", 5, phase="done", release="skipped_changed_service")
+            send("second", 5, phase="done", release="skipped_changed_service",
+                 width=1120, height=640, frames=73, timing_warning=True)
             send("second", 4)
             assert "生成完成" in panel.inner_text() and "服务已切换" in panel.inner_text()
+            assert "1120×640 · 73 帧" in panel.inner_text() and "核对音画" in panel.inner_text()
             panel.locator("button").click()
             send("second", 6, node_id="9" * 128)
             assert panel.is_visible()
@@ -64,5 +66,49 @@ def test_tela_panel_rejects_delayed_messages_and_preserves_hidden_nodes():
             event("reconnecting")
             send("third", None)
             assert panel.is_visible() and "正在生成" in panel.inner_text()
+            assert "核对音画" not in panel.inner_text() and "1120×640" not in panel.inner_text()
+            _check_recipe_badges(page)
         finally:
             browser.close()
+
+
+def _check_recipe_badges(page):
+    state = page.evaluate("""() => {
+        window.LGraphBadge = class {constructor(fields){Object.assign(this, fields);}};
+        const mk=(type, values, input)=>({
+            comfyClass:'MiniMaxH3Tela'+type+'T8', widgets:Object.entries(values).map(([name,value])=>({name,value})),
+            inputs:[{name:'options'}], isInputConnected(i){return i===0?!!input:this.connected;},
+            getInputNode(){return input;}, badges:[], calls:0, onConfigure(){this.calls++;return 17;}
+        });
+        const options=mk('Options',{knots:'1.0,0.97,0.92,0.8,0.57,0.33,0',sampler:'lcm'});
+        const dual=mk('TwoPass',{mode:'refine',target_width:1120,target_height:640,split:'4+2',
+            split_sigma:0,denoise:.8,refine_steps:3,stage2_sampler:'inherit'},options);
+        const resources=mk('Resources',{},dual);
+        const video=mk('Video',{steps:0,width:896,height:512,backend:'tela_local'},resources);
+        dual.getOutputNodes=()=>[resources];resources.getOutputNodes=()=>[video];
+        const label=n=>n.badges[0]().text, field=k=>dual.widgets.find(x=>x.name===k);
+        const values=()=>JSON.stringify(dual.widgets.map(x=>x.value));
+        const before=values(), disabled=()=>dual.widgets.filter(w=>w.disabled).map(w=>w.name);
+        field('denoise').tooltip='keep';
+        for(const n of [dual,video,dual])window.extension.nodeCreated(n);
+        const ret=dual.onConfigure();
+        const result={ret,calls:dual.calls,unique:dual.badges.length,fixed:label(video),preview:label(dual),
+            unchanged:before===values(),refine:disabled()};
+        field('refine_steps').value=0;
+        result.auto=label(video);
+        field('mode').value='split';field('mode').callback();
+        result.split=disabled();result.splitLabel=label(dual);
+        dual.inputs.push({name:'mode'});dual.connected=true;dual.onConnectionsChange();
+        result.dynamic=label(video);result.linkedDisabled=disabled();result.tooltip=field('denoise').tooltip;
+        video.widgets.find(w=>w.name==='backend').value='native';
+        result.native=label(video);
+        return result;
+    }""")
+    assert state['ret'] == 17 and state['calls'] == 1 and state['unique'] == 1 and state['unchanged']
+    assert state['fixed'] == state['preview']
+    assert all(s in state['fixed'] for s in ('6 + 3', '896×512 → 1120×640', 'LCM', '细化 0.8'))
+    assert '4+2' not in state['fixed'] and '引擎决定' in state['auto']
+    assert state['refine'] == ['split', 'split_sigma']
+    assert state['split'] == ['denoise', 'refine_steps'] and '4+2' in state['splitLabel']
+    assert state['linkedDisabled'] == [] and state['tooltip'] == 'keep'
+    assert '上游' in state['dynamic'] and '不执行 Tela' in state['native']

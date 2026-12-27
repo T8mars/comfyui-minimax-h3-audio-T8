@@ -20,6 +20,42 @@ export function createMixEditor(host,{film,assets,api,selectMix}){
     }
     let source=null,config=null,render=null,changed=false,chosen=false,blocked=false,busy=false,disposed=false,point=0,drag=null;
     const report=text=>{$('status').textContent=text;};
+    // A proxy or older backend may omit Server-Timing. Never infer the
+    // duration of a missing phase or put diagnostics in the signed mix.
+    const timing = element('small');
+    timing.className='o-tip'; timing.dataset.mixTiming='';
+    $('status').after(timing);
+    let activeRequest;
+    function startTiming(label) {
+        const controller=new AbortController();
+        const metrics = {start:performance.now(),signal:controller.signal};
+        timing.textContent='';
+        const timer = setInterval(()=>{
+            if(!disposed)timing.textContent=label+'已等待 '+Math.floor((performance.now()-metrics.start)/1000)+' 秒';
+        },1000);
+        activeRequest=()=>{clearInterval(timer);controller.abort();};
+        metrics.stop=()=>{
+            activeRequest=null;
+            clearInterval(timer);
+            if(disposed)return;
+            const total=performance.now()-metrics.start;
+            const parts=[label+'请求 '+Math.round(total)+' ms'];
+            const header=metrics.header||'';
+            const queue=header.match(/\bt8_queue;dur=([\d.]+)/);
+            const work=header.match(/\bt8_(?:analyze|render);dur=([\d.]+)/);
+            if(queue&&work&&Number.isFinite(+queue[1]+ +work[1])){
+                parts.push('排队 '+Math.round(+queue[1])+' ms',label+'处理 '+Math.round(+work[1])+' ms',
+                    '传输及其他 '+Math.max(0,Math.round(total-queue[1]-work[1]))+' ms');
+            }
+            timing.textContent=parts.join(' · ');
+        };
+        return metrics;
+    }
+    $('audio').addEventListener('loadedmetadata',()=>{
+        if(disposed||!render||$('audio').currentSrc!==render.url||render.loaded)return;
+        render.loaded=true;
+        timing.textContent+=' · WAV 元数据 '+Math.round(performance.now()-render.loadStart)+' ms';
+    });
     const current=()=>$('track').value;
     const track=()=>config?.tracks[current()];
     const sync=()=>{
@@ -37,6 +73,7 @@ export function createMixEditor(host,{film,assets,api,selectMix}){
         choice($('dialogue'),rows);choice($('music'),rows);
     }
     function clearPreview(){
+        timing.textContent='';
         const player=$('audio');player.pause();player.removeAttribute('src');player.load();
         $('download').removeAttribute('href');$('download').hidden=true;render=null;
     }
@@ -168,26 +205,28 @@ export function createMixEditor(host,{film,assets,api,selectMix}){
     async function measure(){
         if(changed&&!confirm('重新读取会重置没有导出的设置。继续？'))return;
         busy=true;sync();report('正在读取固定的原声与选定音轨，不生成视频。');
+        const metrics=startTiming('分析');
         try{
-            const next=await api.prepare(film,$('dialogue').value||null,$('music').value||null);
+            const next=await api.prepare(film,$('dialogue').value||null,$('music').value||null,metrics);
             if(disposed||!next)return;
             if(chosen){selectMix(null,true);blocked=true;}
             chosen=false;clearPreview();source=next;config=structuredClone(next.defaults);changed=false;point=0;
             choice($('track'),Object.keys(next.tracks).map(role=>[role,roleName[role]]),'dialogue');
             report('已固定 '+source.frames+' 帧的音轨波形，可以调音。');draw();
         }catch(error){if(!disposed)report(error.message);}
-        finally{busy=false;if(!disposed)sync();}
+        finally{metrics.stop();busy=false;if(!disposed)sync();}
     }
     async function audition(solo){
         if(!source)return;
         busy=true;clearPreview();sync();report('正在合成试听 WAV…');
+        const metrics=startTiming('渲染');
         try{
-            const requestConfig=structuredClone(config),result=await api.render(film,source,requestConfig,solo);
+            const requestConfig=structuredClone(config),result=await api.render(film,source,requestConfig,solo,metrics);
             if(disposed||!result)return;
-            render={...result,requestConfig};$('audio').src=result.url;$('download').href=result.url;$('download').hidden=false;
+            render={...result,requestConfig,loadStart:performance.now()};$('audio').src=result.url;$('download').href=result.url;$('download').hidden=false;
             report((solo?'独奏只供试听，不会写进导出。':'全轨试听就绪，可指定此 WAV 用于导出。')+' · '+result.samples+' 样本');
         }catch(error){if(!disposed)report(error.message+(chosen?' 已选定的导出音轨未更改。':''));}
-        finally{busy=false;if(!disposed)sync();}
+        finally{metrics.stop();busy=false;if(!disposed)sync();}
     }
     host.addEventListener('toggle',()=>{if(host.open)refresh();});
     host.addEventListener('click',event=>{
@@ -208,5 +247,5 @@ export function createMixEditor(host,{film,assets,api,selectMix}){
         }catch(error){report(error.message);}
     });
     refresh();sync();
-    return {mayClose(){return !(changed||chosen)||confirm('关闭会清除本窗口的混音选用状态，已导出的文件和原片保留。继续？');},dispose(){disposed=true;$('audio').pause();}};
+    return {mayClose(){return !(changed||chosen)||confirm('关闭会清除本窗口的混音选用状态，已导出的文件和原片保留。继续？');},dispose(){disposed=true;activeRequest?.();$('audio').pause();}};
 }

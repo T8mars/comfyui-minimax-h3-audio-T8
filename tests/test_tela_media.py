@@ -169,3 +169,37 @@ def test_forced_single_mp4_requires_an_actual_track_without_a_second_decode(with
             build(**args, audio="forced")
         assert build(**args, audio="generate").media == list(refs)
         assert build(**args, audio="none").media == list(refs)
+
+
+@pytest.mark.parametrize("fps,samples,delay,expected", [
+    (24, 32000, 0, None), (24, 6400, 0, "终点"),
+    (24, 32000, 32000, "起点"), (12, 32000, 0, "帧率"),
+])
+def test_timing_diagnostics_preserve_encoded_movie(fps, samples, delay, expected):
+    buf = BytesIO()
+    with av.open(buf, mode="w", format="mp4") as out:
+        video = out.add_stream("libx264", rate=fps)
+        video.width, video.height, video.pix_fmt = 64, 48, "yuv420p"
+        audio = out.add_stream("aac", rate=32000)
+        audio.layout = "mono"
+        for i in range(24):
+            picture = av.VideoFrame.from_ndarray(np.full((48, 64, 3), i, np.uint8), format="rgb24")
+            picture.pts = i
+            out.mux(video.encode(picture))
+        out.mux(video.encode())
+        frame = av.AudioFrame.from_ndarray(np.zeros((1, samples), np.float32), format="fltp", layout="mono")
+        frame.sample_rate = 32000
+        frame.time_base = Fraction(1, 32000)
+        frame.pts = delay
+        out.mux(audio.encode(frame))
+        out.mux(audio.encode())
+    data = buf.getvalue()
+    result, info = _read(data, frames=24)
+    timing = info["timing"]
+    assert result.get_stream_source().getvalue() == data
+    assert timing["video_end_s"] == pytest.approx(24 / fps)
+    assert abs(timing["audio_minus_video_start_s"] - delay / 32000) < .05
+    if expected is None:
+        assert timing["warnings"] == []
+    else:
+        assert any(expected in w for w in timing["warnings"])

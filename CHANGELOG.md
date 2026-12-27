@@ -1,5 +1,12 @@
 # 更新日志 / Changelog
 
+## 1.117.1 — 2026-12-28
+
+- [导演台](docs/RELEASE_1.117.1.md)：修复编辑框关闭丢稿、存储失败无提醒、保存回执丢失误报冲突；支持导出草稿、停止等待打开项目。批次可明确收起继续或本镜后暂停，退出不再自动提交下一镜。
+- 优化长工程输入、历史回执查询和任务轮询；保留完整镜头 ID 校验。混音试听增加分段耗时。加载节点新增只读画布模型路径检查，不替换模型。
+- [Tela](docs/TELA.md)：展示双采实际配方，减少多模态请求组包的内存占用，修正清理进度和明确拒单后的延迟卸载，增加音画时间偏移提示。856 个节点接口与 14 对示例工作流 JSON 不变。
+- Director: safer drafts, save recovery, explicit batch controls, faster history and model path checks. Tela: recipe hints, leaner request encoding, safer release scheduling and A/V timing diagnostics.
+
 ## 1.117.0 — 2026-12-27
 
 - [安装与选图](docs/RELEASE_1.117.0.md)：旧工作流无需重接，附 14 份画布和对应 API 文件。

@@ -32,7 +32,7 @@
     "h3_t8/prompt_edit_scope.py": "ddc3faa5d0b38637053f24bd9c24ca572d2dc8bfb2d9896072a90305e2feb974",
     "h3_t8/video_outpaint_identity.py": "5dca86fdab2052f6ac41f412ee88ed40ca19970c895e97a5e12ea6d0386ab576",
     "tests/test_community_sampling_admission_ci.py": "af24cedc11172d641fcc3c540b9bcdcced134258d3279f523a4db1c4aefa654a",
-    "tools/sampling_admission_successor.py": "90ad2ba2f7b35080324abb92e677d2b9491a7197418920dedc176b1f9a3d5f9e",
+    "tools/sampling_admission_successor.py": "f15de2ed678e720244cafad33eb5d18bad1ef1b0f6e7e6a1ae8fc642422bff22",
     "tools/verify_sampling_history.py": "bcb6e258968c9ff2a34251c6c52a92cfee43133d648518de2d6df54216b9ef38"
   },
   "baseline_commit": "2820d285ce2b563008715a4a04b8b000727f3de7",

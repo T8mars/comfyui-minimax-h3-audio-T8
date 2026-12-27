@@ -57,6 +57,11 @@ $env:T8_TELA_VRAM_MB = '8192'
 
 ### 排队、超时和回收怎么判断
 
+**上一次的延迟卸载还在吗？** 新请求被明确拒绝（HTTP 400、413、415、422）且原服务、请求代次与空闲状态仍能核对时，客户端会恢复上一次的延迟检查。超时、服务重启、已有更新的任务或无法判定是否入队时，不会盲目卸载。独占服务建议同时设置服务端空闲卸载；共享服务保留 `inherit`。
+
+- 进度按准备、提交、采样、取回校验和清理报告，100% 不再提前出现在清理之前。采样结束后可能还要等任务清理。服务端提交期间取消，需要先拿到自己的任务 ID 再做清理。
+- `report_json → result → timing` 记录音视频起止、解码样本时长、帧率参考与偏差。`warnings` 中提示异常或无法确认的项目。短 AAC 填充与肉眼可见的偏移分开判断；只提示，不裁切、不补静音。
+
 - `resources.service_busy=true` 表示提交前看到服务正在排队或渲染。自动模式不会用别的任务的瞬时显存占用去驱逐 ComfyUI 模型；显式 `release` 仍按用户选择处理。服务繁忙不表示本次任务已提交。
 - `resources.service_release=scheduled` 只说明已安排延迟检查，不代表显存已释放。连续出片时建议选 `inherit`，或让独占服务的延迟时间长于两次提交的间隔。选 `immediate` 可能让下一次重新加载。
 - 点击取消时，本地直跑也会中止本次 `--version` 检查。HTTP 的健康检查、轮询和下载按总期限处理，不会因服务持续发来少量数据而无限续期。若提交时没有拿到任务 ID，先查看服务队列再决定是否重试。插件不会重发 POST 或删除未知任务。
@@ -65,7 +70,7 @@ $env:T8_TELA_VRAM_MB = '8192'
 
 ## 潜空间双采：先选哪一种？
 
-从 [v1.117.0 工作流包](https://github.com/T8mars/comfyui-minimax-h3-audio-T8/releases/download/v1.117.0/T8_Tela_Workflows_v1.117.0.zip) 解压后，把根目录的 **01_Pika_4加2_快速.json** 或 **02_Pika_6加3_完整细化.json** 拖进画布。先在 Load Image 选择自己的图片。API 子目录只用于程序提交，不要拖入画布。详见[版本说明与工作流选择](RELEASE_1.117.0.md)。
+从 [v1.117.1 工作流包](https://github.com/T8mars/comfyui-minimax-h3-audio-T8/releases/download/v1.117.1/T8_Tela_Workflows_v1.117.1.zip) 解压后，把根目录的 **01_Pika_4加2_快速.json** 或 **02_Pika_6加3_完整细化.json** 拖进画布。先在 Load Image 选择自己的图片。API 子目录只用于程序提交，不要拖入画布。详见[版本说明与工作流选择](RELEASE_1.117.1.md)。
 
 **想快就选 split；想保留完整一采再细化，选 refine。** 两者都在同一次 Tela 任务里完成，不经过 MP4 二次编码，不需要手动再加载一次相同的底模或 LoRA。
 
@@ -87,6 +92,8 @@ $env:T8_TELA_VRAM_MB = '8192'
 - **怎么看报告**：`requested_two_pass` 是请求，不是逐步计数；自动沿用尾段时二采步数显示 null。直跑报告的 `observed.upscale_from / upscale_to / upscale_ms` 来自引擎日志；引擎明确报告切换采样器时，`observed.stage1_sampler` 和 `observed.stage2_sampler` 才会出现。`result` 来自成片解码。部分 LoRA 权重不匹配、视频 LoRA 缺少声音引导或纯底模低步数可能去噪不足时，会尽量提取引擎警告；没看到提示不等于所有权重均生效。服务模式请同时看服务端日志。
 - **切换后端**：HTTP 需由服务端提供同名放大器和相应功能，量化仍在服务启动时设置。native 选项是透传已有视频，不会拿 ComfyUI 的 LATENT 送进 Tela。上游参数见 [Tela v0.6.1 两阶段放大说明](https://github.com/sfumato-ai/tela/blob/v0.6.1/skills/tela/tasks/upscale.md)。
 
+**排查步数显示**：先看双采节点上方的配方提示和「潜空间双采」的模式。未参与当前模式的控件变灰，切换模式仍保留原值；由引擎决定的尾段不显示成固定步数。02 用的是 `refine`，分段栏里的 4+2 不参与计算；05 的额外步数为 0，表示使用原表尾段，换表后应重新核对。参见[导演台与双采速查](RELEASE_1.117.1.md)。
+
 ## 其他接法
 
 - **多媒体参考**：用 previous 串联图像、视频及音频，接 refs。主节点的 reference_image 在前，首帧和尾帧有独立输入。forced 模式使用一条独立音频，或者只用一个带声音的参考视频。none 不输出音轨。
@@ -99,7 +106,7 @@ $env:T8_TELA_VRAM_MB = '8192'
 **原版 0.6.1 的 HTTP 服务**在读取图像或视频参考时可能报 `cannot upgrade shared ledger gate`（[上游 #562](https://github.com/sfumato-ai/tela/issues/562)）。本地直跑不经过这段代码。只更新 T8 节点会增加提示，**不会替你修改正在运行的引擎**。
 
 - 不需要常驻：上面的 `tela_local` 可继续用官方 0.6.1，无需补丁。
-- 需要常驻且使用 Windows x64 cu134：从 [T8 v1.117.0 附件](https://github.com/T8mars/comfyui-minimax-h3-audio-T8/releases/tag/v1.117.0) 下载 **Tela_0.6.1_T8_RefFix1_Windows_x64_cu134.zip**，核对 SHA256SUMS.txt。先解压原版 [tela-windows-x86_64-cu134.zip](https://github.com/sfumato-ai/tela/releases/download/v0.6.1/tela-windows-x86_64-cu134.zip)。将附件内的 `bin/tela-t8.exe` 放在原版 `bin/tela.exe` **旁边**，保留附件许可、原目录的 DLL、assets 和 presets。不要覆盖原文件、混用 cu128 或把 EXE 放进 custom_nodes。另需 FFmpeg 与 ffprobe 在 PATH 中。
+- 需要常驻且使用 Windows x64 cu134：从 [T8 v1.117.1 附件](https://github.com/T8mars/comfyui-minimax-h3-audio-T8/releases/tag/v1.117.1) 下载 **Tela_0.6.1_T8_RefFix1_Windows_x64_cu134.zip**，核对 SHA256SUMS.txt。先解压原版 [tela-windows-x86_64-cu134.zip](https://github.com/sfumato-ai/tela/releases/download/v0.6.1/tela-windows-x86_64-cu134.zip)。将附件内的 `bin/tela-t8.exe` 放在原版 `bin/tela.exe` **旁边**，保留附件许可、原目录的 DLL、assets 和 presets。不要覆盖原文件、混用 cu128 或把 EXE 放进 custom_nodes。另需 FFmpeg 与 ffprobe 在 PATH 中。
 - 这是独立、非官方的 `0.6.1+t8.ref1`，基于 [mangfufu 的 PR #565](https://github.com/sfumato-ai/tela/pull/565) 的 `cefaf78` 构建。源码差异和编译说明随附件提供。请先阅读 [Tela BUSL-1.1 许可及生产使用条件](https://github.com/sfumato-ai/tela/blob/v0.6.1/LICENSE)，不适用本插件的 GPL-3.0-or-later 许可。其他平台可选本地直跑或自行使用包含相应修复的服务。
 - 已有服务：停止旧服务后启动新进程，再做环境检查，确认 `health.version`。仅替换客户端或复制文件而不重启服务不会生效。回退时停止修订版，重新调用原来的 `tela.exe` 即可。原版 0.6.1 带参考请用直跑。
 

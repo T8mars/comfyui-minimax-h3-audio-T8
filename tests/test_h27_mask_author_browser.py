@@ -208,8 +208,10 @@ def test_previous_download_is_not_shown_after_reopening(caption_page):
 def test_invalid_save_receipt_must_not_discard_drawing(caption_page):
     page, _, store, _ = caption_page
     connect(page, store)
+    expect(page.locator("[data-mask-image]")).to_be_visible()
     page.locator("[data-mask-canvas]").click()
     painted = alpha(page)
+    assert painted > 0
 
     def wrong_owner(route):
         value = route.request.post_data_json
@@ -223,6 +225,29 @@ def test_invalid_save_receipt_must_not_discard_drawing(caption_page):
     page.locator("[data-mask-prev]").click()
     expect(page.locator("[data-mask-canvas]")).to_have_attribute("aria-busy", "false")
     assert alpha(page) == painted and "未完成" in page.locator("[data-mask-status]").inner_text()
+
+
+def test_failed_frame_retry_does_not_erase_rejected_receipt(caption_page):
+    page, _, store, _ = caption_page
+    connect(page, store)
+    canvas = page.locator("[data-mask-canvas]")
+    image = page.locator("[data-mask-image]")
+    expect(image).to_be_visible()
+    canvas.click()
+    painted = alpha(page)
+    assert painted > 0
+    page.route("**/films/*/*/mask-frames/*/1", lambda r: r.abort("failed"), times=1)
+    page.locator("[data-mask-next]").click()
+    status = page.locator("[data-mask-status]")
+    expect(status).to_contain_text("源帧未读取")
+    page.route("**/films/*/*/masks/*/*", lambda r: r.fulfill(json={"id": "wrong"}), times=1)
+    page.locator("[data-mask-save]").click()
+    expect(status).to_contain_text("未完成")
+    page.locator("[data-mask-prev]").click()
+    expect(image).to_be_visible()
+    expect(status).not_to_contain_text("未读取")
+    assert alpha(page) == painted
+    expect(status).to_contain_text("未完成")
 
 
 def test_undo_after_saved_first_base_explicitly_removes_base(caption_page):

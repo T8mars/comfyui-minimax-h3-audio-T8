@@ -27,9 +27,11 @@ TIMELINE_UI_SHA256 = "e36410f57e0f36ae07c245889b99a6a16cf3b1e64f077441fcd50fb97d
 SPEECH_MIGRATION_SHA256 = "046b6411958e39c9888cde8139606ed55083f3d10f0eb85d310bd862df186bd9"
 MARKDOWN_MIGRATION_SHA256 = "77c849843926d9481da1576e178dc8ea66a1aa9e29d69456849b844ab01e3ce3"
 VHS_MIGRATION_SHA256 = "d015a6aa993b1c541af68961eb06eb292d22eddcc10333cfb8e276e2b12b3ef9"
-# Only these two reviewed UI revisions preserve the existing inert DOM
+# Only these reviewed UI revisions preserve the existing inert DOM
 # widget names and serialize:false contract. Keep all value and order checks.
 PANEL_SUCCESSORS = {
+    ("web/director.js", "b377e9193073f99f07df29251cd866bd155db65cff115e39a14716e433c5cf78"):
+        "ffcfe5d4612f63c824a6b463a1f5969fdc3b1df5e1af6c8234dc2a115ddc07ff",
     ("web/readable_audio.js", "20e8099690cc9f69a517daffa7bd664535ac27ebea205598eae351a281d8b15f"):
         "7ab8764b708eb7f5fb1b58d549cba90ddf6b609e0cc4f513c3a1a7167c43a626",
     ("web/taeh3_preview.js", "e1d97a2b01c4bf0e9ae184bca143d13bddcd42aff406927efcfd1d4339ef3ecc"):

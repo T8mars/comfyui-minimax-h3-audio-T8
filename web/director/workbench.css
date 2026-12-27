@@ -338,3 +338,28 @@ html:has([data-workbench="parallel"]),body:has([data-workbench="parallel"]){heig
 #t8-obsidian-lab[data-workbench] .w-compare-videos.w-wipe figcaption{display:none}
 #t8-obsidian-lab[data-workbench] .w-compare-videos.w-wipe figure+figure{pointer-events:none;clip-path:inset(0 0 0 var(--wipe))}
 #t8-obsidian-lab[data-workbench] .w-compare-videos.w-wipe::after{content:"";position:absolute;inset:0 auto 0 var(--wipe);width:2px;transform:translateX(-1px);background:#ffdc9e;pointer-events:none}
+
+#t8-obsidian-lab [data-recovery-warning]:not([hidden]) {
+ position:fixed;z-index:90;bottom:78px;left:50%;transform:translateX(-50%);width:max-content;
+ max-width:calc(100vw - 24px);padding:8px 12px;display:flex;align-items:center;gap:12px;
+ background:#432811;border:1px solid #e6b56b;color:#ffe7c3;border-radius:10px;box-shadow:0 4px 18px #0006;
+}
+#t8-obsidian-lab [data-recovery-export]{flex:none;}
+
+/* While a batch is running, keep pause reachable without sideways scrolling. */
+#t8-obsidian-lab[data-running-batch="true"] .o-footer>.o-row>:not([data-service="pause-batch"],[data-service="job-status"],[data-service="task-list"]),
+#t8-obsidian-lab[data-running-batch="true"] .o-footer :is([data-summary],[data-sound-summary]) {display:none}
+#t8-obsidian-lab[data-running-batch="true"] .o-footer>div:first-child {min-width:0;white-space:normal}
+#t8-obsidian-lab[data-running-batch="true"] [data-batch-progress] {color:#e3c395;font-size:13px}
+#t8-obsidian-lab[data-running-batch="true"] .o-footer>.o-row {min-width:0;gap:6px}
+#t8-obsidian-lab[data-running-batch="true"] .o-footer button {padding:8px 12px}
+#t8-obsidian-lab[data-running-batch="true"] [data-service="pause-batch"] {color:#241d14;background:#e3c395}
+@media(max-width:1024px){
+ #t8-obsidian-lab[data-running-batch="true"] .o-footer {padding-inline:12px;gap:8px}
+ #t8-obsidian-lab[data-running-batch="true"] .o-footer [data-service="task-list"] {display:none}
+ #t8-obsidian-lab[data-running-batch="true"] .o-footer>.o-row {grid-template-columns:1fr 1fr}
+}
+.t8-opening-project {position:fixed;inset:0;z-index:200;display:flex;flex-wrap:wrap;align-content:center;
+ justify-content:center;gap:12px;background:#111315eb;color:#f6f2e9;text-align:center;padding:16px}
+.t8-opening-project p {width:100%;overflow-wrap:anywhere}
+.t8-opening-project button {background:#e3c395;color:#241d14;border:0;border-radius:8px;padding:10px 16px;cursor:pointer}

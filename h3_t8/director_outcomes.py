@@ -1,7 +1,10 @@
 """Pure request-outcome validation, not a queue, tracker or new store."""
 from copy import deepcopy
 from collections import Counter
+from functools import lru_cache
 import json
+import stat
+from threading import Lock
 
 from .director_project import contained, exact_generation_seed, identity, sha
 
@@ -13,35 +16,97 @@ class AmbiguousPrompt(ValueError):
     pass
 
 
-def scan_request_receipts(store):
-    """One read-only observation snapshot; never hide storage IO failures.
+class _ReceiptIndex:
+    """A rebuildable hint, never an authority for media or terminal state."""
 
-    Malformed unrelated JSON has no usable identity. A readable dict's prompt
-    still counts before any owner, submission-state or terminal filtering.
-    The caller holds the existing observation lock; nothing is cached here.
+    def __init__(self):
+        self.lock = Lock()
+        self.entries = None
+
+
+@lru_cache(maxsize=4)
+def _index(request_dir):
+    return _ReceiptIndex()
+
+
+def _routing(receipt):
+    if not isinstance(receipt, dict):
+        return None, None
+    result = receipt.get("result")
+    report = result.get("report") if isinstance(result, dict) else None
+    owner = receipt.get("project_id") or (report.get("project_id") if isinstance(report, dict) else None)
+    prompt = receipt.get("prompt_id")
+    return (prompt if isinstance(prompt, str) else None,
+            owner if isinstance(owner, str) else None)
+
+
+def _stamp(info):
+    # Never reuse a routing hint for a symlink / junction or non-regular file.
+    if not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        return None
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_mode)
+
+
+def prime_request_index(store):
+    """Do cold JSON parsing outside the generation lock. The locked observer
+    still enumerates, checks metadata, and re-reads the selected receipts."""
+    folder = contained(store.root, "requests")
+    if _index(folder).entries is None:
+        scan_request_receipts(store, request_ids=())
+
+
+def scan_request_receipts(store, *, prompt_id=None, project_id=None, request_ids=None):
+    """One observation, counting ALL prompt owners before any filtering.
+
+    Cache only routing and stat fields, never drafts or outcomes. Files are
+    atomically replaced by Director. Re-enumerate on every call for new/removed
+    requests; reparse changes and all selected files. Publish only a complete
+    scan. A failed read or enumeration cannot grant a unique owner.
     """
     request_dir = contained(store.root, "requests")
-    try:
-        paths = sorted(request_dir.iterdir())
-    except FileNotFoundError:
-        return {}, Counter()
-    records, prompts = {}, Counter()
-    for entry in paths:
-        if entry.suffix.lower() != ".json":
-            continue
-        path = contained(store.root, entry.relative_to(store.root))
+    index = _index(request_dir)
+    names = None if request_ids is None else {rid + ".json" for rid in request_ids}
+    complete = prompt_id is None and project_id is None and names is None
+    with index.lock:
+        previous = index.entries or {}
         try:
-            receipt = json.loads(path.read_text(encoding="utf-8"))
-        except (ValueError, TypeError):
-            receipt = None
-        # Keep presence in this same snapshot even for a malformed record.
-        # Batch observers must not reread it or mistake it for unsubmitted.
-        records[path] = receipt
-        if isinstance(receipt, dict):
-            prompt_id = receipt.get("prompt_id")
-            if isinstance(prompt_id, str):
-                prompts[prompt_id] += 1
-    return records, prompts
+            paths = sorted(request_dir.iterdir())
+        except FileNotFoundError:
+            index.entries = {}
+            return {}, Counter()
+        records, prompts, current = {}, Counter(), {}
+        for entry in paths:
+            if entry.suffix.lower() != ".json":
+                continue
+            stamp = _stamp(entry.stat(follow_symlinks=False))
+            cached = previous.get(entry.name)
+            selected = complete or (names is not None and entry.name in names)
+            if stamp is not None and cached is not None and cached[0] == stamp:
+                _, prompt, owner = cached
+                selected |= prompt_id is not None and prompt_id == prompt
+                selected |= project_id is not None and project_id == owner
+                if not selected:
+                    current[entry.name] = cached
+                    if prompt is not None:
+                        prompts[prompt] += 1
+                    continue
+            path = contained(store.root, entry.relative_to(store.root))
+            try:
+                receipt = json.loads(path.read_text(encoding="utf-8"))
+            except (ValueError, TypeError):
+                receipt = None
+            prompt, owner = _routing(receipt)
+            current[entry.name] = (stamp, prompt, owner)
+            if prompt is not None:
+                prompts[prompt] += 1
+            # Preserve malformed entries in the selected snapshot too: absence
+            # and corruption have different retry semantics for a batch.
+            if (complete or (names is not None and path.name in names)
+                    or (prompt_id is not None and prompt == prompt_id)
+                    or (project_id is not None and owner == project_id)):
+                records[path] = receipt
+        index.entries = current
+        return records, prompts
 
 
 def require_unique_prompt(prompts, prompt_id):

@@ -293,11 +293,12 @@ def render(recipe, *, timeout, interrupt, progress, resources=None):
             raise TelaError(f"Tela 本地渲染失败，退出码 {proc.returncode}: {_diagnostics(log, recipe)}")
         checkpoint()
         progress(98)
+        if resources is not None:
+            resources.phase("verifying")
         blob = path.read_bytes()
         checkpoint()
         video, info = recipe.decode(blob)
         checkpoint()
-        progress(100)
         observed = _observed(log)
         report = dict(backend="tela_local", engine=settings, result=info, observed=observed,
                       elapsed_s=round(time.monotonic()-started, 4))
@@ -310,4 +311,8 @@ def render(recipe, *, timeout, interrupt, progress, resources=None):
             warnings.append("Tela 提示纯底模在当前步数下可能去噪不足、声音偏轻。未自动加 LoRA 或改步数。")
         if warnings:
             report["warning"] = " ".join(warnings)
-        return video, report
+        if resources is not None:
+            resources.phase("cleanup")
+    report["elapsed_s"] = round(time.monotonic()-started, 4)
+    progress(100)
+    return video, report

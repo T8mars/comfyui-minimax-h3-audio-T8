@@ -109,6 +109,45 @@ def video_mp4(video) -> bytes:
         return clean.getvalue()
 
 
+def _timing(v, a, fps, frames, first_video, last_video, first_audio, last_audio, samples):
+    """Diagnostic only. Compare presentation clocks; never pad, trim or retime."""
+    warnings = []
+    # H3 output is nominally 24 fps. Account for fractional rates, one frame
+    # of rounding and AAC packet padding without assuming CFR from mean rate.
+    expected = 24.0
+    tolerance = max(2 / expected, 2048 / a.rate if a is not None and a.rate else 0)
+    video_start = float(first_video * v.time_base)
+    video_end = float(last_video) if last_video is not None else video_start + frames / fps
+    timing = dict(reference_fps=expected, expected_duration_s=frames / expected,
+                  video_start_s=video_start, video_end_s=video_end,
+                  tolerance_s=tolerance, warnings=warnings)
+    if abs(fps - expected) > .25 or abs(video_end - video_start - frames / expected) > tolerance:
+        warnings.append(f"画面平均帧率 {fps:.3f} fps 或播放时长与 H3 的 24 fps 参考时钟不同，请核对播放速度。")
+    if a is None:
+        return timing
+    # Container duration excludes decoder tail padding; compare both the
+    # stream clock and decoded duration so silent truncation cannot be hidden.
+    sample_time = samples / a.rate if a.rate else None
+    duration = float(a.duration * a.time_base) if a.duration and a.time_base else None
+    start = first_audio if first_audio is not None else (
+        float(a.start_time * a.time_base) if a.start_time is not None and a.time_base else None)
+    end = start + duration if start is not None and duration is not None else last_audio
+    timing.update(audio_start_s=start, audio_end_s=end, audio_stream_duration_s=duration,
+                  decoded_audio_duration_s=sample_time, decoded_audio_end_s=last_audio)
+    if start is not None and end is not None:
+        ds, de = start - video_start, end - video_end
+        timing.update(audio_minus_video_start_s=ds, audio_minus_video_end_s=de)
+        if abs(ds) > tolerance:
+            warnings.append(f"音频起点相对画面偏移 {ds:+.3f} 秒。")
+        if abs(de) > tolerance:
+            warnings.append(f"音频终点相对画面偏移 {de:+.3f} 秒。")
+    else:
+        warnings.append("音轨时间戳不完整，无法准确核对音画起止点。")
+    if sample_time is not None and duration is not None and abs(sample_time - duration) > tolerance:
+        warnings.append("解码音频的样本时长与音轨时长不同，请检查空隙或截断。")
+    return timing
+
+
 def decode_mp4(data: bytes, *, expected_width: int, expected_height: int, expected_frames: int):
     """Strictly read back a render once, retaining only its encoded bytes for SaveVideo."""
     import av
@@ -129,7 +168,7 @@ def decode_mp4(data: bytes, *, expected_width: int, expected_height: int, expect
             if not fps or fps <= 0:
                 raise ValueError("Tela MP4 lacks a valid video frame rate")
             frames = audio_samples = 0
-            last_pts = None
+            first_pts = last_pts = last_video = first_audio = last_audio = None
             tracks = (v, a) if a is not None else (v,)
             for packet in file.demux(*tracks):
                 if packet.is_corrupt:
@@ -139,12 +178,21 @@ def decode_mp4(data: bytes, *, expected_width: int, expected_height: int, expect
                         raise ValueError("Corrupt Tela MP4 frame")
                     if isinstance(frame, av.AudioFrame):
                         audio_samples += frame.samples
+                        if frame.pts is not None and frame.time_base and frame.sample_rate:
+                            start = float(frame.pts * frame.time_base)
+                            if first_audio is None:
+                                first_audio = start
+                            last_audio = start + frame.samples / frame.sample_rate
                         continue
                     if frame.pts is None or (last_pts is not None and frame.pts <= last_pts):
                         raise ValueError("Missing or unordered Tela video timestamps")
                     if frames % 16 == 0:
                         throw_exception_if_processing_interrupted()
+                    if first_pts is None:
+                        first_pts = frame.pts
                     last_pts = frame.pts
+                    span = getattr(frame, "duration", 0) or 0
+                    last_video = frame.pts * v.time_base + (span * v.time_base if span > 0 else 1 / fps)
                     if (frame.width, frame.height) != (width, height):
                         raise ValueError("Tela video dimensions changed within the clip")
                     frames += 1
@@ -158,6 +206,8 @@ def decode_mp4(data: bytes, *, expected_width: int, expected_height: int, expect
             metadata = {
                 "width": width, "height": height, "frames": frames, "fps": float(fps),
                 "duration_seconds": float(duration), "video_codec": v.codec_context.name,
+                "timing": _timing(v, a, float(fps), frames, first_pts, last_video,
+                                  first_audio, last_audio, audio_samples),
                 "has_audio": a is not None, "audio_samples": audio_samples,
                 "audio_codec": a.codec_context.name if a is not None else None,
                 "audio_sample_rate": a.rate if a is not None else None,

@@ -614,3 +614,45 @@ def test_provider_node_schema_is_safe_and_workflow_is_documented():
     assert router["widgets_values"][8:10] == [False, False]
     assert router["widgets_values"][17:] == [True, "0", 0]
     assert "MarkdownNote" in {node["type"] for node in nodes.values()}
+
+
+def test_llama_cpp_uses_existing_service_without_launching_children(monkeypatch):
+    """The existing llama.cpp provider is an HTTP client, not a GGUF launcher."""
+    import subprocess
+
+    def unexpected_process(*args, **kwargs):
+        pytest.fail("provider attempted to start a child process")
+
+    calls = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            calls.append((self.path, body["model"]))
+            payload = json.dumps(_openai_payload()).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setattr(subprocess, "Popen", unexpected_process)
+        result = provider.rewrite_prompt_provider(**_args(
+            provider_mode="openai_compatible — OpenAI / LM Studio / llama.cpp",
+            endpoint=f"http://127.0.0.1:{server.server_port}/v1/chat/completions",
+            confirm_provider_request=True,
+            provider_model="existing-model.gguf",
+        ))
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+    assert result[0] == GOOD_OUTPUT
+    assert calls == [("/v1/chat/completions", "existing-model.gguf")]

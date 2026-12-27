@@ -231,8 +231,11 @@ def service(monkeypatch):
                 status, obj = 403, {}
             elif self.path == "/v1/videos":
                 view.submitted.append(json.loads(b))
-                view.healthy["renders"] += 1
-                obj = dict(id="vid_12", status="completed")
+                if getattr(view, "rejection", None):
+                    status, obj = view.rejection, {"error": "request declined"}
+                else:
+                    view.healthy["renders"] += 1
+                    obj = dict(id="vid_12", status="completed")
             elif self.path == "/v1/videos/vid_12/content":
                 obj = b"video"
             elif self.path == "/v1/videos/vid_12" and self.command == "DELETE":
@@ -479,3 +482,58 @@ def test_cold_version_cancellation_reaps_only_the_probe(monkeypatch, tmp_path):
         local._run_version([sys.executable, "-I", "-S", "-c", "import time; time.sleep(15)"],
                            cwd=tmp_path, timeout=30, interrupt=check)
     assert len(children) == 1 and children[0].poll() is not None and children[0].returncode != 0
+
+
+@pytest.mark.parametrize("case", ["rejected", "ambiguous", "restart", "other", "busy", "accepted"])
+def test_rejected_submission_preserves_only_verified_idle_plan(memory, service, case):
+    service.healthy["instance_id"] = "one"
+    assert job("delayed", idle_seconds=1)["service_release"] == "scheduled"
+    service.rejection = 500 if case == "ambiguous" else 400
+    with pytest.raises(TelaError, match=f"HTTP {service.rejection}"):
+        job("delayed", idle_seconds=1)
+    if case == "restart":
+        service.healthy["instance_id"] = "two"
+    if case == "other":
+        service.healthy["renders"] += 1
+    if case == "busy":
+        service.healthy["jobs_in_progress"] = 1
+    if case == "accepted":
+        service.rejection = None
+        job()
+    assert service.unloaded.wait(4 if case == "rejected" else 1.2) == (case == "rejected")
+    assert service.calls.count(("POST", "/free")) == int(case == "rejected")
+    assert service.calls.count(("DELETE", "/v1/videos/vid_12")) == 1 + int(case == "accepted")
+
+
+def test_full_progress_follows_owned_cleanup_and_exact_utf8(memory, service):
+    from h3_audio_t8_pkg.h3_t8.tela_client import _payload_bytes
+    payload = {"prompt":"切到街景 🎬", "refs":["data:image/png;base64,AAAA"],"negative":"换行\n"}
+    assert _payload_bytes(payload) == json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+    with pytest.raises(ValueError):
+        _payload_bytes({"bad": float("nan")})
+    marks = []
+    def progress(percent):
+        if percent == 100:
+            assert ("DELETE", "/v1/videos/vid_12") in service.calls
+            assert ("POST", "/free") in service.calls
+        marks.append(percent)
+    resources = tr.Session(nodes.SERVICE, tr.Policy(service_after="immediate"))
+    _, report = TelaClient(resources=resources).render(payload, lambda raw: (raw, {}), progress)
+    assert service.submitted == [payload]
+    assert marks[-1] == 100 and marks.count(100) == 1
+    assert 0 <= report["cleanup_s"] <= report["elapsed_s"]
+    phases = [e["phase"] for e in memory.events]
+    assert phases[-4:] == ["submitting", "receiving", "verifying", "cleanup"]
+
+def test_decoded_counters_not_untrusted_fields_or_request_counts_in_events(memory):
+    job = tr.Session(nodes.LOCAL)
+    job.decoded({"width": 1120, "height": 640, "frames": 73, "steps": 9,
+                 "prompt": "private prompt", "timing": {"warnings": ["private path"]}})
+    job.finish(True)
+    last = memory.events[-1]
+    assert last["phase"] == "done"
+    assert (last["width"], last["height"], last["frames"], last["timing_warning"]) == (1120, 640, 73, True)
+    assert "steps" not in last and "private" not in json.dumps(last)
+    assert "frames" not in job.report["after"]
+    job.finish(False)
+    assert "width" not in memory.events[-1] and "timing_warning" not in memory.events[-1]

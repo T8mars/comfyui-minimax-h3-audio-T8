@@ -111,16 +111,51 @@ T21_SPEED_CALL = "eb486484df6ce445e2b8f23caab96e4969f51528a4a7b49d699e6146d1dd7f
 TELA_PARENT = "5fd1a482effc56f261685fa3f1658c3dc88232bc9de3786b0efbfe39909d4728"
 TELA_SOURCE = {
     "__init__.py": "a1ba5355b04f8b890b54e7c07ea512815f2bc63f4b5287c21946a82b23ac0bff",
-    "h3_t8/nodes_tela.py": "f87ed0559355ced8d427c89105e73314db311178e8f3d6cd72da39efb4e3bc65",
-    "h3_t8/tela_client.py": "f0d759b9c954a469c74806245f983b3146a9d66476874fede8a5a31df604bbd7",
-    "h3_t8/tela_local.py": "6da2f1799c22af880d9a96604ec3dba38b6a01bdf5543870715b861e8054e373",
-    "h3_t8/tela_media.py": "d73fed1fd570f4d57b1b540f21be926cce3ebaf5b80f31ce161ef0268487a83a",
+    "h3_t8/nodes_tela.py": "e6185b8e604b54d1b63bd077a624ad3cc33ef93ea66941dc2f71da9c80a9ebad",
+    "h3_t8/tela_client.py": "afda04f6d440ce9eac83262c567482352fc75d4a3f88f6ad9137f588957412d4",
+    "h3_t8/tela_local.py": "34bb3059c5cf9101b54a654c8512e11dbe77e9f9c09bf6928117606f50511a21",
+    "h3_t8/tela_media.py": "42b34c01fa1dfa9687b2e1b52c57cfb1c9cea39f25631f685e84c0e9fbb1bd49",
     "h3_t8/tela_plan.py": "49805713e512296a270d8ce12cd759a2b17b390f5ee84f2861c1fda4d4a8c8a4",
-    "h3_t8/tela_resources.py": "f654e33b0bc2fc2774848eafb23b370e208469ef86f0f3ff4b3e4ecdfac44307",
+    "h3_t8/tela_resources.py": "f305769eb40aa6d322c0149f75ad892938058e23c5ff07bfb1b521c6c0966046",
+}
+
+
+# Exact v1.117.0 -> v1.117.1 Director transitions. No change to sampling
+# sites, accepted-media digests, or any historical review fixture.
+DIRECTOR_117 = {
+    "h3_t8/director_batch.py": (
+        "a144b663464e669c83c0129e37192d02c2e4fcbc781b8597b89b6630d050cf8b",
+        "31c2aa015218a7efb5223395e89e759dab820425c8f8d8b2b7d62f36b39be091"),
+    "h3_t8/director_outcomes.py": (
+        "2580a9749462dae13d941adf9ecf896f3bb3f1c904e077a324390e22a169c726",
+        "59c35440d5a75361d49b9e1a5a1a064ead67233b2307d4d9b2b54de873efe266"),
+    "h3_t8/director_routes.py": (
+        "44cdeb78e7595efafc9a55945931c63e3701e213d61bfec05ab9991cdc375dd5",
+        "0ab5f3661da3245e2e1583006d4d281ae18f3056ba92c2bbc52838bb6e2810c9"),
+    "tests/test_h27_mask_author_browser.py": (
+        "fc828c627821b4558dc3ec0a762e568227c09ef190150437abc80aa2d6762860",
+        "07d0ccb15a37e4d6a5b5531393e48201dd62dce0af88bb012bba4ca8d1724cae"),
+    "web/director/index.html": (
+        "653b3c8ec6b5c3e1164ed28026e364f3c0fd88e93dc319e8f11e698905e079a0",
+        "402cf560ceaaecede664ec28a264b2e43085e0464346f9a7416b057162361caa"),
+    "web/director/mask_author_ui.mjs": (
+        "97a0b51258374b115ea083689f7fa93004fddc3551fe5cc0b74f21d24091edd5",
+        "9ba48dca07e1761552436024303f451186a0d2f1447a02a7f28295c4360bb6b0"),
+    "web/director/session.mjs": (
+        "e0702db4f86f6bd0a557f37f36120153a53a527b9ca4ead809753a1d29363dc8",
+        "78f4d148002158996542dccc36bebae77ef3d140c090436e0f9f9608f2be964e"),
+    "web/director/workbench.mjs": (
+        "9f91115548b333830aae613a3b338a7dee3e989d7b6940beb15c3415045d58df",
+        "10a2519337f97a562756b1794b9c67ba8737375326a9aa9a70662f93a42dedaa"),
 }
 
 
 def _terminal(relative, current):
+    if relative in DIRECTOR_117:
+        before, after = DIRECTOR_117[relative]
+        if current != before:
+            raise ValueError("Director review requires the exact predecessor: " + relative)
+        return after
     if relative == "__init__.py":
         if current != TELA_PARENT:
             raise ValueError("Tela requires the exact previous T8 entrypoint")

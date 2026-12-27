@@ -2,14 +2,12 @@
 import asyncio
 import hashlib
 import importlib.util
-import io
 from pathlib import Path
 import subprocess
 import sys
-import zipfile
 
 import pytest
-from community_schema_compat import assert_compatible
+from community_schema_compat import assert_compatible, extract_baseline
 
 import h3_audio_t8_pkg as current
 
@@ -18,14 +16,7 @@ BASELINE='728db7ed9249cedd99c304c5c865f30e285c8d36'
 
 
 def test_all_779_original_schemas_are_compatible_and_new_node_is_append_only(tmp_path):
-    try:
-        archive=subprocess.check_output(['git','archive','--format=zip',BASELINE],cwd=ROOT,stderr=subprocess.PIPE)
-    except subprocess.CalledProcessError:
-        pytest.skip('The immutable v1.104.0 Git object is unavailable in this source checkout')
-    with zipfile.ZipFile(io.BytesIO(archive)) as package:
-        for name in package.namelist():
-            assert not Path(name).is_absolute() and '..' not in Path(name).parts
-        package.extractall(tmp_path)
+    extract_baseline(ROOT, BASELINE, tmp_path)
     spec=importlib.util.spec_from_file_location('pika_released_schema_reference',tmp_path/'__init__.py',
                                               submodule_search_locations=[str(tmp_path)])
     old=importlib.util.module_from_spec(spec)

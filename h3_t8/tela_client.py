@@ -21,6 +21,21 @@ class TelaError(RuntimeError):
     """A transport or job error. Never includes request headers or media."""
 
 
+class _Rejected(TelaError):
+    """The video endpoint explicitly rejected the input before admission."""
+
+
+def _payload_bytes(payload):
+    # Emit each JSON token as UTF-8 rather than building a single multi-byte
+    # Unicode string containing every ASCII base64 reference. Same wire bytes,
+    # even for a runner which expects literal UTF-8 rather than surrogate pairs.
+    encoder = json.JSONEncoder(allow_nan=False, ensure_ascii=False, separators=(",", ":"))
+    stream = BytesIO()
+    for part in encoder.iterencode(payload):
+        stream.write(part.encode("utf-8"))
+    return stream.getvalue()
+
+
 def _finite(value):
     return type(value) is int or (type(value) is float and math.isfinite(value))
 
@@ -76,7 +91,7 @@ class _IdleGate:
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.latest = self.timer = None
+        self.latest = self.timer = self.pending = None
 
     @classmethod
     def begin(cls, port):
@@ -86,8 +101,32 @@ class _IdleGate:
             if gate.timer is not None:
                 gate.timer.cancel()
                 gate.timer = None
+            previous, gate.pending = gate.pending, None
             gate.latest = object()
-            return gate, gate.latest
+            return gate, gate.latest, previous
+
+    def _schedule(self, ticket, port, key, initial, seconds):
+        def later():
+            result = self._free(ticket, port, key, initial)
+            log.info("Tela on port %d: delayed release = %s", port, result)
+
+        with self.lock:
+            if self.latest is not ticket:
+                return "superseded"
+            self.pending = (port, key, initial, seconds)
+            self.timer = threading.Timer(seconds, later)
+            self.timer.daemon = True
+            self.timer.start()
+            return "scheduled"
+
+    def rejected(self, ticket, previous, owner, state):
+        # Only a definite rejection can restore an older, explicitly authorized
+        # release. An ambiguous timeout, a newer ticket or a busy service cannot.
+        if previous is not None:
+            port, key, initial, _ = previous
+            if (key and port == owner.port and key == owner._key
+                    and _idle(state) and _same_render(initial, state)):
+                self._schedule(ticket, *previous)
 
     def finish(self, ticket, owner, initial, removed):
         res = owner.resources
@@ -99,19 +138,9 @@ class _IdleGate:
         if mode == "immediate":
             return self._free(ticket, owner.port, owner._key, initial)
 
-        def later(port, key):
-            result = self._free(ticket, port, key, initial)
-            log.info("Tela on port %d: delayed release = %s", port, result)
-
-        with self.lock:
-            if self.latest is not ticket:
-                return "superseded"
-            seconds = res.policy.idle_seconds
-            self.timer = threading.Timer(seconds, later, args=(owner.port, owner._key))
-            self.timer.daemon = True
-            self.timer.start()
-            res.report["idle_seconds"] = seconds
-            return "scheduled"
+        seconds = res.policy.idle_seconds
+        res.report["idle_seconds"] = seconds
+        return self._schedule(ticket, owner.port, owner._key, initial, seconds)
 
     def _free(self, ticket, port, key, initial):
         # Do not replay the prompt's interrupt check after it has ended. A new job
@@ -123,7 +152,6 @@ class _IdleGate:
             with self.lock:
                 if self.latest is not ticket:
                     return "superseded"
-                self.timer = None
             state = client.health()
             if not _idle(state) or not _same_render(initial, state):
                 return "skipped_busy_or_changed"
@@ -132,6 +160,7 @@ class _IdleGate:
             with self.lock:
                 if self.latest is not ticket:
                     return "superseded"
+                self.pending = None
                 reply = client._call("POST", "/free")
             if reply.get("ok") is True:
                 after = client.health()
@@ -140,6 +169,10 @@ class _IdleGate:
             return "unconfirmed"
         except Exception:
             return "unconfirmed"
+        finally:
+            with self.lock:
+                if self.latest is ticket:
+                    self.timer = self.pending = None
 
 
 def _idle(state):
@@ -150,7 +183,8 @@ def _idle(state):
 
 def _same_render(initial, state):
     return (state["renders"] == initial["renders"] + 1 and
-            all(initial.get(k) is not None and initial[k] == state.get(k) for k in ("version", "abi_version", "gpu")))
+            all(initial.get(k) is not None and initial[k] == state.get(k) for k in ("version", "abi_version", "gpu"))
+            and all(initial.get(k) == state.get(k) for k in ("instance_id", "started_at", "pid")))
 
 
 class _ResponseSocket(socket.socket):
@@ -240,7 +274,9 @@ class TelaClient:
                 detail = _message(error, self._key)
                 hint = {401: "请检查 T8_TELA_API_KEY", 409: "服务忙或不支持在运行中取消",
                         413: "素材超过服务端的请求体限制"}.get(res.status, "")
-                raise TelaError(f"Tela HTTP {res.status} {method} {path} {hint}: {detail}")
+                error_type = (_Rejected if method == "POST" and path == "/v1/videos"
+                              and res.status in (400, 413, 415, 422) else TelaError)
+                raise error_type(f"Tela HTTP {res.status} {method} {path} {hint}: {detail}")
             if content:
                 if res.getheader("Content-Type", "").split(";")[0].lower() not in (
                         "video/mp4", "application/octet-stream"):
@@ -275,7 +311,7 @@ class TelaClient:
         if data.get("ok") is not True or not isinstance(data.get("ready"), bool):
             raise TelaError("端口未返回有效的 Tela /health 信息。")
         return _safe(_select(data, "status ready version abi_version gpu vram_free_mb vram_total_mb "
-                            "vram_loaded idle_unload_seconds jobs_queued jobs_in_progress renders residency perf"), self._key)
+                            "vram_loaded idle_unload_seconds jobs_queued jobs_in_progress renders residency perf instance_id started_at pid"), self._key)
 
     def inspect(self):
         end = time.monotonic() + self.timeout
@@ -311,15 +347,23 @@ class TelaClient:
         state = self.health(end)
         if not state["ready"]:
             raise TelaError("Tela 正在加载或停止，尚未就绪，未提交任务。")
-        raw = json.dumps(payload, allow_nan=False, ensure_ascii=False, separators=(",", ":")).encode()
+        raw = _payload_bytes(payload)
         del payload  # Do not retain a second full set of encoded references.
         self._check(end)
-        gate, ticket = _IdleGate.begin(self.port)
+        phase = self.resources.phase if self.resources is not None else lambda name: None
         if self.resources is not None:
             self._check(end)
             self.resources.service_start(state)
-        job = self._call("POST", "/v1/videos", deadline=end, body=raw)
-        del raw
+        phase("submitting")
+        self._check(end)
+        gate, ticket, previous = _IdleGate.begin(self.port)
+        try:
+            job = self._call("POST", "/v1/videos", deadline=end, body=raw)
+        except _Rejected:
+            gate.rejected(ticket, previous, self, state)
+            raise
+        finally:
+            del raw, previous
         jid = job.get("id")
         if not isinstance(jid, str) or not re.fullmatch(r"vid_[A-Za-z0-9_-]+", jid):
             raise TelaError("Tela 未返回合法任务 ID，不会重发或删除未知任务。")
@@ -337,7 +381,9 @@ class TelaClient:
                     detail = _message(job, self._key)
                     raise TelaError(f"Tela {jid} 未完成: {detail}")
                 if self.resources is not None:
-                    self.resources.tick("queued" if status == "queued" else "running")
+                    stage = "queued" if status == "queued" else "running"
+                    phase(stage)
+                    self.resources.tick(stage)
                 n = job.get("progress", 0)
                 if _finite(n) and 0 <= n <= 100 and min(99, int(n)) > last:
                     last = min(99, int(n))
@@ -347,15 +393,18 @@ class TelaClient:
                     self._check(end)
                     time.sleep(max(0, min(0.2, wait - time.monotonic())))
                 job = self._call("GET", path, deadline=end)
+            phase("receiving")
             blob = self._call("GET", path + "/content", deadline=end, content=True)
             self._check(end)
+            phase("verifying")
             video, info = decode(blob)
             self._check(end)
             report = dict(backend="tela", job_id=jid, engine_version=state.get("version"),
                           gpu=state.get("gpu"), elapsed_s=round(time.monotonic()-started, 4),
                           result=info, server=_safe(_select(job, "model size frames width height seconds elapsed_s tela"), self._key))
-            progress(100)
         finally:
+            cleanup_start = time.monotonic()
+            phase("cleanup")
             # Only a job created by this execution. A rejected cancel is not success.
             removed = self._delete(jid)
         report["job_removed"] = removed
@@ -367,4 +416,7 @@ class TelaClient:
             self.resources.report["service_release"] = outcome
             if outcome.startswith("skipped") or outcome == "unconfirmed":
                 self.resources.warnings.append("未确认服务卸载：请检查独占服务的密钥、状态、任务计数和 /free 支持。成片已保留。")
+        report["cleanup_s"] = round(time.monotonic()-cleanup_start, 4)
+        report["elapsed_s"] = round(time.monotonic()-started, 4)
+        progress(100)
         return video, report

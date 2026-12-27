@@ -68,7 +68,8 @@ export function createDirectorWorkbench(ctx) {
     actions.append(more);
     if (window.parent === window) {
         const back = document.createElement('a');
-        back.href = '/'; back.className = 'w-back'; back.textContent = '返回画布';
+        const mount = location.pathname.match(/^(.*?\/)(?:api\/)?minimax_h3_t8\/director(?:\/|$)/);
+        back.href = new URL(location.origin + (mount?.[1] || '/')).href; back.className = 'w-back'; back.textContent = '返回画布';
         actions.append(back);
     }
     header.append(actions);
@@ -330,10 +331,11 @@ export function createDirectorWorkbench(ctx) {
         if(selected)selectedActions.append(externalTakeButton);
     }
     function syncShots() {
+        const byId=new Map(doc().shots.map(s=>[s.id,s])),selected=new Set(ctx.selectedShotIds());
         root.dataset.shotsOpen='false';
         mobileShots.setAttribute('aria-expanded','false');
         for(const button of $$('[data-shots] [data-shot]')){
-            const s=doc().shots.find(s=>s.id===button.dataset.shot);if(!s)continue;
+            const s=byId.get(button.dataset.shot);if(!s)continue;
             button.draggable=true;
             if(!button.parentElement.classList.contains('w-shot-choice')){
                 const choice=document.createElement('div');choice.className='w-shot-choice';
@@ -341,7 +343,7 @@ export function createDirectorWorkbench(ctx) {
                 button.before(choice);choice.append(checkbox,button);
             }
             const checkbox=button.parentElement.querySelector('[data-shot-check]');
-            checkbox.checked=ctx.selectedShotIds().includes(s.id);checkbox.setAttribute('aria-label','选择生成：'+s.name);
+            checkbox.checked=selected.has(s.id);checkbox.setAttribute('aria-label','选择生成：'+s.name);
             const a=[s.first,...(s.refs||[]),...(doc().sharedRefs||[]),...(s.tray||[])].map(id=>assets().get(id)).find(a=>a?.kind==='image');
             let thumb=button.querySelector('.w-shot-thumbnail');
             if(a){if(!thumb){thumb=document.createElement('img');thumb.className='w-shot-thumbnail';thumb.alt='';button.prepend(thumb);}if(thumb.getAttribute('src')!==a.url)thumb.src=a.url;}
@@ -353,7 +355,8 @@ export function createDirectorWorkbench(ctx) {
         syncSelection();
     }
     function syncSelection(){
-        const count=doc().shots.filter(s=>ctx.selectedShotIds().includes(s.id)).length;
+        const selected=new Set(ctx.selectedShotIds());
+        const count=doc().shots.filter(s=>selected.has(s.id)).length;
         const button=$('[data-service="generate-selected"]');button.textContent='生成选中镜头（'+count+'）';button.disabled=!count;
     }
     function syncPreview() {

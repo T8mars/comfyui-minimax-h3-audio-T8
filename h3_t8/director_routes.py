@@ -40,7 +40,7 @@ from .director_generation import (
 )
 from .director_workflow_export import export_director_split_workflow
 from .director_outcomes import (
-    AmbiguousPrompt, receipt_owner, require_unique_prompt, scan_request_receipts, terminal_payload,
+    AmbiguousPrompt, prime_request_index, receipt_owner, require_unique_prompt, scan_request_receipts, terminal_payload,
 )
 from .director_capabilities import inspect_director_capabilities
 from .director_d3 import export_d3_package, handoff_d3_route, inspect_d3_routes
@@ -72,7 +72,7 @@ _DIRECTOR_UI_MODULES = frozenset((
 
 def _director_prompt_receipt(store, prompt_id):
     """Find one original owner; completed or ambiguous matches still count."""
-    records, prompts = scan_request_receipts(store)
+    records, prompts = scan_request_receipts(store, prompt_id=prompt_id)
     if not prompts.get(prompt_id):
         return None
     require_unique_prompt(prompts, prompt_id)
@@ -177,7 +177,7 @@ def _low_take_parent(store, owner, shot_id, request_id):
 
     request_id = identity(request_id)
     path = contained(store.root, f"requests/{request_id}.json")
-    receipts, prompts = scan_request_receipts(store)
+    receipts, prompts = scan_request_receipts(store, request_ids=(request_id,))
     receipt = receipts.get(path)
     if not isinstance(receipt, dict) or receipt_owner(receipt) != (owner, shot_id):
         raise ValueError("所选试镜不属于当前项目和镜头")
@@ -402,7 +402,7 @@ def director_project_results(store, project_id, status_lookup=director_job_statu
     in Core's output directory and is served by Core's normal /view route.
     """
     project_id = identity(project_id)
-    receipts, prompts = scan_request_receipts(store)
+    receipts, prompts = scan_request_receipts(store, project_id=project_id)
     from .director_bundle import imported_results
     records = imported_results(store, project_id, output_root)
     from .director_external import external_results
@@ -1055,23 +1055,35 @@ def register_director_routes():
     @routes.get(PREFIX + "/jobs/{prompt_id}")
     @guarded
     async def job(request):
+        store = get_store()
+        await asyncio.to_thread(prime_request_index, store)
         async with _GENERATE_LOCK:
             observed = await asyncio.to_thread(
-                _observe_director_job, get_store(), request.match_info["prompt_id"],
+                _observe_director_job, store, request.match_info["prompt_id"],
             )
         return web.json_response(observed)
 
+    @routes.post(PREFIX + "/results/{project_id}")
     @routes.get(PREFIX + "/results/{project_id}")
     @guarded
     async def results(request):
         import folder_paths
 
-        shot_ids = request.query.getall("shot", [])
-        if len(shot_ids) > 200:
-            raise ValueError("一次最多查询 200 个镜头结果")
+        # One complete list keeps the legacy eight-character ownership test
+        # meaningful even for projects larger than an HTTP request line.
+        if request.method == "POST":
+            body = await request.json()
+            if not isinstance(body, dict) or not isinstance(body.get("shot_ids"), list):
+                raise ValueError("请提供镜头 ID 列表")
+            shot_ids = body["shot_ids"]
+        else:
+            shot_ids = request.query.getall("shot", [])
+        shot_ids = list(dict.fromkeys(identity(item) for item in shot_ids))
+        store = get_store()
+        await asyncio.to_thread(prime_request_index, store)
         async with _GENERATE_LOCK:
             records = await asyncio.to_thread(
-                director_project_results, get_store(), request.match_info["project_id"],
+                director_project_results, store, request.match_info["project_id"],
                 shot_ids=shot_ids, output_root=folder_paths.get_output_directory(),
             )
         return web.json_response(records)
@@ -1230,17 +1242,33 @@ def register_director_routes():
         fields = ('project_id','film_id','analysis_id','render_id') if render else ('project_id','film_id','analysis_id')
         return tuple(identity(request.match_info[key]) for key in fields)
 
+    async def timed_mix(request, operation, phase):
+        # Keep diagnostics outside the signed analysis/render receipts. Time in
+        # the worker includes any PCM cache wait, decoding and file writes.
+        args = (get_store(), *mix_ids(request, phase == 'render'), await request.json())
+        submitted = time.perf_counter()
+
+        def work():
+            started = time.perf_counter()
+            value = operation(*args)
+            return value, (started - submitted) * 1000, (time.perf_counter() - started) * 1000
+
+        value, queued, elapsed = await asyncio.to_thread(work)
+        return web.json_response(value, headers={
+            'Server-Timing': f't8_queue;dur={queued:.1f}, t8_{phase};dur={elapsed:.1f}'
+        })
+
     @routes.post(mix_analysis_path)
     @guarded
     async def prepare_mix_route(request):
         from .director_mix_film import prepare
-        return web.json_response(await asyncio.to_thread(prepare,get_store(),*mix_ids(request),await request.json()))
+        return await timed_mix(request, prepare, 'analyze')
 
     @routes.post(mix_render_path)
     @guarded
     async def render_mix_route(request):
         from .director_mix_film import render
-        return web.json_response(await asyncio.to_thread(render,get_store(),*mix_ids(request,True),await request.json()))
+        return await timed_mix(request, render, 'render')
 
     @routes.get(mix_render_path+'/wav')
     @guarded
@@ -1851,7 +1879,16 @@ def register_director_routes():
     @guarded
     async def models(_request):
         """Return only installed H3-compatible models for the Director selectors."""
-        return web.json_response(director_model_catalog())
+        return web.json_response(await asyncio.to_thread(director_model_catalog))
+
+    @routes.post(PREFIX + "/model-recipe/paths")
+    @guarded
+    async def check_model_paths(request):
+        from .model_path_check import check_model_references
+
+        if request.content_length is None or not 0 < request.content_length <= 2 * 1024 * 1024:
+            raise ValueError("Expected a bounded batch of saved model references")
+        return web.json_response(await asyncio.to_thread(check_model_references, await request.json()))
 
     @routes.post(PREFIX + "/model-recipe/inspect")
     @guarded

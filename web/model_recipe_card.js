@@ -16,6 +16,107 @@ function categoryFor(node, name) {
     return RESOURCE_WIDGETS[name];
 }
 
+// Only when explicitly requested. A local Core inventory cannot speak for a
+// remote/custom Tela model root or an upstream link supplying a different value.
+const pathFields = new Map([
+    ["MiniMaxH3LearnedLatentUpscaleT8Advanced", {model_name:"latent_upscale_models"}],
+    ...["GlobalNoise","LowSigma","MaskedLowSigma"].map(mode =>
+        ["MiniMaxH3ChunkedTwoPass"+mode+"PlanT8Advanced", {model_name:"latent_upscale_models"}]),
+    ["MiniMaxH3KijaiPDD8StepSetupEXPT8", {pdd_lora_name:"loras"}],
+    ["MiniMaxH3TelaVideoT8", {model:"diffusion_models"}],
+    ["MiniMaxH3TelaLoRAT8", {filename:"loras"}],
+    ["MiniMaxH3TelaTwoPassT8", {upscaler:"latent_upscale_models"}],
+    ["MiniMaxH3TelaOptionsT8", {upscaler:"latent_upscale_models"}],
+]);
+
+function pathCategory(node, name) {
+    const type = node.comfyClass || node.type;
+    const specific = pathFields.get(type);
+    if (specific && Object.hasOwn(specific, name)) return specific[name];
+    if (name === "ckpt_name") return "checkpoints";
+    return Object.hasOwn(RESOURCE_WIDGETS, name) ? RESOURCE_WIDGETS[name] : null;
+}
+
+function modelSelections(graph) {
+    const rows = [];
+    for (const node of graph?._nodes || graph?.nodes || []) {
+        if (node.comfyClass === "MiniMaxH3HyperVAE2xLoaderEXPT8" &&
+            node.widgets?.some(w=>w.name==="absolute_path" && String(w.value || "").trim())) continue;
+        for (const w of node.widgets || []) {
+            const category = pathCategory(node, w.name);
+            const selection = w.value;
+            if (!category || typeof selection !== "string" || !selection.trim() ||
+                /^(none|auto|off|disabled|inherit)$/i.test(selection) ||
+                /[:\0]/.test(selection) || selection.split(/[\\/]/).some(s=>["",".",".."].includes(s))) continue;
+            const i = node.inputs?.findIndex(x=>x.name===w.name) ?? -1;
+            if (i >= 0 && (node.isInputConnected ? node.isInputConnected(i) : node.inputs[i].link != null)) continue;
+            rows.push({node, widget:w, category, selection});
+        }
+    }
+    return rows;
+}
+
+async function checkCanvasModels(graph) {
+    const dialog = document.createElement("dialog");
+    dialog.setAttribute("aria-label","T8 检查画布模型路径");
+    dialog.style.cssText="width:min(760px,90vw);max-height:80vh;overflow:auto;margin:auto;padding:20px;background:#202328;color:#eee;border:1px solid #555;border-radius:12px";
+    const close = document.createElement("button");
+    close.textContent="关闭";
+    close.style.float="right";
+    close.onclick=()=>dialog.close();
+    const status = cell("p","正在核对本机模型目录…");
+    status.setAttribute("role","status");
+    const results = document.createElement("div");
+    const controller = new AbortController();
+    dialog.addEventListener("close",()=>{controller.abort();dialog.remove();},{once:true});
+    dialog.append(close,cell("h3","检查画布模型路径"),
+        cell("p","只查当前画布已识别的本机模型选项，含未启用节点；不查连线输入、绝对路径或服务端目录。不会加载、替换、保存或运行。"),
+        status,results);
+    document.body.append(dialog);
+    dialog.showModal();
+    try {
+        const rows=modelSelections(graph);
+        const answers=[];
+        for(let start=0;start<rows.length;start+=64) {
+            const batch=rows.slice(start,start+64).map(({category,selection})=>({category,selection}));
+            const response=await api.fetchApi("/minimax_h3_t8/director/model-recipe/paths",{
+                method:"POST",headers:{"Content-Type":"application/json"},signal:controller.signal,body:JSON.stringify(batch),
+            });
+            if(!response.ok)throw Error("HTTP "+response.status);
+            const data=await response.json();
+            if(!Array.isArray(data.results)||data.results.length!==batch.length)throw Error("回包不完整");
+            answers.push(...data.results);
+        }
+        if(!dialog.open)return;
+        let missing=0;
+        for(const [i,row] of rows.entries()){
+            const a=answers[i];
+            if(a.found===true)continue;
+            missing++;
+            const line=cell("p","#"+row.node.id+" · "+row.widget.name+" · "+row.category+" / "+row.selection);
+            const locate=document.createElement("button");
+            locate.textContent="定位节点";
+            locate.style.marginRight="10px";
+            locate.onclick=()=>{
+                if(graph?.getNodeById?.(row.node.id)!==row.node||row.widget.value!==row.selection||
+                    !app.canvas?.centerOnNode||app.canvas.graph!==graph){
+                    status.textContent="画布或选项已变化，请在当前画布重新检查。";return;
+                }
+                dialog.close();
+                app.canvas.centerOnNode(row.node);
+                app.canvas.selectNode?.(row.node);
+            };
+            line.prepend(locate);
+            line.append(document.createElement("br"),a.listed?"目录仍列出，但文件不可读或链接已失效。":"本机 Core 目录未列出此名称。");
+            if(a.same_name?.length)line.append(document.createElement("br"),"同名可选（不保证内容相同，请自行选择）："+a.same_name.join("、"));
+            results.append(line);
+        }
+        status.textContent=rows.length?"已查 "+rows.length+" 项，本机可定位 "+(rows.length-missing)+" 项，待核对 "+missing+" 项。":"当前画布没有可检查的本机模型选项。";
+    } catch(error){
+        if(!controller.signal.aborted)status.textContent="路径检查未完成（"+error.message+"）。请检查插件服务；未改动画布。";
+    }
+}
+
 function cell(tag, text) {
     const item = document.createElement(tag);
     item.textContent = text;
@@ -219,13 +320,17 @@ app.registerExtension({
     name: "T8.ModelRecipeCard",
     async beforeRegisterNodeDef(nodeType, nodeData) {
         const inputNames = Object.keys({ ...nodeData.input?.required, ...nodeData.input?.optional });
-        if (!inputNames.some(name => RESOURCE_WIDGETS[name]) &&
-            !["MiniMaxH3SemanticBridgeConfigT8", "MiniMaxH3SemanticBridgeAutoConfigT8"].includes(nodeData.name)) return;
+        const card = inputNames.some(name => Object.hasOwn(RESOURCE_WIDGETS, name)) ||
+            ["MiniMaxH3SemanticBridgeConfigT8", "MiniMaxH3SemanticBridgeAutoConfigT8"].includes(nodeData.name);
+        if (!card && !pathFields.has(nodeData.name) && !inputNames.includes("ckpt_name")) return;
         const previous = nodeType.prototype.getExtraMenuOptions;
         nodeType.prototype.getExtraMenuOptions = function (...args) {
             const result = previous?.apply(this, args);
             const options = args[1];
-            if (Array.isArray(options)) options.push({ content: "T8 模型配方卡（证据／差异）", callback: () => showCard(this, nodeData) });
+            if (Array.isArray(options)) {
+                if (card) options.push({ content: "T8 模型配方卡（证据／差异）", callback: () => showCard(this, nodeData) });
+                options.push({ content: "T8 检查画布模型路径（不运行）", callback: () => checkCanvasModels(this.graph) });
+            }
             return result;
         };
     },

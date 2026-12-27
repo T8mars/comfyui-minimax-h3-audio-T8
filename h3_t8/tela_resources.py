@@ -128,8 +128,12 @@ class Session:
         self.report = dict(policy=p.policy, reserve_mb=p.reserve_mb, cleanup="none",
                            requested_vram_mb=p.vram_mb, requested_ram_mb=p.ram_mb)
         self.warnings = []
+        self._last_phase = None
+        self._last_sample = {}
+        self._decoded = {}
 
     def _emit(self, phase, data):
+        self._last_phase, self._last_sample = phase, data
         if "vram_total_mb" in data and "vram_free_mb" in data:
             used = data["vram_total_mb"] - data["vram_free_mb"]
             self.report["device_peak_sample_mb"] = max(used, self.report.get("device_peak_sample_mb", 0))
@@ -142,17 +146,33 @@ class Session:
             except Exception:
                 self.send = None  # E.g. a disconnected browser cannot cancel a render.
 
+    def phase(self, name):
+        """Show a phase change immediately; don't run hardware probes per event."""
+        if self.policy.monitor and name != self._last_phase:
+            self._emit(name, self._last_sample)
+
     def tick(self, phase="running"):
         if self.policy.monitor and time.monotonic() >= self.next_sample:
             self.next_sample = time.monotonic() + 1.
             self._emit(phase, snapshot())
+
+    def decoded(self, info):
+        # Only counters read back from the output, not prompts, file paths,
+        # models, requested step counts or untrusted service messages.
+        if not isinstance(info, dict):
+            return
+        self._decoded = {name: info[name] for name in ("width", "height", "frames")
+                         if type(info.get(name)) is int and info[name] > 0}
+        timing = info.get("timing")
+        if isinstance(timing, dict) and timing.get("warnings"):
+            self._decoded["timing_warning"] = True
 
     def finish(self, ok):
         self.report["elapsed_s"] = round(time.monotonic()-self.started, 4)
         if self.policy.monitor:
             data = snapshot()
             self.report["after"] = data
-            self._emit("done" if ok else "failed", data)
+            self._emit("done" if ok else "failed", {**data, **self._decoded} if ok else data)
         if self.warnings:
             self.report["warnings"] = self.warnings
 

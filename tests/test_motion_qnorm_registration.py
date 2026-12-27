@@ -2,16 +2,13 @@
 
 import asyncio
 import importlib.util
-import io
 import json
 from pathlib import Path
-import subprocess
 import sys
-import zipfile
 
 import pytest
 import h3_audio_t8_pkg as new
-from community_schema_compat import assert_compatible
+from community_schema_compat import assert_compatible, extract_baseline
 
 ROOT = Path(__file__).resolve().parents[1]
 PARENT = "dc35b4e2d0b65ba699511d0eff34af23f683ba18"
@@ -19,14 +16,7 @@ GRAPHS = ROOT / "examples/workflows/100-motion-qnorm"
 
 
 def test_all_806_schemas_against_actual_predecessor(tmp_path):
-    try:
-        raw = subprocess.check_output(
-            ["git", "archive", "--format=zip", PARENT], cwd=ROOT, stderr=subprocess.PIPE
-        )
-    except subprocess.CalledProcessError:
-        pytest.skip("No source Git object for the pre-QNorm tree")
-    with zipfile.ZipFile(io.BytesIO(raw)) as z:
-        z.extractall(tmp_path)
+    extract_baseline(ROOT, PARENT, tmp_path)
     key = "qnorm_immutable_prior"
     spec = importlib.util.spec_from_file_location(
         key, tmp_path / "__init__.py", submodule_search_locations=[str(tmp_path)]

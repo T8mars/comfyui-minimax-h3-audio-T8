@@ -1,5 +1,33 @@
 """Verify archived schemas plus only explicitly reviewed differences."""
 from copy import deepcopy
+from pathlib import PurePosixPath, PureWindowsPath
+import subprocess
+import tempfile
+import zipfile
+
+import pytest
+
+
+def extract_baseline(root, commit, directory):
+    """Stream a pinned tree without relying on Git for Windows' deflater.
+
+    An unavailable historical object is normal for shallow checkouts. Once it
+    exists, archive errors, mismatched revisions and CRC failures must fail CI.
+    """
+    if subprocess.run(["git", "cat-file", "-e", commit + "^{commit}"],
+                      cwd=root, stderr=subprocess.PIPE).returncode:
+        pytest.skip(f"Immutable Git baseline {commit} unavailable in this checkout")
+    with tempfile.TemporaryFile(dir=directory.parent) as raw:
+        subprocess.run(["git", "archive", "--format=zip", "-0", commit],
+                       cwd=root, stdout=raw, check=True)
+        raw.seek(0)
+        with zipfile.ZipFile(raw) as package:
+            assert package.comment == commit.encode("ascii")
+            for name in package.namelist():
+                path = PureWindowsPath(name)
+                assert not path.drive and not path.root and ".." not in path.parts
+                assert not PurePosixPath(name).is_absolute()
+            package.extractall(directory)
 
 
 def assert_legacy_class_compatible(old_class, current_class):

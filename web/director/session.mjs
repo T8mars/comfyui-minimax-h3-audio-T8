@@ -189,20 +189,46 @@ export function makeDirectorServices(ctx) {
     const base = directorServiceBase(import.meta.url);
     const id = directorUUID;
     const onlineNote = "D2a–D2c：文字、首帧、首尾、参考素材、原音驱动和参考音色均按正式 Core 配方编译；GPU画质仍需逐项验收。";
+    // A session copy is a last resort, never presented as durable local storage.
+    const recoveryRead = key => storageRead('sessionStorage', key) ?? storageRead('localStorage', key);
+    function recoveryWrite(key, raw) {
+        if (storageWrite('localStorage', key, raw)) {
+            storageRemove('sessionStorage', key);
+            return true;
+        }
+        storageWrite('sessionStorage', key, raw);
+        return false;
+    }
+    let unsafeDraft = false, unsafeEditor = false, draftTimer = null, lastTypedWrite = -Infinity;
+    const warning = $('[data-recovery-warning]');
+    function markProtection(failed) {
+        unsafeDraft = failed;
+        if (warning) warning.hidden = !failed;
+        reportActivity();
+    }
+    function reportActivity() {
+        if (window.parent && window.parent !== window) parent.postMessage({
+            type:'t8-director:activity', batch:!!activeBatch, busy:!!busy, unsafe:unsafeDraft || unsafeEditor,
+            pausing:!!activeBatch && pauseBatch, progress:activeBatch ? $('[data-batch-progress]')?.textContent : '',
+        }, location.origin);
+    }
     let tab = storageRead('sessionStorage', 't8director.tab') || id();
     storageWrite('sessionStorage', 't8director.tab', tab);
     let draftKey = "t8director.draft:" + tab;
+    // Part of the saved envelope, including the snapshot used by external-take registration.
+    let directorSaveId;
     let projectId = id(), revision = 0, title = "我的第一部短片", busy = false, saving = false, reconnectId = null;
     let projectEpoch = 0;
     let resultRequest = 0, compileRequest = 0, d3Request = 0, projectLoadRequest = 0, editEpoch = 0;
     let reconnectTarget = null, lastJobDialog = null;
+    let leaving=false, batchLabel='';
     let activeBatch = null, pauseBatch = false, versionRequest = 0, tasksRequest = 0, versionCopy = null, configurationRequest = 0;
     let externalTakeDialog = null, conversionVersionDialog = null;
     const completedResults = new Map();
     const contextToken = () => `${projectId}:${projectEpoch}`;
     let latest = null, latestSnapshot = null, importFile = null, activeJobId = null, activeUpload = null, stopWatchingJob = null;
     let activeJobKey = "t8director.activeJob:" + tab;
-    let scopeFallbackDraft = null, releaseScope = null, scopeClaimed = false;
+    let scopeFallbackDraft = null, scopeFallbackEditor = null, releaseScope = null, scopeClaimed = false;
     const pendingRequests = new Map();
     let pendingRequestReview = null;
     let pendingProjectSwitch = null;
@@ -211,9 +237,13 @@ export function makeDirectorServices(ctx) {
     // lock for this document so a second live document cannot share its draft.
     async function claimScope(recoverCurrent = false) {
         const oldTab = tab;
-        const recovery = recoverCurrent ? JSON.stringify(envelope()) : storageRead('localStorage', draftKey);
+        const recovery = recoverCurrent ? JSON.stringify(envelope()) : recoveryRead(draftKey);
         const job = storageRead('sessionStorage', activeJobKey);
-        const editorDrafts = storageRead('localStorage', 't8director.editors:' + oldTab);
+        const editorDrafts = scopeFallbackEditor ?? recoveryRead('t8director.editors:' + oldTab);
+        const handoff = storageRead('sessionStorage', 't8director.handoff');
+        storageRemove('sessionStorage', 't8director.handoff');
+        // A duplicate tab inherits sessionStorage, but not a pagehide handoff.
+        const isolated = () => !recoverCurrent && handoff === oldTab ? oldTab : id();
         const locks = window.navigator?.locks;
         if (locks?.request) {
             const acquire = candidate => new Promise((resolve, reject) => {
@@ -223,25 +253,50 @@ export function makeDirectorServices(ctx) {
                 }).catch(reject);
             });
             try { while (!await acquire(tab)) tab = id(); }
-            catch { tab = id(); } // No lock service: use a fresh isolated namespace.
-        } else if (window.navigator) {
-            // Older/insecure browsers: transfer the recovery content to a new
-            // document namespace; never discard it when refreshing.
-            tab = id();
-        }
+            catch { tab = isolated(); }
+        } else if (window.navigator) tab = isolated();
         draftKey = 't8director.draft:' + tab;
         activeJobKey = 't8director.activeJob:' + tab;
-        storageWrite('sessionStorage', 't8director.tab', tab);
         if (tab !== oldTab) {
-            if (recovery) { scopeFallbackDraft = recovery; storageWrite('localStorage', draftKey, recovery); }
+            if (recovery) { scopeFallbackDraft = recovery; recoveryWrite(draftKey, recovery); }
             if (job) storageWrite('sessionStorage', activeJobKey, job);
-            if (editorDrafts) storageWrite('localStorage', 't8director.editors:' + tab, editorDrafts);
+            if (editorDrafts) {
+                const editorKey = 't8director.editors:' + tab;
+                recoveryWrite(editorKey, editorDrafts);
+                scopeFallbackEditor = recoveryRead(editorKey) === editorDrafts ? null : editorDrafts;
+            }
+            // Never replace the recovery pointer with an empty namespace.
+            if ((!recovery || recoveryRead(draftKey) === recovery) && !scopeFallbackEditor)
+                storageWrite('sessionStorage', 't8director.tab', tab);
         }
         scopeClaimed = true;
     }
     ctx.root.inert = true;
     const scopeReady = claimScope();
-    window.addEventListener('pagehide', () => { releaseScope?.(); releaseScope = null; });
+    $('[data-recovery-export]')?.addEventListener?.('click', () => download("director.project.json", envelope()));
+    window.addEventListener('beforeunload', event => {
+        flushDraft();
+        if (unsafeDraft || unsafeEditor) { event.preventDefault(); event.returnValue = ''; }
+    });
+    document.addEventListener?.('visibilitychange', () => { if (document.hidden) flushDraft(); });
+    function leaveDirector() {
+        flushDraft();
+        leaving = pauseBatch = true;
+        stopWatchingJob?.('detached'); // The server owns the current task; keep its recovery ID.
+    }
+    window.addEventListener('t8-director:leaving', leaveDirector);
+    window.addEventListener('t8-director:check-leave', event => {
+        flushDraft();
+        if (unsafeDraft || unsafeEditor) event.preventDefault();
+    });
+    window.addEventListener('t8-director:pause', pauseAfterShot);
+    window.addEventListener('pagehide', event => {
+        if (!event.persisted) leaveDirector(); else pauseBatch=true;
+        flushDraft();
+        if (!event.persisted && scopeClaimed && storageRead('sessionStorage','t8director.tab') === tab)
+            storageWrite('sessionStorage','t8director.handoff',tab);
+        releaseScope?.(); releaseScope = null;
+    });
     window.addEventListener('pageshow', event => {
         if (!event.persisted) return;
         ctx.root.inert = true;
@@ -318,15 +373,42 @@ export function makeDirectorServices(ctx) {
         const aliasMaps = {};
         for (const s of ctx.doc().shots) aliasMaps[s.id] = Object.fromEntries([...ctx.tokenMap(s)].map(([aid, alias]) => [alias, aid]));
         return { schema: "t8.minimax_h3.director_project", version: 2, id: projectId, revision, title,
+            ...(directorSaveId ? {directorSaveId} : {}),
             doc: structuredClone(ctx.doc()), current: selectedCurrent, aliasMaps,
             assets: [...ctx.assets().values()].map(a => Object.fromEntries(Object.entries(a).filter(([key]) => !["url", "file", "peaks", "missing"].includes(key)))) };
     };
-    async function request(path, body, method = body ? "POST" : "GET", signal) {
-        const response = await fetch(new URL(path, base), { method, credentials: "same-origin", signal,
-            ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}) });
-        const data = await response.json();
-        if (!response.ok) { const e = Error(data.error || "服务端请求失败"); e.status = response.status; e.data = data; throw e; }
-        return data;
+    async function request(path, body, method = body ? "POST" : "GET", signal, metrics) {
+        const readOnly = method === "GET" || path.startsWith("results/");
+        const projectWrite = method === "POST" && path.startsWith("projects/") && !!body?.project;
+        const bounded = window.setTimeout && (projectWrite || (readOnly && /^(?:jobs|projects|results|batches|models)(?:\/|$)/.test(path)));
+        const controller = bounded ? new AbortController() : null;
+        const abort = () => controller.abort();
+        let expired = false, timer;
+        if (bounded) {
+            if (signal?.aborted) abort();
+            else signal?.addEventListener('abort', abort, {once:true});
+            timer = window.setTimeout(() => { expired = true; abort(); }, projectWrite ? 30000 : 15000);
+        }
+        try {
+            const response = await fetch(new URL(path, base), { method, credentials: "same-origin", signal:controller?.signal || signal,
+                ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}) });
+            let data;
+            try { data = await response.json(); }
+            catch (error) {
+                if (error.name === 'AbortError') throw error;
+                const failure = Error("服务端未返回有效 JSON（HTTP " + response.status + "），请检查 Core 或代理。");
+                failure.status=response.status; throw failure;
+            }
+            if (!response.ok) { const e = Error(data?.error || "服务端请求失败（HTTP " + response.status + "）"); e.status = response.status; e.data = data; throw e; }
+            if (metrics) metrics.header = response.headers?.get?.("Server-Timing") || "";
+            return data;
+        } catch (error) {
+            if (expired && projectWrite) throw Error("保存等待超时，尚不确定是否已写入。请重试同一保存操作以核对版本；没有自动重试。");
+            if (expired) throw Error("读取超时，请检查连接后重试；没有重新提交任务。");
+            throw error;
+        } finally {
+            if (bounded) { window.clearTimeout(timer); signal?.removeEventListener('abort', abort); }
+        }
     }
     const boardPath=id=>'reference-boards/'+encodeURIComponent(id);
     const referenceBoards={
@@ -340,11 +422,20 @@ export function makeDirectorServices(ctx) {
             return response.blob();
         },
     };
+    function readResults(owner, signal) {
+        // Keep all IDs together: legacy eight-character prefixes must be unique
+        // across the entire project, not just across a page of results.
+        const ids = ctx.doc().shots.map(shot=>shot.id);
+        const path = "results/" + encodeURIComponent(owner);
+        const query = new URLSearchParams(ids.map(id=>['shot',id])).toString();
+        const target = path + (query ? "?" + query : "");
+        if (new URL(target, base).href.length > 6000 || ids.length > 200)
+            return request(path,{shot_ids:ids},'POST',signal);
+        return request(target,undefined,'GET',signal);
+    }
     async function loadResults(owner = projectId, autoOpen = false) {
         const epoch = projectEpoch, sequence = ++resultRequest;
-        const shots = ctx.doc().shots.map(shot => ["shot", shot.id]);
-        const query = new URLSearchParams(shots).toString();
-        const data = await request("results/" + encodeURIComponent(owner) + (query ? "?" + query : ""));
+        const data = await readResults(owner);
         if (owner === projectId && epoch === projectEpoch && sequence === resultRequest) {
             // A lagging server index cannot erase a completion already observed here.
             for (const item of data.results || []) {
@@ -355,11 +446,26 @@ export function makeDirectorServices(ctx) {
         }
         return data.results || [];
     }
+    function flushDraft() { if (draftTimer !== null) draft(); }
+    function scheduleDraft() {
+        latest = null;
+        if (!window.setTimeout || !window.clearTimeout || !scopeClaimed) return draft();
+        // Protect the first change immediately. Throttle, don't debounce: a
+        // continuous typing session must not starve the recovery snapshot.
+        const write = () => { lastTypedWrite = performance.now(); draft(); };
+        const wait = 100 - (performance.now() - lastTypedWrite);
+        if (wait <= 0) write();
+        else if (draftTimer === null) draftTimer = window.setTimeout(write, wait);
+    }
     function draft() {
+        if (draftTimer !== null) { window.clearTimeout(draftTimer); draftTimer = null; }
         latest = null;
         const checked = $("[data-preflight-status]");
         if (checked) checked.textContent = "草稿或镜头已更改，请重新检查；下方是旧检查记录。";
-        const cached = scopeClaimed && storageWrite('localStorage', draftKey, JSON.stringify(envelope()));
+        const cached = scopeClaimed && recoveryWrite(draftKey, JSON.stringify(envelope()));
+        if (scopeClaimed && !scopeFallbackEditor && (cached || storageRead('sessionStorage',draftKey) !== null))
+            storageWrite('sessionStorage','t8director.tab',tab);
+        markProtection(!cached);
         $("[data-save]").textContent = cached ? `本标签草稿已恢复保护 · 服务端版本 ${revision} · 请保存项目` : "浏览器草稿保存失败：可先导出 project.json，再重试服务端保存";
         return !!cached;
     }
@@ -381,7 +487,7 @@ export function makeDirectorServices(ctx) {
     }
     function editorRecovery(key, value) {
         const storageKey = 't8director.editors:' + tab;
-        let entries; try { entries = JSON.parse(storageRead('localStorage', storageKey) || '{}'); } catch { entries = {}; }
+        let entries; try { entries = JSON.parse(scopeFallbackEditor ?? recoveryRead(storageKey) ?? '{}'); } catch { entries = {}; }
         if (!entries || typeof entries !== 'object' || Array.isArray(entries)) entries = {};
         const scopedKey = projectId + ':' + key;
         if (value === undefined) {
@@ -390,7 +496,13 @@ export function makeDirectorServices(ctx) {
                 Array.isArray(saved.tokens) && saved.tokens.every(pair=>Array.isArray(pair)&&pair.length===2&&pair.every(v=>typeof v==='string')) ? saved : null;
         }
         if (value === null) delete entries[scopedKey]; else entries[scopedKey] = value;
-        return storageWrite('localStorage', storageKey, JSON.stringify(entries));
+        if (!Object.keys(entries).length) {
+            storageRemove('localStorage',storageKey); storageRemove('sessionStorage',storageKey);
+            scopeFallbackEditor=null;return true;
+        }
+        const raw=JSON.stringify(entries), cached=recoveryWrite(storageKey,raw);
+        scopeFallbackEditor=recoveryRead(storageKey)===raw?null:raw;
+        return cached;
     }
     function switchProject(p, ticket, note = '') {
         if (!acceptProjectLoad(ticket)) return;
@@ -412,8 +524,8 @@ export function makeDirectorServices(ctx) {
         hydrate(p); $("[data-dialog]").close(); draft();
         if (note) notify(note);
     }
-    async function loadProject(owner) {
-        const project = await request("projects/" + encodeURIComponent(owner));
+    async function loadProject(owner, signal) {
+        const project = await request("projects/" + encodeURIComponent(owner),undefined,'GET',signal);
         if (project?.id !== owner) throw Error("读取的项目与所选项目不一致，未替换当前草稿。");
         return project;
     }
@@ -441,7 +553,10 @@ export function makeDirectorServices(ctx) {
         restored.sampling ??= { mode: "single" };
         projectEpoch++;
         completedResults.clear();
+        if (draftTimer !== null) { window.clearTimeout(draftTimer); draftTimer = null; }
+        lastTypedWrite = -Infinity;
         projectId = p.id; revision = p.revision; title = p.title;
+        directorSaveId = typeof p.directorSaveId === "string" ? p.directorSaveId : undefined;
         ctx.replace(restored, p.current, assets);
         latest = null; ctx.resetHistory(); ctx.render();
         loadResults(projectId, true).catch(error => notify("镜头成片记录暂时无法读取：" + error.message));
@@ -459,7 +574,50 @@ export function makeDirectorServices(ctx) {
         const anchor = document.createElement("a"); anchor.href = url; anchor.download = name; anchor.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
+    // Store the attempt ID with the ordinary project (extra fields are round-tripped
+    // by ProjectStore). The receipt has to match that write AND its user content;
+    // equal revisions or equal text from another tab are not acknowledgements.
+    function sameSavedContent(stored, sent) {
+        const snapshot = p => [p.id,p.title,p.current,p.doc,p.aliasMaps||{},
+            (p.assets||[]).map(a=>[a.id,a.kind,a.sha256,a.size])];
+        return stored.revision === sent.revision + 1 && stored.directorSaveId === sent.directorSaveId &&
+            stableJSON(snapshot(stored)) === stableJSON(snapshot(sent));
+    }
+    async function saveCurrent(project) {
+        const key='t8director.save:'+tab+':'+project.id;
+        let pending=pendingRequests.get(key);
+        if (!pending) try { pending=JSON.parse(storageRead('sessionStorage',key)); } catch { /* Optional. */ }
+        const forget=()=>{pendingRequests.delete(key);storageRemove('sessionStorage',key);};
+        if (pending?.directorSaveId && pending.id===project.id && pending.revision===project.revision) {
+            let remote;
+            try { remote=await request('projects/'+encodeURIComponent(project.id)); }
+            catch(error) { if (error.status!==404 || project.revision!==0) throw error; }
+            if (remote && remote.revision!==project.revision) {
+                if (!sameSavedContent(remote,pending))
+                    throw Error('服务端版本与上次提交不一致，未覆盖。请先导出本地草稿，再打开项目对照或另存副本。');
+                forget();
+                return {saved:remote,confirmed:pending};
+            }
+        }
+        const sent={...project,directorSaveId:id()};
+        pendingRequests.set(key,sent);
+        storageWrite('sessionStorage',key,JSON.stringify(sent));
+        try {
+            const saved=await request("projects/"+project.id,{project:sent,expected_revision:project.revision});
+            if (saved?.revision===project.revision+1 && (saved.id===undefined || saved.id===project.id)) forget();
+            return {saved,confirmed:sent};
+        } catch (error) {
+            if ([400,409,422].includes(error.status)) forget();
+            throw error;
+        }
+    }
+    function copySnapshot({directorSaveId: _attempt, ...draft}, copyId) {
+        const p={...structuredClone(draft),id:copyId,revision:0,title:draft.title+' · 副本'};
+        clearAdoption(p.doc);
+        return p;
+    }
     async function save(copy = false) {
+        flushDraft();
         if (saving) { notify('项目正在保存，请等待本次确认；新编辑仍保留在草稿。'); return; }
         saving = true; $("[data-save]").textContent = "正在保存到服务端…";
         const epoch = projectEpoch;
@@ -468,18 +626,20 @@ export function makeDirectorServices(ctx) {
             const copyKey = 't8director.copy:' + before.id;
             let pendingCopy = null;
             try { pendingCopy = pendingRequests.get(copyKey) || JSON.parse(storageRead('sessionStorage', copyKey) || 'null'); } catch { /* Corrupt optional cache. */ }
-            const p = copy ? (pendingCopy?.project && !pendingCopy.rejected ? pendingCopy.project : { ...structuredClone(before), id: pendingCopy?.project?.id || id(), revision: 0, title: before.title + " · 副本" }) : before;
+            const p = copy ? (pendingCopy?.project && !pendingCopy.rejected ? pendingCopy.project : copySnapshot(before,pendingCopy?.project?.id || id())) : before;
             let backupOK = true;
             if (copy) {
-                clearAdoption(p.doc);
                 // Backup is attempted BEFORE creating a server copy. A failed
                 // optional backup must not turn a successful remote save into failure.
                 backupOK = storageWrite('localStorage', draftKey + ':backup:' + before.id, JSON.stringify(before));
                 pendingCopy = {project:p}; pendingRequests.set(copyKey,pendingCopy);
                 storageWrite('sessionStorage', copyKey, JSON.stringify(pendingCopy));
             }
-            let saved;
-            try { saved = await request("projects/" + p.id, { project: p, expected_revision: p.revision }); }
+            let saved, confirmed=p;
+            try {
+                if(copy) saved = await request("projects/" + p.id, { project: p, expected_revision: p.revision });
+                else ({saved,confirmed}=await saveCurrent(p));
+            }
             catch (error) {
                 if(copy && error.status===400){
                     pendingCopy={project:p,rejected:true};pendingRequests.set(copyKey,pendingCopy);
@@ -498,7 +658,7 @@ export function makeDirectorServices(ctx) {
             // whenever the server also echoes a project identity.
             if (saved?.revision !== p.revision + 1 || (saved.id !== undefined && saved.id !== p.id))
                 throw Error("保存回执与项目或版本不符；请核对服务端版本，当前草稿保留。");
-            const savedProject = { ...p, revision: saved.revision };
+            const savedProject = { ...confirmed, revision: saved.revision };
             if (copy) { pendingRequests.delete(copyKey); storageRemove('sessionStorage',copyKey); }
             // A response belongs to the document that initiated it, never a subsequently opened project.
             if (epoch !== projectEpoch) {
@@ -506,8 +666,10 @@ export function makeDirectorServices(ctx) {
                 notify("先前项目已保存；当前打开的项目与草稿保持不变。");
                 return;
             }
-            const copyDraft = {...structuredClone(before),id:p.id,revision:p.revision,title:before.title+' · 副本'}; clearAdoption(copyDraft.doc);
-            const changed = JSON.stringify(envelope()) !== JSON.stringify(before) || (copy && stableJSON(copyDraft) !== stableJSON(p));
+            // A new write ID is not an edit. Keep it on the acknowledged snapshot
+            // so registration and other identity-bound actions see precisely what was saved.
+            const expected = copy ? copySnapshot(before,p.id) : {...before,directorSaveId:confirmed.directorSaveId};
+            const changed = stableJSON(expected)!==stableJSON(confirmed) || JSON.stringify(envelope()) !== JSON.stringify(before);
             if (copy) {
                 backupOK = storageWrite('localStorage', draftKey + ':backup:' + before.id, JSON.stringify(envelope())) && backupOK;
                 projectEpoch++;
@@ -516,12 +678,14 @@ export function makeDirectorServices(ctx) {
                 completedResults.clear(); ctx.clearResults?.(); ctx.resetHistory();
                 // p may be an earlier attempt whose reply was lost. Keep a
                 // title edited before retry just as we keep edits during POST.
-                if (title === before.title && copyDraft.title === p.title) title = p.title;
+                if (title === before.title && expected.title === p.title) title = p.title;
                 $("[data-project-title]").value = title;
             }
             revision = saved.revision;
+            directorSaveId = savedProject.directorSaveId;
             // Keep edits made while the request was in flight, with the new CAS revision.
             const draftOK = draft();
+            if (!changed && !draftOK) markProtection(false); // This exact snapshot is now on the server.
             syncProjectURL();
             const lastOK = storageWrite('localStorage', 't8director.lastProject', projectId);
             $("[data-save]").textContent = changed ? `已保存请求时的版本 ${revision} · 后续编辑已保留在草稿，请再次保存` : `已真实保存到服务端 · 版本 ${revision}`;
@@ -806,10 +970,12 @@ export function makeDirectorServices(ctx) {
         return url.href;
     }
     async function watchJob(promptId, recipe, shotId, owner) {
+        if (leaving) return "detached";
         if (stopWatchingJob) stopWatchingJob();
         let timer = null;
         let unknownPolls = 0;
-        let lastPollError = null;
+        let lastPollError = null, failures = 0, nextRead = 0, querying = false;
+        const controller = new AbortController();
         let resolveCompletion;
         const completion = new Promise(resolve => { resolveCompletion = resolve; });
         activeJobId = promptId;
@@ -817,16 +983,18 @@ export function makeDirectorServices(ctx) {
         $("[data-service=\"job-status\"]").hidden = false;
         rememberJob(promptId, recipe, shotId, owner);
         showActiveJob(false);
-        const finish = (state = "cancelled") => { if (timer) clearInterval(timer); timer = null; if (stopWatchingJob === finish) { stopWatchingJob = null; $("[data-service=\"job-status\"]").hidden = true; } resolveCompletion(state); };
+        const finish = (state = "cancelled") => { controller.abort(); if (timer) clearInterval(timer); timer = null; if (stopWatchingJob === finish) { stopWatchingJob = null; $("[data-service=\"job-status\"]").hidden = true; } resolveCompletion(state); };
         stopWatchingJob = finish;
-        const poll = async () => {
+        const poll = async (manual = false) => {
+            if (querying || stopWatchingJob !== finish || (!manual && Date.now() < nextRead)) return;
+            querying = true;
             try {
-                const data = await request("jobs/" + encodeURIComponent(promptId));
+                const data = await request("jobs/" + encodeURIComponent(promptId),undefined,'GET',controller.signal);
                 if (activeJobId !== promptId || stopWatchingJob !== finish) return;
                 if (data.prompt_id !== undefined && data.prompt_id !== promptId) {
                     throw Error("Core 返回了另一任务的状态，未采用这次响应");
                 }
-                lastPollError = null;
+                lastPollError = null; failures = nextRead = 0;
                 const state = $("[data-job-state]");
                 if (data.state === "unknown") {
                     unknownPolls += 1;
@@ -857,6 +1025,7 @@ export function makeDirectorServices(ctx) {
                 if (state && !["success", "error", "cancelled"].includes(data.state)) {
                     const progress = data.progress?.fraction == null ? "" : ` · ${Math.round(data.progress.fraction * 100)}%`;
                     state.textContent = "Core 状态：" + directorTaskLabel(data.state) + progress + " · 任务 ID " + promptId;
+                    if (activeBatch) setBatchProgress(batchLabel + " · " + directorTaskLabel(data.state) + progress);
                 }
                 if (["success", "error", "cancelled"].includes(data.state)) {
                     finish(data.state);
@@ -905,7 +1074,7 @@ export function makeDirectorServices(ctx) {
                 }
             } catch (error) {
                 // A transient browser/Core disconnect must not resubmit the job.
-                if (activeJobId !== promptId) return;
+                if (activeJobId !== promptId || stopWatchingJob !== finish) return;
                 if (error.status === 404) {
                     finish("unknown");
                     activeJobId = null;
@@ -915,10 +1084,15 @@ export function makeDirectorServices(ctx) {
                 }
                 if(lastPollError!==error.message)notify("生成状态暂时无法读取，任务不会重复提交：" + error.message);
                 lastPollError=error.message;
-            }
+                const delay = Math.min(15000, 1500 * (2 ** Math.min(4, failures++)));
+                nextRead = failures > 1 ? Date.now() + delay : 0;
+                const state = $("[data-job-state]");
+                if(state)state.textContent='状态读取失败，约 '+Math.ceil(delay/1000)+' 秒后重试；点「查看进度」可立即核对。';
+            } finally { querying = false; }
         };
+        finish.refresh = () => poll(true);
         timer = setInterval(poll, 1500);
-        await poll();
+        void poll();
         return completion;
     }
     async function generate(variation = false, takeOperation = null) {
@@ -953,7 +1127,16 @@ export function makeDirectorServices(ctx) {
             throw Error('请选择本镜有已验证潜空间的一采试镜；未提交任务。');
         return generate(false, {kind:'promote_preview',request_id:record.request_id});
     }
-    async function loadModels() { return request("models"); }
+    async function loadModels() {
+        try {
+            const models = await request("models");
+            if (embedded) parent.postMessage({type:'t8-director:core',connected:true},location.origin);
+            return models;
+        } catch(error) {
+            if (embedded) parent.postMessage({type:'t8-director:core',connected:false},location.origin);
+            throw error;
+        }
+    }
     async function prepareBundle(includeResults=true,includeRadar=false) {
         const project=envelope(),context=contextToken(),snapshot=JSON.stringify(project);
         const result=await request('bundles/prepare',{project,include_results:includeResults,include_radar:includeRadar});
@@ -1018,15 +1201,15 @@ export function makeDirectorServices(ctx) {
         return `films/${encodeURIComponent(projectId)}/${encodeURIComponent(film.id)}/mix/${encodeURIComponent(analysisId)}`;
     }
     const filmMix={
-        async prepare(film,dialogue,music){
+        async prepare(film,dialogue,music,metrics){
             const input=envelope(),snapshot=JSON.stringify(input),origin=contextToken(),analysisId=id();
-            const result=await request(mixPath(film,analysisId),{project:input,film_sha256:film.sha256,dialogue_asset:dialogue,music_asset:music});
+            const result=await request(mixPath(film,analysisId),{project:input,film_sha256:film.sha256,dialogue_asset:dialogue,music_asset:music},"POST",metrics?.signal,metrics);
             if(origin!==contextToken()||snapshot!==JSON.stringify(envelope())||result.id!==analysisId||result.film_sha256!==film.sha256)throw Error('工程或固定成片变化，未采用旧波形。');
             return result;
         },
-        async render(film,analysis,recipe,solo){
+        async render(film,analysis,recipe,solo,metrics){
             const origin=contextToken(),renderId=id(),path=mixPath(film,analysis.id)+'/renders/'+encodeURIComponent(renderId);
-            const result=await request(path,{analysis_sha256:analysis.sha256,recipe,solo});
+            const result=await request(path,{analysis_sha256:analysis.sha256,recipe,solo},"POST",metrics?.signal,metrics);
             if(origin!==contextToken()||result.id!==renderId||result.analysis_sha256!==analysis.sha256||result.film_sha256!==film.sha256)throw Error('工程或固定成片变化，未采用旧试听。');
             return {...result,url:new URL(path+'/wav',base).href};
         },
@@ -1479,8 +1662,7 @@ export function makeDirectorServices(ctx) {
     }
     async function taskSnapshot(signal) {
         const origin=contextToken(),owner=projectId,batchId=savedBatchId(owner);
-        const query=new URLSearchParams(ctx.doc().shots.map(shot=>['shot',shot.id])).toString();
-        const data=await request('results/'+encodeURIComponent(owner)+(query?'?'+query:''),undefined,'GET',signal);
+        const data=await readResults(owner,signal);
         let batch=null,batchError='';
         if(batchId)try{batch=await request('batches/'+encodeURIComponent(batchId),undefined,'GET',signal);}catch(error){if(error.name==='AbortError')throw error;batchError=error.message;}
         if(origin!==contextToken())return null;
@@ -1516,11 +1698,28 @@ export function makeDirectorServices(ctx) {
             if (owner === projectId && savedBatchId(owner) === batchId) { button.hidden = false; button.textContent = "核对旧批次"; notify("批次状态暂不可读；没有自动提交任务：" + error.message); }
         }
     }
+    function setBatchProgress(text) {
+        const field=$('[data-batch-progress]');
+        if(field){field.hidden=!text;field.textContent=text;}
+        if(ctx.root.dataset)ctx.root.dataset.runningBatch=String(!!text);
+        reportActivity();
+    }
+    function pauseAfterShot() {
+        if (!activeBatch || pauseBatch) return;
+        pauseBatch = true;
+        const b = $('[data-service="pause-batch"]');
+        b.disabled = true;
+        b.textContent = '将在本镜完成后暂停';
+        reportActivity();
+        notify('当前镜头继续完成，之后不再提交下一镜；不会中断 Core 或其他任务。');
+    }
     async function runBatch(batchId, retryCursor) {
+        if (leaving) return;
         if (busy) { showActiveJob(); return; }
         const origin = contextToken();
         busy = true;
-        activeBatch = batchId; pauseBatch = false;
+        activeBatch = batchId; pauseBatch = false; reportActivity();
+        setBatchProgress('正在核对批次…');
         const pauseButton = $('[data-service="pause-batch"]');
         pauseButton.hidden = false; pauseButton.disabled = false;
         pauseButton.textContent = '本镜完成后暂停';
@@ -1537,9 +1736,12 @@ export function makeDirectorServices(ctx) {
                 }
                 retryCursor = undefined;
                 if (status.complete) { notify(`全部 ${status.items.length} 镜有输出文件，身份已核对；请实际观看音画。`); return; }
+                if (leaving) return;
                 if (pauseBatch) { notify('批次已暂停；已完成镜头与冻结配置保留，可继续剩余镜头。'); return; }
                 const index = status.next_index, row = status.items?.[index];
                 if (!row) throw Error("批次没有可核对的当前镜头。");
+                batchLabel='批次 '+(index+1)+' / '+status.items.length+' 镜';
+                setBatchProgress(batchLabel);
                 const cursor = batchAttemptCursor(batchId, status, row);
                 if (row.state !== "not_submitted" && !["queued", "running"].includes(row.state)) {
                     showBatchStatus(status);
@@ -1575,7 +1777,11 @@ export function makeDirectorServices(ctx) {
             }
         } catch (error) {
             notify("批次执行暂停，未自动重试提交：" + error.message);
-        } finally { busy = false; activeBatch = null; pauseButton.hidden = true; await refreshBatchButton(); }
+        } finally {
+            busy = false; activeBatch = null; pauseButton.hidden = true;
+            setBatchProgress(''); reportActivity();
+            if (!leaving) await refreshBatchButton();
+        }
     }
     let reshootTicket=null, reshootEpoch=0;
     async function previewReshoot(verify=false){
@@ -1787,7 +1993,8 @@ export function makeDirectorServices(ctx) {
             switchProject(p, ticket, "项目已导入草稿，尚未覆盖服务端；保存时检查版本冲突。");
         } catch (e) { notify("导入失败，当前项目保留：" + e.message); }
     };
-    ctx.root.addEventListener("input", e => { editEpoch++; if (e.target.matches("[data-project-title]")) { title = e.target.value; draft(); } else if (e.target.matches("[data-global],[data-field],[data-event]")) draft(); });
+    ctx.root.addEventListener("input", e => { editEpoch++; if (e.target.matches("[data-project-title]")) { title = e.target.value; scheduleDraft(); } else if (e.target.matches("[data-global],[data-field],[data-event]")) scheduleDraft(); });
+    ctx.root.addEventListener("focusout", flushDraft);
     ctx.root.addEventListener("change", e => {
         if (!e.target.matches("[data-shot-seed]")) return;
         try {
@@ -1818,11 +2025,7 @@ export function makeDirectorServices(ctx) {
                 if(!ctx.doc().shots.some(shot=>shot.id===b.dataset.taskShot)){notify('该镜头不在当前草稿，冻结任务仍保留。');return;}
                 $('[data-dialog]').close();ctx.locateIssue?.({shot_id:b.dataset.taskShot,field:'prompt'});
             }
-            else if (action === "pause-batch") {
-                if (!activeBatch) return;
-                pauseBatch = true; b.disabled = true; b.textContent = '将在本镜完成后暂停';
-                notify('当前镜头继续完成，之后不再提交下一镜；不会中断 Core 或其他任务。');
-            }
+            else if (action === "pause-batch") pauseAfterShot();
             else if (action === "locate-issue") {
                 const issue = latest?.errors?.[Number(b.dataset.issueIndex)];
                 if (!issue) { notify("检查已过时，请重新检查当前镜头。"); return; }
@@ -1910,7 +2113,7 @@ export function makeDirectorServices(ctx) {
                 $('[data-dialog]').close();notify('已显式放弃原重试身份，没有提交或取消任务；需要新任务时请再次点击生成。');
             }
             else if (action === "save" || action === "copy") await save(action === "copy");
-            else if (action === "job-status") showActiveJob();
+            else if (action === "job-status") { showActiveJob(); stopWatchingJob?.refresh?.(); }
             else if (action === "cancel-upload") {
                 if (activeUpload) activeUpload.abort();
                 else uploadNotice("当前没有正在上传的素材。", false);
@@ -2006,6 +2209,29 @@ export function makeDirectorServices(ctx) {
     };
     const embedded = !!window.parent && window.parent !== window;
     let nodeReady = null;
+    async function startupProject(owner) {
+        if (!document.body?.append) return loadProject(owner);
+        const panel=document.createElement('section'), text=document.createElement('p');
+        const retry=document.createElement('button'), cancel=document.createElement('button');
+        panel.className='t8-opening-project';
+        text.setAttribute('role','status');
+        retry.textContent='重新读取';cancel.textContent='停止等待，返回编辑';
+        panel.append(text,retry,cancel);document.body.append(panel);
+        let controller, action;
+        try {
+            do {
+                action=null;controller=new AbortController();
+                retry.onclick=()=>{action='retry';controller.abort();};
+                cancel.onclick=()=>{action='cancel';controller.abort();};
+                text.textContent='正在打开项目 '+owner+' …';
+                try {
+                    const result = await loadProject(owner,controller.signal);
+                    if (!action) return result;
+                } catch(error) { if (!action) throw error; }
+            } while (action==='retry');
+            throw Error('已停止等待，未覆盖原项目。');
+        } finally {panel.remove();}
+    }
     const restore = async () => {
         let recoveredDraft = false;
         const pending = pendingJob();
@@ -2014,7 +2240,8 @@ export function makeDirectorServices(ctx) {
         try {
             await scopeReady;
             const specific = new URL(location.href).searchParams.get("project_id");
-            const local = scopeFallbackDraft || storageRead('localStorage',draftKey);
+            const local = scopeFallbackDraft || recoveryRead(draftKey);
+            if (local && storageRead('localStorage',draftKey) !== local) markProtection(true);
             scopeFallbackDraft = null;
             const last = storageRead('localStorage','t8director.lastProject');
             if (specific) {
@@ -2027,8 +2254,8 @@ export function makeDirectorServices(ctx) {
                 } else {
                     // A different URL must not silently destroy the previous tab draft.
                     if (local) localStorage.setItem(draftKey + ":backup:" + (localProject?.id || "unreadable"), local);
-                    hydrate(await loadProject(specific));
-                    storageWrite('localStorage', draftKey, JSON.stringify(envelope()));
+                    hydrate(await startupProject(specific));
+                    markProtection(!recoveryWrite(draftKey, JSON.stringify(envelope())));
                 }
             }
             else if (local) {
@@ -2036,7 +2263,7 @@ export function makeDirectorServices(ctx) {
                 $("[data-save]").textContent = `本地恢复副本 · 基于版本 ${revision} · 未核对服务端`;
                 notify("已恢复本标签的本地副本（可能包含未保存编辑）；尚未核对服务端最新内容，保存时会检查版本冲突。");
             }
-            else if (last) { hydrate(await loadProject(last)); notify("已从服务端恢复项目与素材，不需要重传。"); }
+            else if (last) { hydrate(await startupProject(last)); notify("已从服务端恢复项目与素材，不需要重传。"); }
             else draft();
         } catch (error) { notify("自动恢复未完成，请用打开项目或导入备份：" + error.message); }
         finally {ctx.root.inert=false;}
@@ -2078,5 +2305,5 @@ export function makeDirectorServices(ctx) {
         if(!Number.isInteger(canvas?.width)||!Number.isInteger(canvas?.height)||canvas.width<=0||canvas.height<=0)throw Error('服务端未返回有效画布，暂用比例示意；请重新预检。');
         latest=report;latestSnapshot=snapshot;ctx.refreshSummary?.();return canvas;
     }
-    return { draft, upload, restore, envelope, editorRecovery, compile, loadModels, takePreview, showVersion, configurationEvidence, showExternalTake, taskSnapshot, prepareFilm, filmRepairNotes, filmRhythm, filmMix, filmDialogue, prepareComparison, prepareFrame, extractFrame, prepareTransition, prepareBundle, buildBundle, uploadBundle, applyBundle, lastBundleImport, startFilmExport, filmExportStatus, filmLut, prepareFilmCaptions, filmCaptionStatus, reopenFilmCaptionDraft, importFilmSpeechTrack, captionASR, maskAuthor, referenceBoards, contextToken, checkedCanvas, refreshControlCanvas, cancelUpload: () => activeUpload?.abort() };
+    return { draft, draftProtected:()=>!unsafeDraft, setEditorUnsafe:failed=>{unsafeEditor=failed;reportActivity();}, upload, restore, envelope, editorRecovery, compile, loadModels, takePreview, showVersion, configurationEvidence, showExternalTake, taskSnapshot, prepareFilm, filmRepairNotes, filmRhythm, filmMix, filmDialogue, prepareComparison, prepareFrame, extractFrame, prepareTransition, prepareBundle, buildBundle, uploadBundle, applyBundle, lastBundleImport, startFilmExport, filmExportStatus, filmLut, prepareFilmCaptions, filmCaptionStatus, reopenFilmCaptionDraft, importFilmSpeechTrack, captionASR, maskAuthor, referenceBoards, contextToken, checkedCanvas, refreshControlCanvas, cancelUpload: () => activeUpload?.abort() };
 }

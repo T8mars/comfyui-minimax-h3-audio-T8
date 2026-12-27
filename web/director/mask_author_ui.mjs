@@ -12,7 +12,7 @@ export function createMaskAuthor({root,api}) {
       <div class="o-row"><button type="button" data-mask-tool="paint" aria-pressed="true">画笔</button><button type="button" data-mask-tool="erase" aria-pressed="false">擦除</button><label>画笔像素 <input data-mask-width type="number" min="1" value="16" step="1" style="width:6em"></label><button type="button" data-mask-undo>撤销</button><button type="button" data-mask-clear>本帧清空</button></div>
       <div data-mask-plane style="position:relative;margin:auto"><img data-mask-image alt="实际源帧" style="display:block;width:100%;height:100%"><canvas data-mask-canvas style="position:absolute;inset:0;width:100%;height:100%;touch-action:none;opacity:.45;cursor:crosshair"></canvas></div>
       <div class="o-row"><label>复制到源帧 <input data-mask-copy-start type="number" step="1" style="width:7em"></label><label>至（含） <input data-mask-copy-end type="number" step="1" style="width:7em"></label><button type="button" data-mask-copy>复制当前帧遮罩</button></div>
-      <div class="o-row"><button type="button" data-mask-save>保存遮罩稿</button><button type="button" data-mask-export>保存并导出逐帧 MASK</button><a data-mask-download hidden download="frame-masks.zip">下载已保存的 MASK</a></div><p data-mask-status role="status"></p>
+      <div class="o-row"><button type="button" data-mask-save>保存遮罩稿</button><button type="button" data-mask-export>保存并导出逐帧 MASK</button><a data-mask-download hidden download="frame-masks.zip">下载已保存的 MASK</a></div><div data-mask-status role="status"><div data-mask-preview-status></div><div data-mask-operation></div></div>
       <details data-mask-track><summary>将人工遮罩向前后传播</summary><p class="o-tip">先在范围内画至少一帧。绿色是光流建议，不会替换手稿；切镜后需重新标记。要擦改建议，请先用建议作本帧底稿。</p>
       <div class="o-grid"><label>从源帧<input data-mask-track-start type="number" step="1"></label><label>到源帧（含）<input data-mask-track-end type="number" step="1"></label>
       <label>光流模型<input data-mask-model list="t8-mask-flow-models" placeholder="选择本机 optical_flow 文件"><datalist id="t8-mask-flow-models"></datalist></label>
@@ -23,7 +23,8 @@ export function createMaskAuthor({root,api}) {
     root.append(dialog);const modal=createModalAccess(dialog,{root}),$=s=>dialog.querySelector(s),canvas=$('[data-mask-canvas]'),context=canvas.getContext('2d',{willReadFrequently:true});
     let film=null,index=0,authorId=null,draft=null,saved='',frame=0,tool='paint',undo=[],drag=null,serial=0,ready=false,busy=false,previewInFlight=false,pendingPreview=null,previewTimer=null;
     let track=null,shownMask=null,modelLoading=false,modelsReady=false;
-    const status=$('[data-mask-status]'),slider=$('[data-mask-frame]');
+    // A retry may clear a frame error, never an unrelated save rejection.
+    const status=$('[data-mask-operation]'),previewStatus=$('[data-mask-preview-status]'),slider=$('[data-mask-frame]');
     const dirty=()=>draft&&JSON.stringify(draft)!==saved;
     function mayClose(){return !dialog.open||!dirty()||confirm('遮罩稿尚未保存。关闭后会丢失本次未保存绘制，仍要关闭？');}
     function close(){if(!mayClose())return false;serial++;ready=false;dialog.close();return true;}
@@ -85,13 +86,13 @@ export function createMaskAuthor({root,api}) {
     }
     const preview=$('[data-mask-image]'),retry=$('[data-mask-retry]');
     function clearPreview(){
-        ready=false;preview.onload=null;preview.onerror=null;
+        ready=false;previewStatus.textContent='';preview.onload=null;preview.onerror=null;
         preview.removeAttribute('src');preview.style.visibility='hidden';retry.hidden=true;
     }
     function failPreview(ticket,message){
         if(ticket!==serial||!dialog.open)return;
         clearPreview();canvas.setAttribute('aria-busy','false');
-        retry.hidden=false;status.textContent='源帧未读取：'+message;
+        retry.hidden=false;previewStatus.textContent='源帧未读取：'+message;
     }
     async function readLatest(){
         if(previewInFlight||busy||pendingPreview===null||!draft||!dialog.open)return;
@@ -121,7 +122,6 @@ export function createMaskAuthor({root,api}) {
         const source=draft.source;if(!Number.isInteger(next)||next<source.in_frame||next>=source.out_frame)return;
         if(drag){restoreUndo();drag=null;}
         frame=next;slider.value=String(frame);$('[data-mask-position]').textContent=`源片第 ${frame} 帧 · ${(frame/source.fps).toFixed(3)} 秒`;
-        if(!retry.hidden)status.textContent=dirty()?'遮罩稿已更改，尚未保存。':'';
         clearPreview();canvas.setAttribute('aria-busy','true');shownMask=null;draw();serial++;updateSuggestion();
         pendingPreview=frame;clearTimeout(previewTimer);previewTimer=setTimeout(readLatest,80);
     }
@@ -224,7 +224,7 @@ export function createMaskAuthor({root,api}) {
             $('[data-mask-plane]').style.cssText+=`;aspect-ratio:${s.width}/${s.height};width:min(100%,${50*s.width/s.height}dvh)`;
             slider.min=String(s.in_frame);slider.max=String(s.out_frame-1);slider.disabled=false;$('[data-mask-copy-start]').value=String(s.in_frame);$('[data-mask-copy-end]').value=String(s.in_frame);
             $('[data-mask-track-start]').value=String(s.in_frame);$('[data-mask-track-end]').value=String(Math.min(s.out_frame-1,s.in_frame+MAX_TRACK_FRAMES-1));
-            busy=false;status.textContent='可绘制当前帧。遮挡帧请清空；复制后逐帧检查。';await select(s.in_frame);
+            busy=false;status.textContent='源帧载入后可绘制。遮挡帧请清空；复制后逐帧检查。';await select(s.in_frame);
         }catch(error){if(ticket===serial){status.textContent='无法打开遮罩稿：'+error.message;busy=false;canvas.setAttribute('aria-busy','false');}}
     }};
 }
