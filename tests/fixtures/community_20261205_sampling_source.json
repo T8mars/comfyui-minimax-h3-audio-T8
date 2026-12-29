@@ -31,8 +31,8 @@
     "h3_t8/pih3_dwd.py": "62e135c523e901cd9874e218fcad7cb4b04fb4f30558cdf745397e316f4247e4",
     "h3_t8/prompt_edit_scope.py": "ddc3faa5d0b38637053f24bd9c24ca572d2dc8bfb2d9896072a90305e2feb974",
     "h3_t8/video_outpaint_identity.py": "5dca86fdab2052f6ac41f412ee88ed40ca19970c895e97a5e12ea6d0386ab576",
-    "tests/test_community_sampling_admission_ci.py": "af24cedc11172d641fcc3c540b9bcdcced134258d3279f523a4db1c4aefa654a",
-    "tools/sampling_admission_successor.py": "f15de2ed678e720244cafad33eb5d18bad1ef1b0f6e7e6a1ae8fc642422bff22",
+    "tests/test_community_sampling_admission_ci.py": "e68b64248e759d776caac967a547b97494c86f537271219778557888371dd77f",
+    "tools/sampling_admission_successor.py": "493f038a2ac8999c87e50e550db364aa34d2a3e90ac4e67a73cee58bded0399c",
     "tools/verify_sampling_history.py": "bcb6e258968c9ff2a34251c6c52a92cfee43133d648518de2d6df54216b9ef38"
   },
   "baseline_commit": "2820d285ce2b563008715a4a04b8b000727f3de7",
@@ -353,7 +353,7 @@
       "previous": "3edb0e68cf18603e0907cf32ffefdd764bf05fdb881854aea26bf72a9b2f6f38"
     },
     "tests/test_h21_append_registry.py": {
-      "current": "9b11ebb9b35c0cebbc4eb5611ae80256d78f5e5401c588199298d1bffceaeded",
+      "current": "3c63c890ff13c77722844a29ed3ca777f7589e22452c4d8d4a801b2e586b5239",
       "previous": "965f5197647fa2b18faafa80f3800f9575a642b5aeb826f9b9a41bc90d17b66f"
     },
     "tests/test_h27_mask_author.py": {

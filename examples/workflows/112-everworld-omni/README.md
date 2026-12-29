@@ -1,0 +1,16 @@
+# EverWorld Omni · 工作流 / Workflows
+
+| 画布 / Graph | 用法 |
+|---|---|
+| 01_Turbo_6.json | 原生 6 步。先检查环境 / Native six-step baseline |
+| 02_Turbo_6plus2.json | 推荐入口。全任务，默认文生 / All modes, starts from text |
+| 03_MultiRef_6plus2.json | 两张参考图 / Two image references |
+| 04_Compose_6plus2.json | 首帧加另一张参考图 / First frame + one reference |
+
+1. 安装 MiniMax H3 Audio T8 v1.118.0 或更新版本，重启 ComfyUI 后把画布 JSON 拖入。选择已下载的 EverWorld Omni Turbo 权重、H3 编码器和音视频 VAE。双采另选 H3 3D 潜空间放大模型。示例中的 `_r` 后缀是本地名称，不要求改名。
+2. 03、04 请将本目录 `input` 内的两张茶壶测试片抽帧放入 `ComfyUI/input`，或者直接选择自己的图片。换图后记得改提示词。文件名冲突时先改名再手动选择，不覆盖你的素材。
+3. 全任务条件按连线决定模式：不接素材就是文生；连首帧或首尾即为图生；连参考图、视频、音频就是多参；可以同时接首尾及参考。首尾帧不占 `<Picture 1>`。默认一采 896×512，二采 1344×768，24 fps，124 帧。两个版本都保存到 `output/EverWorld`。
+
+Install Audio T8 v1.118.0 or newer, restart ComfyUI and drop a graph onto the canvas. Select your local Turbo weights, the H3 text encoder, both VAEs and, for two-pass graphs, the H3 3D latent upscaler. For 03 and 04, copy the two sample images from `input` into `ComfyUI/input` or select your own. Update the prompt when replacing images. A first/last frame does not consume a reference number in Compose2VA. Both passes save to `output/EverWorld`.
+
+[模型 / Weights](https://huggingface.co/EverWorld/EverWorld-Omni-1.0-ComfyUI) · [详细说明 / Guide](https://github.com/T8mars/comfyui-minimax-h3-audio-T8/blob/v1.118.0/docs/EVERWORLD_OMNI.md)

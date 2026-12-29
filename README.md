@@ -2,9 +2,9 @@
 
 用于 ComfyUI 的 MiniMax H3 视频与声音节点：参考图／音频、双采与长视频、人物口型、运镜编辑，以及可选高清后处理。
 
-简体中文 | [English](README_EN.md) · 当前版本：**1.117.1** · [更新日志](CHANGELOG.md)
+简体中文 | [English](README_EN.md) · 当前版本：**1.118.0** · [更新日志](CHANGELOG.md)
 
-[版本说明](docs/RELEASE_1.117.1.md) · [Tela 独立生成](docs/TELA.md) · [分段保音与参考扩画](examples/workflows/111-j20/README.md) · [H3 动作增强](docs/RELEASE_1.108.0.md) · [22套已审创作工作流](examples/workflows/98-nov12-reviewed/README.md)
+[版本说明](docs/RELEASE_1.118.0.md) · [Tela 独立生成](docs/TELA.md) · [分段保音与参考扩画](examples/workflows/111-j20/README.md) · [H3 动作增强](docs/RELEASE_1.108.0.md) · [22套已审创作工作流](examples/workflows/98-nov12-reviewed/README.md)
 
 [MoBack 四步换景（实验）](docs/MOBACK.md)：用文字、背景图或编辑好的关键帧给视频换景并重打光。接原片或 H3 解码结果；[三套示例](examples/workflows/110-moback/)。
 
@@ -29,6 +29,7 @@ Windows 更新提示 `Filename too long`？见[短路径与恢复说明](docs/WI
 
 |你想做什么|入口|
 |---|---|
+|EverWorld Omni Turbo 原生 6 步、3D 放大双采 6+2|[全任务接线](docs/EVERWORLD_OMNI.md) · [四份工作流](examples/workflows/112-everworld-omni/README.md)|
 |Sulphur-3 可选 Corrector 修正网络|[节点与接线](docs/SULPHUR3_CORRECTOR.md) · [候选工作流](examples/workflows/99-sulphur3)|
 |2D放大／LoRA区间／DMAD／IC／Flash6+3／声音尾接（EXP）|[22套已审图](examples/workflows/98-nov12-reviewed/README.md) · [接线与范围](docs/NOV12_CREATION_EXP.md)|
 |TaoMate-HD／关联噪声／NAG／阶段复用／局部音效（EXP）|[实验接线](examples/workflows/96-nov05-exp/README.md) · [用法与验证范围](docs/NOV05_INTEGRATION.md)|

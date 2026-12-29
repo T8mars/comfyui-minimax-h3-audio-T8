@@ -1,4 +1,27 @@
 {
+  "everworld_omni_turbo": {
+    "release_version": "1.118.0",
+    "preserved_registered_prefix": 856,
+    "registered_nodes": 859,
+    "nodes": [
+      "MiniMaxH3EverWorldTurboT8",
+      "MiniMaxH3EverWorldConditioningT8",
+      "MiniMaxH3EverWorldRefineT8"
+    ],
+    "modes": [
+      "T2VA",
+      "I2VA",
+      "L2VA",
+      "FL2VA",
+      "Ref2VA",
+      "Compose2VA"
+    ],
+    "sampler": "lcm",
+    "steps": 6,
+    "default_refine_steps": 2,
+    "guide": "docs/EVERWORLD_OMNI.md",
+    "status": "experimental"
+  },
   "tela_optional_backend": {
     "preserved_registered_prefix": 855,
     "registered_nodes": 856,
@@ -4776,7 +4799,10 @@
     "MiniMaxH3TelaOptionsT8",
     "MiniMaxH3TelaVideoT8",
     "MiniMaxH3TelaTwoPassT8",
-    "MiniMaxH3TelaResourcesT8"
+    "MiniMaxH3TelaResourcesT8",
+    "MiniMaxH3EverWorldTurboT8",
+    "MiniMaxH3EverWorldConditioningT8",
+    "MiniMaxH3EverWorldRefineT8"
   ],
   "h3_memory_nodes_development_20260915": {
     "status": "v1.81.0 release implementation; independent implementation and fixed short validation complete",

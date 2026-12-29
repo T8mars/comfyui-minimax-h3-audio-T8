@@ -1,5 +1,10 @@
 # 更新日志 / Changelog
 
+## 1.118.0 — 2026-12-29
+
+- [EverWorld Omni Turbo](docs/RELEASE_1.118.0.md)：新增全任务条件、原生六步 LCM 与二采条件对齐。支持文生、首尾帧、多参考和组合参考。内置四套工作流，默认双采 6+2，共用底模和种子。
+- Added three EverWorld Omni Turbo nodes and four workflows: native 6-step LCM, optional 3D latent upscale with 2-step refinement, and resolution-aware first/last frame conditioning. Existing 856 nodes are unchanged.
+
 ## 1.117.1 — 2026-12-28
 
 - [导演台](docs/RELEASE_1.117.1.md)：修复编辑框关闭丢稿、存储失败无提醒、保存回执丢失误报冲突；支持导出草稿、停止等待打开项目。批次可明确收起继续或本镜后暂停，退出不再自动提交下一镜。

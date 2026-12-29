@@ -120,6 +120,15 @@ TELA_SOURCE = {
 }
 
 
+# v1.118.0 appends three recipe/conditioning nodes after Tela. No sampler
+# execution site is added: both passes still run in Core SamplerCustomAdvanced.
+EVERWORLD_PARENT = "a1ba5355b04f8b890b54e7c07ea512815f2bc63f4b5287c21946a82b23ac0bff"
+EVERWORLD_SOURCE = {
+    "__init__.py": "bfacfd0707fbbeb747dc4b84db18a3312e6d2d1107c9df7afe56978457c7262e",
+    "h3_t8/nodes_everworld.py": "ce1d4f13832d8e1d10c919ee9efebf6673975f548df2549c234ae702793eaa74",
+}
+
+
 # Exact v1.117.0 -> v1.117.1 Director transitions. No change to sampling
 # sites, accepted-media digests, or any historical review fixture.
 DIRECTOR_117 = {
@@ -159,7 +168,9 @@ def _terminal(relative, current):
     if relative == "__init__.py":
         if current != TELA_PARENT:
             raise ValueError("Tela requires the exact previous T8 entrypoint")
-        return TELA_SOURCE[relative]
+        if TELA_SOURCE[relative] != EVERWORLD_PARENT:
+            raise ValueError("EverWorld requires the exact Tela entrypoint")
+        return EVERWORLD_SOURCE[relative]
     if relative != T21_DELIVERY:
         return current
     if current != T21_PARENT:
@@ -275,7 +286,7 @@ def verify_inputs(root, row, graph, reaches):
         (row["history"], "Community historical fixture changed"),
         ({k: _terminal(k, d["current"]) for k, d in row["replacements"].items()},
          "Community reviewed terminal source changed"),
-        (TELA_SOURCE, "Tela entrypoint or external job source changed"),
+        ({**TELA_SOURCE, **EVERWORLD_SOURCE}, "Tela or EverWorld reviewed source changed"),
         (T21_SOURCE, "T21 sampling or delivery source changed"),
         (row["additional_inputs"], "Community reviewed input changed"),
         (MOBACK_SOURCES, "MoBack reviewed source changed"),

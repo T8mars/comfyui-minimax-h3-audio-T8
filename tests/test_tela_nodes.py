@@ -24,7 +24,10 @@ def plan(**kwargs):
 def test_append_to_real_node_list():
     new = asyncio.run(package.comfy_entrypoint().get_node_list())
     before = asyncio.run(package._AudioSpansExtension().get_node_list())
-    assert new == [*before, *nodes.NODES]
+    from h3_audio_t8_pkg.h3_t8.nodes_everworld import NODES as omni
+    tela = asyncio.run(package._TelaExtension().get_node_list())
+    assert tela == [*before, *nodes.NODES]
+    assert new == [*tela, *omni]
     assert len({cls.define_schema().node_id for cls in new}) == len(new)
     for cls in nodes.NODES:
         cls.INPUT_TYPES()

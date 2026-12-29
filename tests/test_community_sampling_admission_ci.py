@@ -76,6 +76,19 @@ class CommunityAdmission(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     gate.guard(self.root, self.base)
 
+    def test_everworld_keeps_exact_tela_parent_and_recipe(self):
+        self.assertEqual(successor.TELA_SOURCE["__init__.py"], successor.EVERWORLD_PARENT)
+        for name in successor.EVERWORLD_SOURCE:
+            with self.subTest(name=name), self.mutate(name):
+                source = self.root / name
+                data = source.read_bytes()
+                before, after = ((b"0.571428571", b"0.51") if name.endswith("nodes_everworld.py")
+                                 else (b"return _EverWorldExtension()", b"return _TelaExtension()"))
+                self.assertEqual(data.count(before), 1)
+                source.write_bytes(data.replace(before, after))
+                with self.assertRaisesRegex(ValueError, "source changed"):
+                    gate.guard(self.root, self.base)
+
     def test_moback_posterior_and_turbo_schedule_are_bound(self):
         for name, before, after in (
             (successor.MOBACK_VAE, b"posterior.sample()", b"posterior.sample(None)"),

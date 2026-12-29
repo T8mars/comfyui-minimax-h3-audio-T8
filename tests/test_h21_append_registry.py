@@ -132,8 +132,12 @@ def test_live_registry_all_actual_schemas_are_unique_and_match_feature_metadata(
     assert ids[846:849] == ["MiniMaxH3StereoFoldT8", "MiniMaxH3AudioSpansT8", "MiniMaxH3SpanMasterT8"]
     for manifest in (features, metadata):
         tela = manifest["tela_optional_backend"]
-        assert len(ids) == tela["registered_nodes"] == 856
-        assert ids[849:] == tela["nodes"]
+        assert tela["registered_nodes"] == 856
+        assert ids[849:856] == tela["nodes"]
+        omni = manifest["everworld_omni_turbo"]
+        assert len(ids) == omni["registered_nodes"] == 859
+        assert omni["preserved_registered_prefix"] == 856
+        assert ids[856:] == omni["nodes"]
         assert ids[855] == "MiniMaxH3TelaResourcesT8"
     assert ids[818] == "MiniMaxH3SpriteAtlasExportT8"
     for value in (features, metadata):

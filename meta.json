@@ -1,4 +1,27 @@
 {
+  "everworld_omni_turbo": {
+    "release_version": "1.118.0",
+    "preserved_registered_prefix": 856,
+    "registered_nodes": 859,
+    "nodes": [
+      "MiniMaxH3EverWorldTurboT8",
+      "MiniMaxH3EverWorldConditioningT8",
+      "MiniMaxH3EverWorldRefineT8"
+    ],
+    "modes": [
+      "T2VA",
+      "I2VA",
+      "L2VA",
+      "FL2VA",
+      "Ref2VA",
+      "Compose2VA"
+    ],
+    "sampler": "lcm",
+    "steps": 6,
+    "default_refine_steps": 2,
+    "guide": "docs/EVERWORLD_OMNI.md",
+    "status": "experimental"
+  },
   "tela_optional_backend": {
     "preserved_registered_prefix": 855,
     "registered_nodes": 856,
@@ -1681,7 +1704,7 @@
     ]
   },
   "name": "minimax-h3-audio-T8",
-  "version": "1.117.1",
+  "version": "1.118.0",
   "release_1_79_0": {
     "scope": "Dual-MODEL4+learned-upscale+4, KJ/Sol integration, official regular Topaz upscaling, R1 reliability, VDN upstream override coexistence",
     "qualification": "Reviewed two-segment8s prefix-lock sample accepted; old workflow defaults preserved.177 targetedCPU and62 VDN/Core checks passed; no GPU rerun for override gate removal.",

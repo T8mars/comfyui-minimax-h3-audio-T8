@@ -2,9 +2,9 @@
 
 MiniMax H3 video/audio nodes for ComfyUI: reference control, two-pass and long-video workflows, speech and singing, camera editing, and optional enhancement.
 
-[简体中文](README.md) | English · Current version: **1.117.1** · [Changelog](CHANGELOG.md)
+[简体中文](README.md) | English · Current version: **1.118.0** · [Changelog](CHANGELOG.md)
 
-[Release notes](docs/RELEASE_1.117.1.md) · [Tela rendering](docs/TELA.md) · [Audio spans and reference outpainting](examples/workflows/111-j20/README.md) · [H3 Motion Q-Norm](docs/RELEASE_1.108.0.md) · [22 reviewed creation workflows](examples/workflows/98-nov12-reviewed/README.md)
+[Release notes](docs/RELEASE_1.118.0.md) · [Tela rendering](docs/TELA.md) · [Audio spans and reference outpainting](examples/workflows/111-j20/README.md) · [H3 Motion Q-Norm](docs/RELEASE_1.108.0.md) · [22 reviewed creation workflows](examples/workflows/98-nov12-reviewed/README.md)
 
 [MoBack Turbo (experimental)](docs/MOBACK.md) replaces backgrounds and relights footage in four steps. Connect a video or decoded H3 frames, then guide the edit with text, a background image or an edited keyframe. [Sample workflows](examples/workflows/110-moback/).
 
@@ -29,6 +29,7 @@ Use a single complete prompt: [ordinary-prompt workflow index](examples/workflow
 
 |Goal|Start here|
 |---|---|
+|EverWorld Omni Turbo: native 6 steps or 3D latent 6+2|[Setup](docs/EVERWORLD_OMNI.md) · [Four workflows](examples/workflows/112-everworld-omni/README.md)|
 |Sulphur-3 optional corrector network|[Nodes and wiring](docs/SULPHUR3_CORRECTOR.md) · [Candidate graph](examples/workflows/99-sulphur3)|
 |2D upscaling / LoRA windows / DMAD / IC / Flash6+3 / audio carry (EXP)|[22 reviewed graphs](examples/workflows/98-nov12-reviewed/README.md) · [Scope and wiring](docs/NOV12_CREATION_EXP.md)|
 |TaoMate-HD / paired noise / NAG / stage reuse / local SFX (EXP)|[Experimental wiring](examples/workflows/96-nov05-exp/README.md) · [Usage and validation scope](docs/NOV05_INTEGRATION.md)|

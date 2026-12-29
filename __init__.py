@@ -528,8 +528,14 @@ class _TelaExtension(_AudioSpansExtension):
         return [*(await super().get_node_list()), *NODES]
 
 
+class _EverWorldExtension(_TelaExtension):
+    async def get_node_list(self):
+        from .h3_t8.nodes_everworld import NODES
+        return [*(await super().get_node_list()), *NODES]
+
+
 def comfy_entrypoint():
-    return _TelaExtension()
+    return _EverWorldExtension()
 
 
 WEB_DIRECTORY = "./web"
