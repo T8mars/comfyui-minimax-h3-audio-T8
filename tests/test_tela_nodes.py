@@ -27,7 +27,10 @@ def test_append_to_real_node_list():
     from h3_audio_t8_pkg.h3_t8.nodes_everworld import NODES as omni
     tela = asyncio.run(package._TelaExtension().get_node_list())
     assert tela == [*before, *nodes.NODES]
-    assert new == [*tela, *omni]
+    from h3_audio_t8_pkg.h3_t8.nodes_sage_long_guard import NODES as guard
+    everworld = asyncio.run(package._EverWorldExtension().get_node_list())
+    assert everworld == [*tela, *omni]
+    assert new == [*everworld, *guard]
     assert len({cls.define_schema().node_id for cls in new}) == len(new)
     for cls in nodes.NODES:
         cls.INPUT_TYPES()

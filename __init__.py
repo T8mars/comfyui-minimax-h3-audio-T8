@@ -534,8 +534,14 @@ class _EverWorldExtension(_TelaExtension):
         return [*(await super().get_node_list()), *NODES]
 
 
+class _SageLongGuardExtension(_EverWorldExtension):
+    async def get_node_list(self):
+        from .h3_t8.nodes_sage_long_guard import NODES
+        return [*(await super().get_node_list()), *NODES]
+
+
 def comfy_entrypoint():
-    return _EverWorldExtension()
+    return _SageLongGuardExtension()
 
 
 WEB_DIRECTORY = "./web"

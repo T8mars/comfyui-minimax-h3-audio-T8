@@ -2,7 +2,7 @@
 
 本目录只保留 ComfyUI 前端画布能够直接导入的工作流：
 
-- 所有工作流统一放在 `examples/workflows/`。
+- 所有工作流统一归档在 `examples/workflows/`。为方便从 ComfyUI 插件模板直接打开，`example_workflows/` 同步提供[长视频防灰](workflows/113-sage-long/README.md)的三张常用画布。
 - 新工作流按功能、采样方案与阶段命名并放入对应分类；历史日期前缀保留，不代表最近修改时间。
 - 文件均为 ComfyUI workflow JSON（画布格式），可拖入 ComfyUI 或通过“加载”打开。
 - API prompt、测试规格和程序内部夹具不属于用户工作流，已移出 `examples/`。

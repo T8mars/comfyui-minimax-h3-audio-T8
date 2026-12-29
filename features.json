@@ -1,4 +1,18 @@
 {
+  "sage_long_guard": {
+    "status": "experimental",
+    "release_version": "1.119.0",
+    "workflows": "examples/workflows/113-sage-long",
+    "preserved_registered_prefix": 859,
+    "registered_nodes": 860,
+    "nodes": [
+      "MiniMaxH3SageLongGuardT8"
+    ],
+    "guide": "docs/H3_SAGE_LONG_GUARD.md",
+    "depends_on": "MiniMaxH3MemoryEfficientSageAttentionPatch",
+    "scope": "raw KJ H3 MODEL only, no process patch, no backend switching",
+    "gpu_scope": "sm89 SageAttention 2.2.0 strided CUDA quantization and synthetic forward; not end-to-end video or SM120 qualification"
+  },
   "everworld_omni_turbo": {
     "release_version": "1.118.0",
     "preserved_registered_prefix": 856,
@@ -4802,7 +4816,8 @@
     "MiniMaxH3TelaResourcesT8",
     "MiniMaxH3EverWorldTurboT8",
     "MiniMaxH3EverWorldConditioningT8",
-    "MiniMaxH3EverWorldRefineT8"
+    "MiniMaxH3EverWorldRefineT8",
+    "MiniMaxH3SageLongGuardT8"
   ],
   "h3_memory_nodes_development_20260915": {
     "status": "v1.81.0 release implementation; independent implementation and fixed short validation complete",

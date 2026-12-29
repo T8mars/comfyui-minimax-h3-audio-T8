@@ -78,12 +78,27 @@ class CommunityAdmission(unittest.TestCase):
 
     def test_everworld_keeps_exact_tela_parent_and_recipe(self):
         self.assertEqual(successor.TELA_SOURCE["__init__.py"], successor.EVERWORLD_PARENT)
+        self.assertEqual(successor.EVERWORLD_SOURCE["__init__.py"], successor.SAGE_GUARD_PARENT)
         for name in successor.EVERWORLD_SOURCE:
             with self.subTest(name=name), self.mutate(name):
                 source = self.root / name
                 data = source.read_bytes()
                 before, after = ((b"0.571428571", b"0.51") if name.endswith("nodes_everworld.py")
-                                 else (b"return _EverWorldExtension()", b"return _TelaExtension()"))
+                                 else (b"class _SageLongGuardExtension(_EverWorldExtension)",
+                                       b"class _SageLongGuardExtension(_TelaExtension)"))
+                self.assertEqual(data.count(before), 1)
+                source.write_bytes(data.replace(before, after))
+                with self.assertRaisesRegex(ValueError, "source changed"):
+                    gate.guard(self.root, self.base)
+
+    def test_guard_registration_and_implementation_are_pinned(self):
+        for name in successor.SAGE_GUARD_SOURCE:
+            with self.subTest(name=name), self.mutate(name):
+                source = self.root / name
+                data = source.read_bytes()
+                before, after = ((b"_LIMIT = 1 << 32", b"_LIMIT = 1 << 31")
+                                 if name.endswith("nodes_sage_long_guard.py")
+                                 else (b"return _SageLongGuardExtension()", b"return _EverWorldExtension()"))
                 self.assertEqual(data.count(before), 1)
                 source.write_bytes(data.replace(before, after))
                 with self.assertRaisesRegex(ValueError, "source changed"):

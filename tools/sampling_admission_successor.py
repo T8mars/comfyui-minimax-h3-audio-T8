@@ -129,6 +129,14 @@ EVERWORLD_SOURCE = {
 }
 
 
+# Append one optional KJ H3 MODEL guard. No new sampling site or backend.
+SAGE_GUARD_PARENT = "bfacfd0707fbbeb747dc4b84db18a3312e6d2d1107c9df7afe56978457c7262e"
+SAGE_GUARD_SOURCE = {
+    "__init__.py": "4e99b9526483d70019e0fbe6b4464ed761b940b78360e305d11292ef5c04e083",
+    "h3_t8/nodes_sage_long_guard.py": "8d5fd5e721da8346308bec37e4615a97442ac1537ef04abbfbe66d6c23b9a2c4",
+}
+
+
 # Exact v1.117.0 -> v1.117.1 Director transitions. No change to sampling
 # sites, accepted-media digests, or any historical review fixture.
 DIRECTOR_117 = {
@@ -170,7 +178,9 @@ def _terminal(relative, current):
             raise ValueError("Tela requires the exact previous T8 entrypoint")
         if TELA_SOURCE[relative] != EVERWORLD_PARENT:
             raise ValueError("EverWorld requires the exact Tela entrypoint")
-        return EVERWORLD_SOURCE[relative]
+        if EVERWORLD_SOURCE[relative] != SAGE_GUARD_PARENT:
+            raise ValueError("Sage Guard requires the exact EverWorld entrypoint")
+        return SAGE_GUARD_SOURCE[relative]
     if relative != T21_DELIVERY:
         return current
     if current != T21_PARENT:
@@ -286,7 +296,7 @@ def verify_inputs(root, row, graph, reaches):
         (row["history"], "Community historical fixture changed"),
         ({k: _terminal(k, d["current"]) for k, d in row["replacements"].items()},
          "Community reviewed terminal source changed"),
-        ({**TELA_SOURCE, **EVERWORLD_SOURCE}, "Tela or EverWorld reviewed source changed"),
+        ({**TELA_SOURCE, **EVERWORLD_SOURCE, **SAGE_GUARD_SOURCE}, "Tela, EverWorld or Sage Guard reviewed source changed"),
         (T21_SOURCE, "T21 sampling or delivery source changed"),
         (row["additional_inputs"], "Community reviewed input changed"),
         (MOBACK_SOURCES, "MoBack reviewed source changed"),

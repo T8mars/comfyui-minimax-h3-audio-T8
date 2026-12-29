@@ -144,6 +144,8 @@ Windows 命名预算：仓库相对路径≤140、JSON文件名≤96字符；新
 | [109-director-reference-scope](109-director-reference-scope/README.md) | 导演台三镜参考范围 |
 | [110-moback](110-moback/README.md) | MoBack 换景与重打光 |
 | [111-j20](111-j20/README.md) | 分段保音、快速预览与参考扩画 |
+| [112-everworld-omni](112-everworld-omni/README.md) | EverWorld Omni Turbo 单采和 3D 双采 |
+| [113-sage-long](113-sage-long/README.md) | KJ H3 Sage 长视频防灰：单采、共享双采与独立双采 |
 
 新增入口：[H09／Veda R2VA九张已审来源图](86-h09-reviewed/README.md)：独立R2VA、prepared INT8、人物前缀续接、原声切窗、导演候选、参考路由和文字提案。旧配方保留，各项接受范围见说明。
 

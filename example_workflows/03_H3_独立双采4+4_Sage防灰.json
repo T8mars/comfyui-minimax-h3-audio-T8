@@ -1,0 +1,1019 @@
+{
+  "id": "d7e7b78b-7b58-50f2-8480-f91db9bc682f",
+  "revision": 0,
+  "last_node_id": 18,
+  "last_link_id": 15,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "UNETLoader",
+      "title": "H3 原生底模（共享）",
+      "pos": [
+        0,
+        0
+      ],
+      "size": [
+        390,
+        168
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            1,
+            2
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "Node name for S&R": "UNETLoader"
+      },
+      "widgets_values": [
+        "minimax_h3_fl2va_int8_convrot.safetensors",
+        "default"
+      ]
+    },
+    {
+      "id": 2,
+      "type": "MiniMaxH3LoRACompatibilityLoaderT8Advanced",
+      "title": "一采 EMA B · 4步",
+      "pos": [
+        480,
+        0
+      ],
+      "size": [
+        390,
+        194
+      ],
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 1
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "links": [
+            10
+          ]
+        },
+        {
+          "name": "report_json",
+          "type": "STRING",
+          "links": null
+        }
+      ],
+      "properties": {
+        "cnr_id": "minimax-h3-audio-t8",
+        "Node name for S&R": "MiniMaxH3LoRACompatibilityLoaderT8Advanced"
+      },
+      "widgets_values": [
+        "minimax_h3_turbo_v4_step600_ema_comfyui_B.safetensors",
+        1
+      ]
+    },
+    {
+      "id": 3,
+      "type": "MiniMaxH3LoRACompatibilityLoaderT8Advanced",
+      "title": "二采 EMA B · 4步",
+      "pos": [
+        480,
+        445
+      ],
+      "size": [
+        390,
+        194
+      ],
+      "flags": {},
+      "order": 8,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 2
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "links": [
+            11
+          ]
+        },
+        {
+          "name": "report_json",
+          "type": "STRING",
+          "links": null
+        }
+      ],
+      "properties": {
+        "cnr_id": "minimax-h3-audio-t8",
+        "Node name for S&R": "MiniMaxH3LoRACompatibilityLoaderT8Advanced"
+      },
+      "widgets_values": [
+        "minimax_h3_turbo_v4_step600_ema_comfyui_B.safetensors",
+        1
+      ]
+    },
+    {
+      "id": 4,
+      "type": "CLIPLoader",
+      "title": "H3 Qwen CLIP",
+      "pos": [
+        0,
+        300
+      ],
+      "size": [
+        390,
+        212
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "CLIP",
+          "type": "CLIP",
+          "links": [
+            5
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "Node name for S&R": "CLIPLoader"
+      },
+      "widgets_values": [
+        "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+        "minimax",
+        "default"
+      ]
+    },
+    {
+      "id": 5,
+      "type": "VAELoader",
+      "title": "原生视频 VAE",
+      "pos": [
+        0,
+        570
+      ],
+      "size": [
+        390,
+        124
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "links": [
+            6
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "Node name for S&R": "VAELoader"
+      },
+      "widgets_values": [
+        "minimax_h3_video_vae_fp16.safetensors"
+      ]
+    },
+    {
+      "id": 6,
+      "type": "VAELoader",
+      "title": "原生音频 VAE",
+      "pos": [
+        0,
+        790
+      ],
+      "size": [
+        390,
+        124
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "links": [
+            7
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "Node name for S&R": "VAELoader"
+      },
+      "widgets_values": [
+        "minimax_h3_audio_vae_fp32.safetensors"
+      ]
+    },
+    {
+      "id": 7,
+      "type": "MiniMaxH3PlainPromptRecipeEXPT8",
+      "title": "完整提示词 · 普通文本",
+      "pos": [
+        480,
+        915
+      ],
+      "size": [
+        1250,
+        900
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "prompt_recipe",
+          "type": "H3_T8_PROMPT_RELAY_PLAN",
+          "links": null
+        },
+        {
+          "name": "compiled_prompt",
+          "type": "STRING",
+          "links": null
+        },
+        {
+          "name": "length",
+          "type": "INT",
+          "links": null
+        },
+        {
+          "name": "timeline_json",
+          "type": "STRING",
+          "links": null
+        },
+        {
+          "name": "report_json",
+          "type": "STRING",
+          "links": null
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "MiniMaxH3PlainPromptRecipeEXPT8",
+        "cnr_id": "minimax-h3-audio-t8"
+      },
+      "widgets_values": [
+        "A continuous cinematic medium shot of a woman in an old concert hall, warm stable lighting. Soft classical piano and strings play quietly in the background. Natural motion, consistent face and clothing, no subtitles or screen text.\n\nShe looks toward the camera and says one Mandarin sentence: <d>你在哪里</d>. Natural mouth movements, clear speech.\nShe is silent, listening quietly, and turns her head toward the open door. No speech.\nWithout speaking, she walks slowly toward the open door.\nShe pauses at the door and looks into the distance. Only instrumental music, no speech.",
+        193
+      ]
+    },
+    {
+      "id": 8,
+      "type": "MiniMaxH3DualModelLongVideoEXPT8",
+      "title": "H3  ·  分支双采 4 + 3D 放大 + 4",
+      "pos": [
+        2390,
+        0
+      ],
+      "size": [
+        850,
+        1870
+      ],
+      "flags": {},
+      "order": 17,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model_pass1",
+          "type": "MODEL",
+          "link": 3
+        },
+        {
+          "name": "model_pass2",
+          "type": "MODEL",
+          "link": 4
+        },
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 5
+        },
+        {
+          "name": "video_vae",
+          "type": "VAE",
+          "link": 6
+        },
+        {
+          "name": "audio_vae",
+          "type": "VAE",
+          "link": 7
+        },
+        {
+          "name": "prompt_relay_plan",
+          "type": "H3_T8_PROMPT_RELAY_PLAN",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "name": "drive_audio",
+          "type": "AUDIO",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "name": "final_audio",
+          "type": "AUDIO",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "name": "first_frame",
+          "type": "IMAGE",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "name": "last_frame",
+          "type": "IMAGE",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "name": "persistent_identity_image",
+          "type": "IMAGE",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "name": "source_motion",
+          "type": "H3_T8_DANCE_MOTION",
+          "link": null,
+          "shape": 7
+        }
+      ],
+      "outputs": [
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "links": null
+        },
+        {
+          "name": "video_path",
+          "type": "STRING",
+          "links": null
+        },
+        {
+          "name": "manifest_path",
+          "type": "STRING",
+          "links": null
+        },
+        {
+          "name": "completed_segments",
+          "type": "INT",
+          "links": null
+        },
+        {
+          "name": "status",
+          "type": "STRING",
+          "links": null
+        },
+        {
+          "name": "report_json",
+          "type": "STRING",
+          "links": null
+        }
+      ],
+      "properties": {
+        "cnr_id": "minimax-h3-audio-t8",
+        "Node name for S&R": "MiniMaxH3DualModelLongVideoEXPT8"
+      },
+      "widgets_values": [
+        448,
+        224,
+        "minimax_h3_latent_upscaler_3d_fp16.safetensors",
+        4,
+        4,
+        12,
+        3,
+        12,
+        3,
+        "auto",
+        0,
+        "t8_sage_guard_4plus4_plain",
+        8,
+        896,
+        448,
+        124,
+        22,
+        "A continuous cinematic medium shot of a woman in an old concert hall, warm stable lighting. Soft classical piano and strings play quietly in the background. Natural motion, consistent face and clothing, no subtitles or screen text.\n\nShe looks toward the camera and says one Mandarin sentence: <d>你在哪里</d>. Natural mouth movements, clear speech.\nShe is silent, listening quietly, and turns her head toward the open door. No speech.\nWithout speaking, she walks slowly toward the open door.\nShe pauses at the door and looks into the distance. Only instrumental music, no speech.",
+        "[]",
+        "disabled",
+        256,
+        "disabled",
+        4,
+        0,
+        1,
+        32,
+        1.5,
+        512,
+        2609032101,
+        "increment",
+        "auto",
+        "video_and_audio",
+        "native",
+        0.35,
+        true,
+        0,
+        true,
+        "match",
+        "official_2_to_15s",
+        "segment0_only",
+        "single_reference",
+        1,
+        false,
+        "T8_SageGuard/H3_4plus4_plain",
+        "cosine_bridge",
+        5,
+        8,
+        18,
+        true,
+        "high_native_mask_exp",
+        "accepted_picture_low_context_v1",
+        "bounded_spatial_v2"
+      ]
+    },
+    {
+      "id": 9,
+      "type": "MiniMaxH3MemoryEfficientSageAttentionPatch",
+      "title": "一采 KJ Memory Sage",
+      "pos": [
+        1440,
+        0
+      ],
+      "size": [
+        390,
+        110
+      ],
+      "flags": {},
+      "order": 11,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 8
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "links": [
+            14
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfyui-kjnodes",
+        "Node name for S&R": "MiniMaxH3MemoryEfficientSageAttentionPatch"
+      },
+      "widgets_values": []
+    },
+    {
+      "id": 10,
+      "type": "MiniMaxH3MemoryEfficientSageAttentionPatch",
+      "title": "二采 KJ Memory Sage",
+      "pos": [
+        1440,
+        445
+      ],
+      "size": [
+        390,
+        110
+      ],
+      "flags": {},
+      "order": 12,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 9
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "links": [
+            15
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfyui-kjnodes",
+        "Node name for S&R": "MiniMaxH3MemoryEfficientSageAttentionPatch"
+      },
+      "widgets_values": []
+    },
+    {
+      "id": 11,
+      "type": "MiniMaxH3LoRACompatibilityLoaderT8Advanced",
+      "title": "一采额外 LoRA · 默认0关闭",
+      "pos": [
+        960,
+        0
+      ],
+      "size": [
+        390,
+        194
+      ],
+      "flags": {},
+      "order": 9,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 10
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "links": [
+            8
+          ]
+        },
+        {
+          "name": "report_json",
+          "type": "STRING",
+          "links": [
+            12
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "minimax-h3-audio-t8",
+        "Node name for S&R": "MiniMaxH3LoRACompatibilityLoaderT8Advanced"
+      },
+      "widgets_values": [
+        "minimax_h3_turbo_4步加速_comfyui.safetensors",
+        0
+      ]
+    },
+    {
+      "id": 12,
+      "type": "MiniMaxH3LoRACompatibilityLoaderT8Advanced",
+      "title": "二采额外 LoRA · 默认0关闭",
+      "pos": [
+        960,
+        445
+      ],
+      "size": [
+        390,
+        194
+      ],
+      "flags": {},
+      "order": 10,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 11
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "links": [
+            9
+          ]
+        },
+        {
+          "name": "report_json",
+          "type": "STRING",
+          "links": [
+            13
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "minimax-h3-audio-t8",
+        "Node name for S&R": "MiniMaxH3LoRACompatibilityLoaderT8Advanced"
+      },
+      "widgets_values": [
+        "minimax_h3_turbo_4步加速_comfyui.safetensors",
+        0
+      ]
+    },
+    {
+      "id": 13,
+      "type": "PreviewAny",
+      "title": "一采额外 LoRA 报告",
+      "pos": [
+        960,
+        248
+      ],
+      "size": [
+        390,
+        110
+      ],
+      "flags": {},
+      "order": 13,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "source",
+          "type": "*",
+          "link": 12
+        }
+      ],
+      "outputs": [
+        {
+          "name": "STRING",
+          "type": "STRING",
+          "links": null
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "Node name for S&R": "PreviewAny"
+      },
+      "widgets_values": []
+    },
+    {
+      "id": 14,
+      "type": "PreviewAny",
+      "title": "二采额外 LoRA 报告",
+      "pos": [
+        960,
+        693
+      ],
+      "size": [
+        390,
+        115
+      ],
+      "flags": {},
+      "order": 14,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "source",
+          "type": "*",
+          "link": 13
+        }
+      ],
+      "outputs": [
+        {
+          "name": "STRING",
+          "type": "STRING",
+          "links": null
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "Node name for S&R": "PreviewAny"
+      },
+      "widgets_values": []
+    },
+    {
+      "id": 15,
+      "type": "MarkdownNote",
+      "title": "双分支 / 使用说明",
+      "pos": [
+        3330,
+        0
+      ],
+      "size": [
+        680,
+        580
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {},
+      "widgets_values": [
+        "## 两条 MODEL 线路分别保护\n\n底模共享，但两个阶段的 LoRA 和 KJ Sage 已经分开。绿色节点各接一条，不能把不同的模型分支合并。\n\n保留原有的 4+4、3D 潜空间放大和普通提示词。默认 8 秒，分段处理；每次送入模型的长度可能很短，未触发属于正常情况。\n\n请选本机已有的底模、LoRA、CLIP、VAE 和放大模型。可选 LoRA 强度为 0 仍需要选择有效文件。不要同时安装外部全局修复。变更保护或权重后用新的 chain_id 开始，不沿用先前完成件。\n\n本图为新增接线演示，不继承原工作流的审片结论。"
+      ]
+    },
+    {
+      "id": 16,
+      "type": "MarkdownNote",
+      "title": "普通提示词 · 从这里开始",
+      "pos": [
+        0,
+        -450
+      ],
+      "size": [
+        880,
+        290
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {},
+      "widgets_values": [
+        "## 普通提示词 · 从这里开始\n\n在“完整提示词”填写画面、动作和对白。下方两条绿色 MODEL 线路分别控制一采和二采。"
+      ]
+    },
+    {
+      "id": 17,
+      "type": "MiniMaxH3SageLongGuardT8",
+      "title": "一采  ·  T8 长视频防灰",
+      "pos": [
+        1900,
+        0
+      ],
+      "size": [
+        390,
+        115
+      ],
+      "flags": {},
+      "order": 15,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 14
+        },
+        {
+          "name": "enabled",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "enabled"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "slot_index": 0,
+          "links": [
+            3
+          ]
+        },
+        {
+          "name": "report_json",
+          "type": "STRING",
+          "slot_index": 1,
+          "links": null
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "MiniMaxH3SageLongGuardT8",
+        "cnr_id": "minimax-h3-audio-t8",
+        "ver": "1.119.0"
+      },
+      "widgets_values": [
+        true
+      ],
+      "color": "#244b45",
+      "bgcolor": "#183833"
+    },
+    {
+      "id": 18,
+      "type": "MiniMaxH3SageLongGuardT8",
+      "title": "二采  ·  T8 长视频防灰",
+      "pos": [
+        1900,
+        445
+      ],
+      "size": [
+        390,
+        115
+      ],
+      "flags": {},
+      "order": 16,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 15
+        },
+        {
+          "name": "enabled",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "enabled"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "slot_index": 0,
+          "links": [
+            4
+          ]
+        },
+        {
+          "name": "report_json",
+          "type": "STRING",
+          "slot_index": 1,
+          "links": null
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "MiniMaxH3SageLongGuardT8",
+        "cnr_id": "minimax-h3-audio-t8",
+        "ver": "1.119.0"
+      },
+      "widgets_values": [
+        true
+      ],
+      "color": "#244b45",
+      "bgcolor": "#183833"
+    }
+  ],
+  "links": [
+    [
+      1,
+      1,
+      0,
+      2,
+      0,
+      "MODEL"
+    ],
+    [
+      2,
+      1,
+      0,
+      3,
+      0,
+      "MODEL"
+    ],
+    [
+      3,
+      17,
+      0,
+      8,
+      0,
+      "MODEL"
+    ],
+    [
+      4,
+      18,
+      0,
+      8,
+      1,
+      "MODEL"
+    ],
+    [
+      5,
+      4,
+      0,
+      8,
+      2,
+      "CLIP"
+    ],
+    [
+      6,
+      5,
+      0,
+      8,
+      3,
+      "VAE"
+    ],
+    [
+      7,
+      6,
+      0,
+      8,
+      4,
+      "VAE"
+    ],
+    [
+      8,
+      11,
+      0,
+      9,
+      0,
+      "MODEL"
+    ],
+    [
+      9,
+      12,
+      0,
+      10,
+      0,
+      "MODEL"
+    ],
+    [
+      10,
+      2,
+      0,
+      11,
+      0,
+      "MODEL"
+    ],
+    [
+      11,
+      3,
+      0,
+      12,
+      0,
+      "MODEL"
+    ],
+    [
+      12,
+      11,
+      1,
+      13,
+      0,
+      "STRING"
+    ],
+    [
+      13,
+      12,
+      1,
+      14,
+      0,
+      "STRING"
+    ],
+    [
+      14,
+      9,
+      0,
+      17,
+      0,
+      "MODEL"
+    ],
+    [
+      15,
+      10,
+      0,
+      18,
+      0,
+      "MODEL"
+    ]
+  ],
+  "groups": [
+    {
+      "id": 1,
+      "title": "一采   /   4 步",
+      "bounding": [
+        445,
+        -82,
+        1880,
+        453
+      ],
+      "color": "#347565",
+      "font_size": 25,
+      "flags": {}
+    },
+    {
+      "id": 2,
+      "title": "二采   /   4 步",
+      "bounding": [
+        445,
+        386,
+        1880,
+        445
+      ],
+      "color": "#3c6681",
+      "font_size": 25,
+      "flags": {}
+    }
+  ],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.47,
+      "offset": [
+        96,
+        530
+      ]
+    },
+    "workflow_title": "H3 · 两路独立双采 4+4 · T8 Sage 防灰"
+  },
+  "version": 0.4
+}

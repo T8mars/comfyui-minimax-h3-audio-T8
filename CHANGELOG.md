@@ -1,5 +1,10 @@
 # 更新日志 / Changelog
 
+## 1.119.0 — 2026-12-30
+
+- [KJ H3 Sage 长视频防灰](docs/RELEASE_1.119.0.md)：主包新增可选 MODEL 节点，针对长序列跨步读取的索引回绕；只保护接入的分支，不改全局算子。附单采 6 步、共享双采 6+2、独立双采 4+4 及非默认压力图。
+- Built in the optional H3 Sage long-stride guard and three workflow templates. Existing graphs and all 859 earlier node interfaces are preserved. A separate high-memory test graph is available in the workflow directory.
+
 ## 1.118.0 — 2026-12-29
 
 - [EverWorld Omni Turbo](docs/RELEASE_1.118.0.md)：新增全任务条件、原生六步 LCM 与二采条件对齐。支持文生、首尾帧、多参考和组合参考。内置四套工作流，默认双采 6+2，共用底模和种子。
