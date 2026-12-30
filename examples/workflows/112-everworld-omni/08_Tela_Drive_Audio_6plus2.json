@@ -1,0 +1,503 @@
+{
+  "id": "a8273457-a9f2-52fc-bd85-e99b2fecf245",
+  "revision": 0,
+  "last_node_id": 10,
+  "last_link_id": 8,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "LoadImage",
+      "title": "01  人物照片 · 请换成正脸近景",
+      "pos": [
+        0,
+        0
+      ],
+      "size": [
+        450,
+        316
+      ],
+      "order": 0,
+      "flags": {},
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            1
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "links": null,
+          "slot_index": 1
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "LoadImage",
+        "cnr_id": "comfy-core"
+      },
+      "widgets_values": [
+        "portrait.png",
+        "image"
+      ],
+      "color": "#233344",
+      "bgcolor": "#2c455c"
+    },
+    {
+      "id": 9,
+      "type": "LoadAudio",
+      "title": "02  载入原声 · 一条干净的人声",
+      "pos": [
+        0,
+        399
+      ],
+      "size": [
+        450,
+        208
+      ],
+      "order": 1,
+      "flags": {},
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "type": "AUDIO",
+          "name": "AUDIO",
+          "links": [
+            7
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "LoadAudio",
+        "cnr_id": "comfy-core"
+      },
+      "widgets_values": [
+        "speech.wav",
+        null,
+        null
+      ],
+      "color": "#233344",
+      "bgcolor": "#2c455c"
+    },
+    {
+      "id": 3,
+      "type": "MiniMaxH3TelaOptionsT8",
+      "title": "Turbo 一采 · 使用 knots",
+      "pos": [
+        1168,
+        0
+      ],
+      "size": [
+        508,
+        481
+      ],
+      "order": 2,
+      "flags": {},
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "options",
+          "type": "T8_TELA_OPTIONS",
+          "links": [
+            5
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "MiniMaxH3TelaOptionsT8"
+      },
+      "widgets_values": [
+        "lcm",
+        "",
+        "1.0,0.972972973,0.923076923,0.8,0.571428571,0.333333333,0.0",
+        "off",
+        "off",
+        "off",
+        "inherit",
+        "inherit",
+        0.0,
+        -1.0,
+        "",
+        "",
+        "",
+        false,
+        "int8",
+        "int8",
+        "inherit",
+        "fp16"
+      ],
+      "color": "#253934",
+      "bgcolor": "#364c42"
+    },
+    {
+      "id": 7,
+      "type": "MiniMaxH3TelaTwoPassT8",
+      "title": "3D 潜放 · 倍率 / 固定尺寸",
+      "pos": [
+        1168,
+        554
+      ],
+      "size": [
+        508,
+        370
+      ],
+      "order": 3,
+      "flags": {},
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "options",
+          "type": "T8_TELA_OPTIONS",
+          "link": 5
+        }
+      ],
+      "outputs": [
+        {
+          "name": "options",
+          "type": "T8_TELA_OPTIONS",
+          "links": [
+            6
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "MiniMaxH3TelaTwoPassT8"
+      },
+      "widgets_values": [
+        "refine",
+        "minimax_h3_latent_upscaler_3d_fp16.safetensors",
+        1120,
+        640,
+        "lcm",
+        "4+2",
+        0.571428571,
+        2,
+        0.0,
+        -1.0,
+        "scale",
+        1.3,
+        "minimax_h3_latent_upscaler_3d_fp16.safetensors"
+      ],
+      "color": "#523919",
+      "bgcolor": "#644724"
+    },
+    {
+      "id": 8,
+      "type": "MiniMaxH3TelaResourcesT8",
+      "title": "本地资源策略",
+      "pos": [
+        1168,
+        1008
+      ],
+      "size": [
+        508,
+        242
+      ],
+      "order": 4,
+      "flags": {},
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "options",
+          "type": "T8_TELA_OPTIONS",
+          "link": 6
+        }
+      ],
+      "outputs": [
+        {
+          "name": "options",
+          "type": "T8_TELA_OPTIONS",
+          "links": [
+            3
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "MiniMaxH3TelaResourcesT8"
+      },
+      "widgets_values": [
+        "off",
+        0,
+        0,
+        1536,
+        "inherit",
+        90,
+        false
+      ],
+      "color": "#523919",
+      "bgcolor": "#644724"
+    },
+    {
+      "id": 4,
+      "type": "MiniMaxH3TelaVideoT8",
+      "title": "EverWorld · 原声驱动（audio = forced）",
+      "pos": [
+        525,
+        0
+      ],
+      "size": [
+        584,
+        1070
+      ],
+      "order": 5,
+      "flags": {},
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "reference_image",
+          "type": "IMAGE",
+          "link": 1
+        },
+        {
+          "name": "first_frame",
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "name": "last_frame",
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "name": "refs",
+          "type": "T8_TELA_REFERENCES",
+          "link": null
+        },
+        {
+          "name": "loras",
+          "type": "T8_TELA_LORAS",
+          "link": null
+        },
+        {
+          "name": "options",
+          "type": "T8_TELA_OPTIONS",
+          "link": 3
+        },
+        {
+          "name": "native_video",
+          "type": "VIDEO",
+          "link": null
+        },
+        {
+          "name": "ref_images",
+          "type": "COMFY_AUTOGROW_V3",
+          "link": null
+        },
+        {
+          "name": "ref_images.ref_image_0",
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "name": "ref_videos",
+          "type": "COMFY_AUTOGROW_V3",
+          "link": null
+        },
+        {
+          "name": "ref_videos.ref_video_0",
+          "type": "VIDEO,IMAGE",
+          "link": null
+        },
+        {
+          "name": "ref_video_audios",
+          "type": "COMFY_AUTOGROW_V3",
+          "link": null
+        },
+        {
+          "name": "ref_video_audios.ref_video_audio_0",
+          "type": "AUDIO",
+          "link": null
+        },
+        {
+          "name": "ref_audios",
+          "type": "COMFY_AUTOGROW_V3",
+          "link": null
+        },
+        {
+          "name": "ref_audios.ref_audio_0",
+          "type": "AUDIO",
+          "link": 7
+        }
+      ],
+      "outputs": [
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "links": [
+            4
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "report_json",
+          "type": "STRING",
+          "links": null,
+          "slot_index": 1
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "MiniMaxH3TelaVideoT8"
+      },
+      "widgets_values": [
+        "tela_local",
+        "<Subject 1> is the person in <Picture 1>. Keep the same face, hairstyle and clothing. <Audio 1> is the original speech performance for <Subject 1>, not just a voice style reference.\n\nOne uninterrupted, front-facing, eye-level close-up. <Subject 1> speaks directly to camera, matching the exact words, syllable timing, breaths and pauses in <Audio 1>. Natural lip closures, subtle jaw movement, natural blinks. When the voice pauses the mouth relaxes. Keep the mouth clearly visible and the camera steady. No cuts, subtitles, music or additional speech.",
+        "",
+        896,
+        512,
+        124,
+        2608270801,
+        "fixed",
+        0,
+        1.0,
+        "forced",
+        "",
+        1800,
+        "everworld_omni_1.0_turbo_int8_convrot_r.safetensors"
+      ],
+      "color": "#243b39",
+      "bgcolor": "#315452"
+    },
+    {
+      "id": 5,
+      "type": "SaveVideo",
+      "title": "05  保存音画 · MP4",
+      "pos": [
+        1757,
+        0
+      ],
+      "size": [
+        497,
+        520
+      ],
+      "order": 6,
+      "flags": {},
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "link": 4
+        }
+      ],
+      "outputs": [
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "links": null,
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "SaveVideo",
+        "cnr_id": "comfy-core"
+      },
+      "widgets_values": [
+        "video/EverWorld/Tela_Drive_Audio_6plus2",
+        "mp4",
+        "auto",
+        "auto"
+      ],
+      "color": "#263443",
+      "bgcolor": "#34495e"
+    },
+    {
+      "id": 6,
+      "type": "MarkdownNote",
+      "title": "如何使用原声驱动",
+      "pos": [
+        0,
+        715
+      ],
+      "size": [
+        452,
+        422
+      ],
+      "order": 7,
+      "mode": 0,
+      "flags": {},
+      "properties": {
+        "Node name for S&R": "MarkdownNote"
+      },
+      "inputs": [],
+      "outputs": [],
+      "widgets_values": [
+        "**换两份素材**：图像换成单人、嘴部清晰的正脸照。音频换成单人说话的干声，尽量不要混音乐。\n\n**接法**：照片接参考图，原录音只接“参考音频 1”。不要接“视频配音轨”或 native_video。audio 选 forced，generate 会重新生成音频。\n\n**时长**：本图 124 帧，24 fps，约 5.17 秒。换音频后请调 frames 以覆盖录音；约 3 秒用 73，约 10 秒用 243。\n\n**提示词**：保持人物与录音绑定，不再另写对白。口型由模型生成，原声锁定不等于逐帧自动校正。\n\n**采样**：上游 7 个 knots，steps 设 0；3D 放大后再细化 2 步。核对本机模型列表。"
+      ],
+      "color": "#403420",
+      "bgcolor": "#51412b"
+    }
+  ],
+  "links": [
+    [
+      1,
+      1,
+      0,
+      4,
+      0,
+      "IMAGE"
+    ],
+    [
+      3,
+      8,
+      0,
+      4,
+      5,
+      "T8_TELA_OPTIONS"
+    ],
+    [
+      4,
+      4,
+      0,
+      5,
+      0,
+      "VIDEO"
+    ],
+    [
+      5,
+      3,
+      0,
+      7,
+      0,
+      "T8_TELA_OPTIONS"
+    ],
+    [
+      6,
+      7,
+      0,
+      8,
+      0,
+      "T8_TELA_OPTIONS"
+    ],
+    [
+      7,
+      9,
+      0,
+      4,
+      14,
+      "AUDIO"
+    ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.61,
+      "offset": [
+        138,
+        207
+      ]
+    },
+    "workflow_title": "EverWorld Turbo · 原声驱动数字人口播 6+2"
+  },
+  "version": 0.4
+}

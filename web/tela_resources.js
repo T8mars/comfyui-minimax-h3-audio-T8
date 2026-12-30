@@ -171,6 +171,11 @@ const directLabels = {ref_image:"追加参考图", ref_video:"参考视频", ref
                       ref_video_audio:"视频配音轨"};
 function dimInactive(node) {
     if (typeOf(node) === renderNode) {
+        const audio = node.widgets?.find(w=>w.name === "audio");
+        if (audio) {
+            if (!audio.label || audio.label === "audio") audio.label = "音频（forced = 原声驱动）";
+            audio.tooltip ||= "generate：重新生成声音。forced：保留原声驱动数字人，接一条参考音频或一个带声音的参考视频。none：不输出音轨。";
+        }
         for (const port of node.inputs || []) {
             const match = /^ref_\w+\.(ref_\w+)_(\d+)$/.exec(port.name);
             if (match && !port.label && directLabels[match[1]]) {
@@ -268,7 +273,11 @@ function attachRecipe(node) {
     const badge = new window.LGraphBadge({text:"",fgColor:"#cff8ea",bgColor:"#163a34",fontSize:12});
     node.badges.push(()=>{
         // Nodes can be disconnected or only partially configured during graph loading.
-        try { badge.text = recipeLabel(node); } catch { badge.text = ""; }
+        try {
+            const driven = typeOf(node) === renderNode && Object.hasOwn(engines, field(node,"backend")) &&
+                           field(node,"audio") === "forced";
+            badge.text = (driven ? "原声驱动 · " : "") + recipeLabel(node);
+        } catch { badge.text = ""; }
         return badge;
     });
 }

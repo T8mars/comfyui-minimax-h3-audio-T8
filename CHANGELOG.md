@@ -1,5 +1,10 @@
 # 更新日志 / Changelog
 
+## 1.120.1 — 2026-12-31
+
+- [Tela 原声驱动数字人](docs/RELEASE_1.120.1.md)：新增 EverWorld Turbo 一张照片配一条原声的 6+2 双采示例和音频模式提示。保留原有默认行为，口型可能提前。
+- Added a Tela portrait workflow and a visible hint for `audio=forced`. The input recording drives motion without guaranteeing exact lip sync.
+
 ## 1.120.0 — 2026-12-31
 
 - [Tela 多参考与双采](docs/RELEASE_1.120.0.md)：图片、视频、音频可直连，底模、LoRA、潜放模型从 ComfyUI 列表选择。双采新增倍率模式，按 H3 的 32 像素网格对齐；画布显示采样表对应步数。保留旧 refs、手填名称和固定尺寸。

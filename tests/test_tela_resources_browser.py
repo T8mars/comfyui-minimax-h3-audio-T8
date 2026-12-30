@@ -94,9 +94,20 @@ def _check_recipe_badges(page):
         const ret=dual.onConfigure();
         const result={ret,calls:dual.calls,unique:dual.badges.length,fixed:label(video),preview:label(dual),
             unchanged:before===values(),refine:disabled()};
-        const direct=mk('Video',{steps:0,backend:'tela_local'},options);
+        const direct=mk('Video',{steps:0,backend:'tela_local',audio:'generate'},options);
         window.extension.nodeCreated(direct);
         result.single=label(direct);
+        const audio = direct.widgets.find(w=>w.name==="audio");
+        result.help = [audio.label, audio.tooltip, audio.value];
+        audio.value="forced";
+        result.forced=label(direct);
+        direct.inputs.push({name:"audio"});direct.connected=true;
+        result.linkedAudio=label(direct);
+        direct.connected=false;audio.value="none";
+        result.mute=label(direct);
+        video.widgets.push({name:"audio",value:"forced"});
+        result.drivenDual=label(video);
+        video.widgets.pop();
         const byScale=mk('TwoPass',{mode:'refine',size_mode:'scale',scale:1.3,target_width:1120,
             target_height:640,refine_steps:2,stage2_sampler:'inherit'},options);
         byScale.getOutputNodes=()=>[video];
@@ -124,6 +135,11 @@ def _check_recipe_badges(page):
     }""")
     assert state['ret'] == 17 and state['calls'] == 1 and state['unique'] == 1 and state['unchanged']
     assert state['fixed'] == state['preview']
+    assert "forced" in state["help"][0] and "参考音频" in state["help"][1] and state["help"][2] == "generate"
+    for key in ("single", "linkedAudio", "mute", "native"):
+        assert "原声驱动" not in state[key]
+    assert "原声驱动" in state["forced"] and "原声驱动" in state["drivenDual"]
+    assert "6 + 3" in state["drivenDual"]
     assert '6' in state['single'] and 'knots' in state['single']
     assert '6 + 2' in state['scale'] and '1152×672 (1.3×)' in state['scale']
     assert state['scaleDisabled'] == ['target_width', 'target_height']

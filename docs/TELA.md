@@ -32,6 +32,10 @@ $env:T8_TELA_VRAM_MB = '8192'
 - **多参考**：首图接 reference_image，第二张接“追加参考图 1”，接线后自动展开。视频口接 VIDEO 或 24 fps 的 IMAGE 帧批次，单独配原声可接同编号的视频音轨口。独立音频接参考音频口。先处理直连图、视频、音频，最后追加旧 refs；图片批次按张计。不要把参考视频接到 native_video。
 - **双采**：fixed 使用固定宽高，旧工作流保持不变。scale 按输入宽高分别乘倍率，取最近的 32 倍数，恰好居中向上取整。例如 896×512 乘 1.3 得 1152×672。
 
+### 原声驱动数字人口播
+
+打开 [EverWorld 6+2 画布](../examples/workflows/112-everworld-omni/08_Tela_Drive_Audio_6plus2.json)，将照片接「参考图」，录音接「参考音频 1」，选择 `audio=forced` 保留录音并驱动画面。`generate` 是重新生成声音，不保证复述原话；`none` 不输出音轨。按录音长度设置帧数，口型同步仍需检查。[参数与实测](RELEASE_1.120.1.md)
+
 ### 可复现的 Pika Ref2VA 六步例子
 
 | 位置 | 设置 |

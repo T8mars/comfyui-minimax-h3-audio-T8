@@ -9,6 +9,13 @@
 | [05_Tela_Turbo_6plus2.json](05_Tela_Turbo_6plus2.json) | Tela 本地直跑，单参考图 6+2 / Local Tela, one reference image |
 | [06_Tela_Direct_6plus2.json](06_Tela_Direct_6plus2.json) | 双图直连，1.3 倍潜放 / Two direct images, 1.3× upscale |
 | [07_Tela_Direct_LoRA_6plus2.json](07_Tela_Direct_LoRA_6plus2.json) | 双图直连和普通 H3 LoRA / Two images and a selectable LoRA |
+| [08_Tela_Drive_Audio_6plus2.json](08_Tela_Drive_Audio_6plus2.json) | 单人照片 + 原声驱动口播 / Portrait + original speech |
+
+### 08 · 原声驱动 / Original speech
+
+选择一张照片和一条录音。录音接「参考音频 1」，`audio` 选 `forced`，按实际时长调整帧数。口型可能提前，详见 [接线与实测](../../../docs/RELEASE_1.120.1.md)。
+
+Select a portrait and a speech recording. Use the first standalone audio port and `audio=forced`. Adjust frames to cover the recording. Lip sync is approximate.
 
 ### 06–07 · 双图直连 / Two direct references
 

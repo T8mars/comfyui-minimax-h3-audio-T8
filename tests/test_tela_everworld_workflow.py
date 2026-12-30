@@ -53,9 +53,10 @@ def test_direct_canvas_and_api_examples():
     base = ROOT / "examples/workflows/112-everworld-omni"
     api = ROOT / "tests/fixtures/api"
     ids = set()
-    for lora, filename, fixture in (
-        (False, "06_Tela_Direct_6plus2.json", "tela_everworld_direct_6plus2.json"),
-        (True, "07_Tela_Direct_LoRA_6plus2.json", "tela_everworld_direct_lora_6plus2.json"),
+    for lora, audio, filename, fixture in (
+        (False, False, "06_Tela_Direct_6plus2.json", "tela_everworld_direct_6plus2.json"),
+        (True, False, "07_Tela_Direct_LoRA_6plus2.json", "tela_everworld_direct_lora_6plus2.json"),
+        (False, True, "08_Tela_Drive_Audio_6plus2.json", "tela_everworld_drive_audio_6plus2.json"),
     ):
         graph = json.loads((base / filename).read_bytes())
         prompt = json.loads((api / fixture).read_bytes())
@@ -74,7 +75,20 @@ def test_direct_canvas_and_api_examples():
         video = prompt["4"]["inputs"]
         opts = prompt["7"]["inputs"]
         assert video["reference_image"] == ["1", 0]
-        assert video["ref_images.ref_image_0"] == ["9", 0] and "refs" not in video
+        assert "refs" not in video
+        if audio:
+            assert nodes[9]["type"] == "LoadAudio"
+            assert nodes[9]["widgets_values"][0] == prompt["9"]["inputs"]["audio"]
+            assert nodes[1]["widgets_values"][0] == prompt["1"]["inputs"]["image"]
+            assert video["ref_audios.ref_audio_0"] == ["9", 0]
+            assert not any(k.startswith(("ref_images.", "ref_video")) for k in video)
+            assert video["frames"] == nodes[4]["widgets_values"][5] == 124
+            assert video["audio"] == nodes[4]["widgets_values"][10] == "forced"
+            assert video["prompt"] == nodes[4]["widgets_values"][1]
+            assert "<Audio 1>" in video["prompt"] and "<Picture 1>" in video["prompt"]
+            assert video["backend"] == "tela_local" and prompt["5"]["inputs"]["video"] == ["4", 0]
+        else:
+            assert video["ref_images.ref_image_0"] == ["9", 0]
         assert video["unet_name"] == nodes[4]["widgets_values"][-1]
         assert (video["width"], video["height"], video["steps"]) == (896, 512, 0)
         assert len(prompt["3"]["inputs"]["knots"].split(",")) == 7
