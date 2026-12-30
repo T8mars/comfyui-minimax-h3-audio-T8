@@ -94,6 +94,24 @@ def _check_recipe_badges(page):
         const ret=dual.onConfigure();
         const result={ret,calls:dual.calls,unique:dual.badges.length,fixed:label(video),preview:label(dual),
             unchanged:before===values(),refine:disabled()};
+        const direct=mk('Video',{steps:0,backend:'tela_local'},options);
+        window.extension.nodeCreated(direct);
+        result.single=label(direct);
+        const byScale=mk('TwoPass',{mode:'refine',size_mode:'scale',scale:1.3,target_width:1120,
+            target_height:640,refine_steps:2,stage2_sampler:'inherit'},options);
+        byScale.getOutputNodes=()=>[video];
+        window.extension.nodeCreated(byScale);
+        result.scale=label(byScale);
+        result.scaleDisabled=byScale.widgets.filter(w=>w.disabled).map(w=>w.name);
+        const sizing=byScale.widgets.find(w=>w.name==='size_mode');
+        sizing.value='fixed'; sizing.callback();
+        result.fixedDisabled=byScale.widgets.filter(w=>w.disabled).map(w=>w.name);
+        const stack=mk('LoRA',{filename:'legacy',lora_name:'chosen'});
+        window.extension.nodeCreated(stack);
+        result.manualDisabled=stack.widgets[0].disabled;
+        stack.widgets[1].value='[manual]';stack.widgets[1].callback();
+        result.legacy=stack.widgets[0].value;
+        result.restored=!stack.widgets[0].disabled;
         field('refine_steps').value=0;
         result.auto=label(video);
         field('mode').value='split';field('mode').callback();
@@ -106,6 +124,11 @@ def _check_recipe_badges(page):
     }""")
     assert state['ret'] == 17 and state['calls'] == 1 and state['unique'] == 1 and state['unchanged']
     assert state['fixed'] == state['preview']
+    assert '6' in state['single'] and 'knots' in state['single']
+    assert '6 + 2' in state['scale'] and '1152×672 (1.3×)' in state['scale']
+    assert state['scaleDisabled'] == ['target_width', 'target_height']
+    assert state['fixedDisabled'] == ['scale']
+    assert state['manualDisabled'] and state['restored'] and state['legacy'] == 'legacy'
     assert all(s in state['fixed'] for s in ('6 + 3', '896×512 → 1120×640', 'LCM', '细化 0.8'))
     assert '4+2' not in state['fixed'] and '引擎决定' in state['auto']
     assert state['refine'] == ['split', 'split_sigma']

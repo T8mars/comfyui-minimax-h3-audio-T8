@@ -6,7 +6,7 @@ import hashlib
 import math
 import re
 from ctypes import c_float
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from . import tela_media
 from .tela_resources import Policy
@@ -36,14 +36,51 @@ def _number(x, field):
     return x
 
 
+def _file_id(name, field):
+    """Identifiers for a dropdown item, never an absolute host path in the HTTP recipe."""
+    if not isinstance(name, str):
+        raise ValueError(f"Invalid {field}")
+    return "/".join(asset(part, field) for part in name.replace("\\", "/").split("/"))
+
+
+def _ordered(group):
+    if not group:
+        return {}
+    return {int(key.rsplit("_", 1)[-1]): value for key, value in group.items() if value is not None}
+
+
+def _direct_media(images, videos, tracks, audio):
+    for _, image in sorted(_ordered(images).items()):
+        yield from references(image=image)
+    sources, paired = _ordered(videos), _ordered(tracks)
+    if paired.keys() - sources.keys():
+        raise ValueError("参考视频原声缺少同编号视频。单独的声音请接 ref_audio。")
+    for i, video in sorted(sources.items()):
+        if i in paired or not hasattr(video, "save_to"):
+            from fractions import Fraction
+            from comfy_api.latest import InputImpl, Types
+            rate = Fraction(24, 1)
+            if hasattr(video, "get_components"):
+                components = video.get_components()
+                video, rate = components.images, components.frame_rate
+            if getattr(video, "ndim", None) != 4 or not len(video):
+                raise ValueError("参考视频需要 VIDEO 或 24 fps 的 IMAGE 帧批次。")
+            video = InputImpl.VideoFromComponents(
+                Types.VideoComponents(images=video, frame_rate=rate, audio=paired.get(i)))
+        yield from references(video=video)
+    for _, sound in sorted(_ordered(audio).items()):
+        yield from references(audio=sound)
+
+
 @dataclass(frozen=True)
 class Lora:
     name: str
     strength: float
     placement: str
+    registered: bool = False
 
     def spec(self):
-        name = asset(self.name, "LoRA")
+        name = (_file_id if self.registered else asset)(self.name, "LoRA")
         if name.lower() in ("none", "off") or self.placement not in ("fold", "branch", "ref"):
             raise ValueError("Invalid LoRA or placement; use the explicit reset option to clear LoRAs")
         return f"{name}:{_number(self.strength, 'strength')}:{self.placement}"
@@ -93,14 +130,33 @@ class Options:
     stage2_spark_warmup: float = -1.
     resources: Policy | None = None  # job policy, never part of an engine sampling recipe
 
+    scale: float | None = None
+    registered_upscaler: bool = False
+
+    def for_size(self, width, height):
+        if self.scale is None:
+            return self
+        factor = _number(self.scale, "scale")
+        if factor <= 0 or factor > 2048 or self.high_size:
+            raise ValueError("倍率需要在 (0, 2048] 内，且不能同时指定固定目标。")
+
+        def align(edge):
+            # Half-up to match the canvas; never let a positive edge collapse to zero.
+            return 32 * max(1, math.floor(edge * factor / 32 + .5))
+
+        w, h = align(width), align(height)
+        if max(w, h) > 65536:
+            raise ValueError(f"放大后尺寸 {w}×{h} 超出目标宽高范围，请减小倍率。")
+        return replace(self, high_size=f"{w}x{h}", scale=None)
+
     @property
     def two_pass(self):
-        return bool(self.upscaler or self.high_size or self.split or self.denoise is not None
+        return bool(self.scale is not None or self.upscaler or self.high_size or self.split or self.denoise is not None
                     or self.refine_steps or self.stage2_sampler != "inherit" or self.split_sigma
                     or self.stage2_spark_warmup != -1)
 
     def latent_spec(self, steps):
-        name = asset(self.upscaler, "latent upscaler")
+        name = (_file_id if self.registered_upscaler else asset)(self.upscaler, "latent upscaler")
         if name.lower() in ("none", "off"):
             raise ValueError("潜空间放大需要模型，none/off 不会放大。")
         if (not isinstance(self.high_size, str) or not re.fullmatch(r"[1-9][0-9]*x[1-9][0-9]*", self.high_size)
@@ -213,6 +269,10 @@ class Recipe:
     quant: list[str]
     output_size: tuple[int, int]
     requested_two_pass: dict | None = None
+    # Selections are resolved on the *local* backend only; never send a host path to HTTP.
+    model_file: str | None = None
+    upscaler_file: str | None = None
+    lora_files: tuple = ()
 
     def http(self):
         if self.quant:
@@ -253,11 +313,14 @@ class Recipe:
 
 
 def build(*, prompt, width, height, frames, seed, model="", steps=0, cfg=1.0, audio="generate",
-          negative="", reference_image=None, first_frame=None, last_frame=None, refs=None, loras=None, options=None):
+          negative="", reference_image=None, first_frame=None, last_frame=None, refs=None, loras=None, options=None,
+          unet_name=None, ref_images=None, ref_videos=None, ref_video_audios=None, ref_audios=None):
     opts = Options() if options is None else options
     for key, value in (("width", width), ("height", height), ("frames", frames), ("seed", seed), ("steps", steps)):
         if type(value) is not int or value < (0 if key in ("seed", "steps") else 1):
             raise ValueError(f"Invalid {key}")
+    factor = opts.scale
+    opts = opts.for_size(width, height)
     if frames == 1:
         raise ValueError("frames=1 是静帧任务。此节点输出视频，请使用 5、22、39、56、73 等帧数。")
     if not prompt.strip() or "\0" in prompt or "\0" in negative:
@@ -267,7 +330,10 @@ def build(*, prompt, width, height, frames, seed, model="", steps=0, cfg=1.0, au
     fields = dict(prompt=prompt, size=f"{width}x{height}", frames=frames, seed=seed, audio=audio)
     if negative:
         fields["prompt-neg"] = negative
-    if model:
+    picked = unet_name if unet_name not in (None, "", "[manual]") else None
+    if picked:
+        fields["model"] = _file_id(picked, "checkpoint")
+    elif model:
         fields["model"] = asset(model, "checkpoint")
     if steps:
         fields["steps"] = steps
@@ -275,8 +341,12 @@ def build(*, prompt, width, height, frames, seed, model="", steps=0, cfg=1.0, au
         fields["cfg"] = cfg
     fields.update(opts.fields(steps))
     selected = ["none"] if opts.reset_loras else []
-    selected.extend(item.spec() for item in loras or ())
+    loras = tuple(loras or ())
+    selected.extend(item.spec() for item in loras)
+    selections = ((None,) if opts.reset_loras else ()) + tuple(
+        item.name if item.registered else None for item in loras)
     media = list(references(reference_image))
+    media.extend(_direct_media(ref_images, ref_videos, ref_video_audios, ref_audios))
     for item in refs or ():
         if not isinstance(item, Media) or item.field != "refs" or item.extension not in MIME:
             raise ValueError("Invalid Tela reference")
@@ -305,4 +375,7 @@ def build(*, prompt, width, height, frames, seed, model="", steps=0, cfg=1.0, au
                     target_size=opts.high_size, stage1_steps=low, stage2_steps=high,
                     stage2_sampler=opts.stage2_sampler, denoise=opts.denoise,
                     split_sigma=opts.split_sigma or None, upscaler=opts.upscaler)
-    return Recipe(fields, media, selected, opts.quant(), output_size, dual)
+        if factor is not None:
+            dual.update(size_mode="scale", scale=factor)
+    return Recipe(fields, media, selected, opts.quant(), output_size, dual,
+                  picked, opts.upscaler if opts.registered_upscaler else None, selections)

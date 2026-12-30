@@ -7,6 +7,12 @@
 | 03_MultiRef_6plus2.json | 两张参考图 / Two image references |
 | 04_Compose_6plus2.json | 首帧加另一张参考图 / First frame + one reference |
 | [05_Tela_Turbo_6plus2.json](05_Tela_Turbo_6plus2.json) | Tela 本地直跑，单参考图 6+2 / Local Tela, one reference image |
+| [06_Tela_Direct_6plus2.json](06_Tela_Direct_6plus2.json) | 双图直连，1.3 倍潜放 / Two direct images, 1.3× upscale |
+| [07_Tela_Direct_LoRA_6plus2.json](07_Tela_Direct_LoRA_6plus2.json) | 双图直连和普通 H3 LoRA / Two images and a selectable LoRA |
+
+### 06–07 · 双图直连 / Two direct references
+
+选择两张自己的图片，或把 input 中的 EW_start.jpg 和 EW_end.jpg 放入 ComfyUI/input。核对底模和潜放模型下拉项，07 还要选择 LoRA。采样 6+2，按宽高分别对齐到最近的 32 倍数；896×512 × 1.3 → 1152×672。详见 [使用说明](../../../docs/RELEASE_1.120.0.md)。
 
 ### 05 · Tela 本地直跑 / Local Tela
 

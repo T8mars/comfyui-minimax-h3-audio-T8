@@ -47,3 +47,41 @@ def test_tela_everworld_refine_example():
     assert refine["mode"] == "refine" and refine["refine_steps"] == 2
     assert refine["stage2_sampler"] == "lcm" and refine["denoise"] == 0.571428571
     assert (refine["target_width"], refine["target_height"]) == (1120, 640)
+
+
+def test_direct_canvas_and_api_examples():
+    base = ROOT / "examples/workflows/112-everworld-omni"
+    api = ROOT / "tests/fixtures/api"
+    ids = set()
+    for lora, filename, fixture in (
+        (False, "06_Tela_Direct_6plus2.json", "tela_everworld_direct_6plus2.json"),
+        (True, "07_Tela_Direct_LoRA_6plus2.json", "tela_everworld_direct_lora_6plus2.json"),
+    ):
+        graph = json.loads((base / filename).read_bytes())
+        prompt = json.loads((api / fixture).read_bytes())
+        assert graph["id"] not in ids
+        ids.add(graph["id"])
+        nodes = {n["id"]: n for n in graph["nodes"] if n["type"] != "MarkdownNote"}
+        assert {str(i): n["type"] for i, n in nodes.items()} == {
+            key: item["class_type"] for key, item in prompt.items()
+        }
+        for link, src, slot, dst, port, kind in graph["links"]:
+            out = nodes[src]["outputs"][slot]
+            inp = nodes[dst]["inputs"][port]
+            assert link in out["links"] and link == inp["link"]
+            assert kind == inp["type"] == out["type"]
+            assert prompt[str(dst)]["inputs"][inp["name"]] == [str(src), slot]
+        video = prompt["4"]["inputs"]
+        opts = prompt["7"]["inputs"]
+        assert video["reference_image"] == ["1", 0]
+        assert video["ref_images.ref_image_0"] == ["9", 0] and "refs" not in video
+        assert video["unet_name"] == nodes[4]["widgets_values"][-1]
+        assert (video["width"], video["height"], video["steps"]) == (896, 512, 0)
+        assert len(prompt["3"]["inputs"]["knots"].split(",")) == 7
+        assert opts["mode"] == "refine" and opts["refine_steps"] == 2
+        assert (opts["size_mode"], opts["scale"]) == ("scale", 1.3)
+        assert nodes[7]["widgets_values"][-3:] == ["scale", 1.3, opts["model_name"]]
+        assert ("loras" in video) == lora
+        if lora:
+            assert video["loras"] == ["2", 0]
+            assert prompt["2"]["inputs"]["lora_name"] == nodes[2]["widgets_values"][-1]

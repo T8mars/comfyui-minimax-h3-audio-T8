@@ -18,13 +18,19 @@ $env:T8_TELA_VRAM_MB = '8192'
 # 在此窗口调用你原来的 ComfyUI 启动命令
 ```
 
-只要求指定可执行文件绝对路径。模型根目录默认使用当前 ComfyUI 的 models，文本编码器与显存预算可留空。按引擎规则放置 diffusion_models、text_encoders、loras、vae。模型填文件名或 ID，不填绝对路径。每次直跑新建一个离线子进程；不下载模型、不关闭其他进程。默认显存紧张时会请 Comfy 回收同卡的可卸载模型，选 off 可关闭。若 FFmpeg 支持 NVIDIA 硬编，可在启动前显式设置 `$env:TELA_VIDEO_CODEC='h264_nvenc'`。
+只要求指定可执行文件绝对路径。模型根目录默认使用当前 ComfyUI 的 models，文本编码器与显存预算可留空。按引擎规则放置 diffusion_models、text_encoders、loras、vae。优先从下拉列表选择模型；旧图可继续手填文件名或 ID，不填绝对路径。每次直跑新建一个离线子进程；不下载模型、不关闭其他进程。默认显存紧张时会请 Comfy 回收同卡的可卸载模型，选 off 可关闭。若 FFmpeg 支持 NVIDIA 硬编，可在启动前显式设置 `$env:TELA_VIDEO_CODEC='h264_nvenc'`。
 
 3. “环境检查”选 `tela_local` 并运行。这里只确认版本和目录，不代表模型已加载。将 Load Image 接“极速生成”的 reference_image，video 输出接 Save Video。选择文件、输入提示词后排队。需要时用文本显示节点查看 report_json。
 
 ### EverWorld Omni 1.0 Turbo · 单参考图 6+2
 
 [拖入画布](../examples/workflows/112-everworld-omni/05_Tela_Turbo_6plus2.json)，选择自己的图片，核对底模名和提示词。使用本地直跑，Turbo 整模不叠加下面的 Pika LoRA。二采用 refine，灰色的 split 不生效。[完整说明](RELEASE_1.119.3.md)
+
+**为什么 steps 是 0？** 这里的 0 不发送 `--steps`，不是不采样。上游 `knots` 有 7 个 σ 值，相邻两点采样一次，一采就是 6 步；本例 `shift` 留空，潜放后 `refine_steps=2` 再细化两步。手填正步数前应先清空 knots。两项都没指定时沿用引擎配置。二采的 0 则表示沿用降噪位置之后的原表尾段。画布显示请求的配方，非实测计数。
+
+- **模型选择**：底模 `unet_name`、LoRA `lora_name`、潜放 `model_name` 与 ComfyUI 的 diffusion_models、loras、latent_upscale_models 共用文件列表。本地直跑使用 ComfyUI 解析的文件路径，支持额外模型目录。选 `[manual]` 使用旧图的手填值。HTTP 服务只接收相对文件名，需要服务端存在相应模型。下拉选择不等于接收原生 MODEL；云端还需能够运行 Tela 或连接配置好的服务。
+- **多参考**：首图接 reference_image，第二张接“追加参考图 1”，接线后自动展开。视频口接 VIDEO 或 24 fps 的 IMAGE 帧批次，单独配原声可接同编号的视频音轨口。独立音频接参考音频口。先处理直连图、视频、音频，最后追加旧 refs；图片批次按张计。不要把参考视频接到 native_video。
+- **双采**：fixed 使用固定宽高，旧工作流保持不变。scale 按输入宽高分别乘倍率，取最近的 32 倍数，恰好居中向上取整。例如 896×512 乘 1.3 得 1152×672。
 
 ### 可复现的 Pika Ref2VA 六步例子
 
@@ -104,7 +110,7 @@ $env:T8_TELA_VRAM_MB = '8192'
 
 ## 其他接法
 
-- **多媒体参考**：用 previous 串联图像、视频及音频，接 refs。主节点的 reference_image 在前，首帧和尾帧有独立输入。forced 模式使用一条独立音频，或者只用一个带声音的参考视频。none 不输出音轨。
+- **多媒体参考**：可直接接主节点，也可用 previous 串联图像、视频及音频后接 refs。主节点的 reference_image 在前，首帧和尾帧有独立输入。forced 模式使用一条独立音频，或者只用一个带声音的参考视频。none 不输出音轨。
 - **叠加 LoRA**：按 previous 顺序传递文件名、强度、放置方式。清空继承项需显式选 reset_loras。不要对已预加载相同 LoRA 的服务重复叠加。
 - **加速与采样**：inherit 不传该字段。可指定 Spark、步缓存、Spectral、参考缓存及参考压缩。旧版潜放三项一起填写即为 split；独立二采降噪请改用上面的 Two Pass。各组合由引擎及硬件决定支持情况，本次未逐项完成 GPU 验收。
 - **回到原生**：将原流程的 VIDEO 连接 native_video，切到 native；按需只计算选中的输入。不要同时给两条分支挂独立的保存节点，否则两路都会作为输出被排队。原生 MODEL 上的 LoRA、语义桥、Sol-Attn 等不会自动复制到 Tela。外部任务报错时不会自动换引擎重跑。
@@ -148,7 +154,7 @@ $env:T8_TELA_API_KEY = Read-Host 'Same Tela API key' -MaskInput
 ```
 
 1. 选择 `tela_service` 运行“环境检查”。应看到 `ready=true`、`authenticated_route_checked=true`，使用上方新版时 `health.version` 为 `0.6.3`。检查通过不等于模型已完成出片。
-2. 接线仍是 Load Image → 极速生成 → Save Video，另接“加速与采样”。**model 留空、量化四项全选 inherit、不要重复连接 LoRA**，其余沿用上表的尺寸、帧数、knots、LCM、shift 和开关。示例提示：`Use <Picture 1> as the appearance and setting reference. The subject walks along the street. The camera pulls back gently. Soft footsteps.`
+2. 接线仍是 Load Image → 极速生成 → Save Video，另接“加速与采样”。**unet_name 选 [manual]、model 留空、量化四项全选 inherit、不要重复连接 LoRA**，其余沿用上表的尺寸、帧数、knots、LCM、shift 和开关。示例提示：`Use <Picture 1> as the appearance and setting reference. The subject walks along the street. The camera pulls back gently. Soft footsteps.`
 3. 服务会一直运行，空闲后可卸载显存，下次任务再加载。关闭 ComfyUI 不会关闭服务；确认没有任务后，在窗口 A 按 Ctrl+C 停止服务。切换接口前确认没有未完成的任务。
 
 节点只发一次创建请求，轮询本次任务，取回并校验 MP4 后尝试删除该任务。中断时尝试取消，服务拒绝不代表停止成功；检查服务日志和 `job_removed`。T8 不会停止整个服务、丢掉参考图或静默切换版本。验证范围见[本版说明](RELEASE_1.119.2.md)。

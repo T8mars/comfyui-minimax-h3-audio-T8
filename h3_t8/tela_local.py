@@ -89,11 +89,25 @@ def _model_roots(models):
     return {name: (models / name).is_dir() for name in ("diffusion_models", "text_encoders", "loras", "vae")}
 
 
+def _registered_path(category, name):
+    import folder_paths
+    # Match the official loaders, including configured extra_model_paths and subfolders.
+    resolve = getattr(folder_paths, "get_full_path_or_raise", None) or folder_paths.get_full_path
+    result = resolve(category, name)
+    if not result or not Path(result).is_file():
+        raise FileNotFoundError(f"ComfyUI {category} 中找不到 {name}，请刷新模型列表后重选。")
+    return str(result)
+
+
 def _command(recipe, folder, *, resources=None, before_reclaim=None):
     exe, models, budget, ram = _configuration()
     if not recipe.fields.get("model"):
-        raise ValueError("本地直跑请明确填写底模文件名。不会自动下载或改用默认模型。")
-    cmd = [str(exe), "render", "--offline", "--models", str(models), "--checkpoint", recipe.fields["model"],
+        raise ValueError("本地直跑请从 unet_name 选择底模或填写底模文件名。不会自动下载或改用默认模型。")
+    model_file = getattr(recipe, "model_file", None)
+    upscaler_file = getattr(recipe, "upscaler_file", None)
+    lora_files = getattr(recipe, "lora_files", ())
+    checkpoint = _registered_path("diffusion_models", model_file) if model_file else recipe.fields["model"]
+    cmd = [str(exe), "render", "--offline", "--models", str(models), "--checkpoint", checkpoint,
            "--metadata", "none", "--preview", "off"]
     text = os.getenv("T8_TELA_TEXT_ENCODER")
     if text:
@@ -101,11 +115,17 @@ def _command(recipe, folder, *, resources=None, before_reclaim=None):
         cmd += ["--text-encoder", asset(text, "T8_TELA_TEXT_ENCODER")]
     for value in recipe.quant:
         cmd += ["--quant", value]
-    for value in recipe.loras:
+    for i, value in enumerate(recipe.loras):
+        if lora_files and lora_files[i]:
+            path = _registered_path("loras", lora_files[i])
+            value = path + ":" + value.split(":", 1)[1]
         cmd += ["--lora", value]
     for key, value in recipe.fields.items():
         if key == "model":
             continue
+        if key == "latent-upscaler" and upscaler_file:
+            path = _registered_path("latent_upscale_models", upscaler_file)
+            value = path + ":" + value.split(":", 1)[1]
         if key in ("prompt", "prompt-neg"):
             # Even @file-like prompt text is literal data, never a user-chosen input path.
             prompt = folder / (key + ".txt")

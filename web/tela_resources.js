@@ -166,11 +166,28 @@ function downstream(node) {
     return null;
 }
 
+const manualPickers = {model:"unet_name", filename:"lora_name", upscaler:"model_name"};
+const directLabels = {ref_image:"追加参考图", ref_video:"参考视频", ref_audio:"参考音频",
+                      ref_video_audio:"视频配音轨"};
 function dimInactive(node) {
+    if (typeOf(node) === renderNode) {
+        for (const port of node.inputs || []) {
+            const match = /^ref_\w+\.(ref_\w+)_(\d+)$/.exec(port.name);
+            if (match && !port.label && directLabels[match[1]]) {
+                port.label = directLabels[match[1]] + " " + (Number(match[2])+1);
+            }
+        }
+    }
     const mode = field(node, "mode");
+    const sizing = field(node, "size_mode");
     for (const w of node.widgets || []) {
-        const skip = (mode === "split" && ["denoise","refine_steps"].includes(w.name)) ||
-                     (mode === "refine" && ["split","split_sigma"].includes(w.name));
+        const picker = manualPickers[w.name];
+        const selection = picker && field(node, picker);
+        const skip = (selection && selection !== "[manual]") ||
+                     (mode === "split" && ["denoise","refine_steps"].includes(w.name)) ||
+                     (mode === "refine" && ["split","split_sigma"].includes(w.name)) ||
+                     (sizing === "scale" && ["target_width","target_height"].includes(w.name)) ||
+                     (sizing === "fixed" && w.name === "scale");
         if (skip && !dimmed.has(w) && !w.disabled) {
             dimmed.set(w, {disabled:w.disabled,tooltip:w.tooltip});
             w.disabled = true;
@@ -184,54 +201,70 @@ function dimInactive(node) {
 function recipeLabel(node) {
     const isVideo = typeOf(node) === renderNode;
     const dual = isVideo ? upstream(node) : node;
-    if (typeOf(dual) !== twoPass) return "";
     const video = isVideo ? node : downstream(dual);
     if (field(video,"backend") === "native") return "原生直通 · 不执行 Tela";
-    const mode = field(dual,"mode");
-    if (!["split","refine"].includes(mode)) return "双采方式由上游提供";
-    const options = upstream(dual);
+    const paired = typeOf(dual) === twoPass;
+    const options = paired ? upstream(dual) : dual;
     const knots = typeOf(options) === optionsNode ? field(options,"knots") : null;
     const steps = field(video,"steps");
     const stepSource = !video || steps === undefined || (options && knots === undefined) ? "上游" : null;
-    const count = typeof knots==="string" && knots.trim() ? knots.split(",").length-1 : 0;
+    const schedule = typeof knots==="string" && knots.trim() ? knots.split(",") : [];
+    if (schedule.length && (schedule.length < 2 || schedule.some(v=>!v.trim() || !Number.isFinite(Number(v)))))
+        return "请核对 knots 采样表";
+    const count = Math.max(0, schedule.length-1);
     if (steps && count) return "steps 和 knots 同时指定 · 请核对";
+    const first = stepSource || steps || count || "自动";
+    if (!paired) return "采样步数 " + first + (count && !stepSource ? " · 由 knots 决定" : "");
+    const mode = field(dual,"mode");
+    if (!["split","refine"].includes(mode)) return "双采方式由上游提供";
     const sampler = field(dual,"stage2_sampler");
     const method = sampler === "inherit" ? field(options,"sampler") : sampler;
     const stage = method && method!=="inherit" ? String(method).toUpperCase() : "沿用采样器";
     const size = (n,x,y) => field(n,x) && field(n,y) ? field(n,x)+"×"+field(n,y) : "动态尺寸";
-    const dest = size(dual,"target_width","target_height");
+    let dest = size(dual,"target_width","target_height");
+    if (socket(dual,"size_mode") !== null) dest = "动态尺寸";
+    else if (field(dual,"size_mode") === "scale") {
+        const factor = field(dual,"scale");
+        const width = field(video,"width"), height = field(video,"height");
+        const align = edge => 32 * Math.max(1, Math.floor(edge * factor / 32 + .5));
+        dest = width && height && factor > 0 ?
+            align(width)+"×"+align(height)+" ("+factor+"×)" : "动态尺寸";
+    }
     const dims = video ? size(video,"width","height")+" → "+dest : dest;
     const refine = field(dual,"refine_steps");
     const segments = mode==="split" ? field(dual,"split") || "上游分段" :
-        (stepSource || steps || count || "自动") + " + " + (refine === undefined ? "上游" : refine || "引擎决定");
+        first + " + " + (refine === undefined ? "上游" : refine || "引擎决定");
     const note = mode==="split" ? "分段" : "细化 "+(field(dual,"denoise") ?? "动态");
     return "配方 " + [segments, dims, stage, note].join(" · ");
 }
-function attachRecipe(node) {
-    if (![twoPass,renderNode].includes(typeOf(node)) || installedNodes.has(node)) return;
-    installedNodes.add(node);
-    if (typeOf(node) === twoPass) {
-        const sync = () => { dimInactive(node); node.setDirtyCanvas?.(true,false); };
-        for (const event of ["onConfigure","onWidgetChanged","onConnectionsChange"]) {
-            const original = node[event];
-            node[event] = function(...args) {
-                const result = original?.apply(this,args);
-                sync();
-                return result;
-            };
-        }
-        const mode = node.widgets?.find(w=>w.name==="mode");
-        if (mode) {
-            const original = mode.callback;
-            mode.callback = function(...args) {
-                const result = original?.apply(this,args);
-                sync();
-                return result;
-            };
-        }
-        dimInactive(node);
+function bindWidgets(node) {
+    const sync = () => { dimInactive(node); node.setDirtyCanvas?.(true,false); };
+    for (const event of ["onConfigure","onWidgetChanged","onConnectionsChange"]) {
+        const original = node[event];
+        node[event] = function(...args) {
+            const result = original?.apply(this,args);
+            sync();
+            return result;
+        };
     }
-    if (typeof window.LGraphBadge !== "function" || !Array.isArray(node.badges)) return;
+    for (const control of node.widgets || []) {
+        if (!["mode","size_mode", ...Object.values(manualPickers)].includes(control.name)) continue;
+        const original = control.callback;
+        control.callback = function(...args) {
+            const result = original?.apply(this,args);
+            sync();
+            return result;
+        };
+    }
+    dimInactive(node);
+}
+
+function attachRecipe(node) {
+    const stack = typeOf(node) === "MiniMaxH3TelaLoRAT8";
+    if ((!stack && ![twoPass,renderNode].includes(typeOf(node))) || installedNodes.has(node)) return;
+    installedNodes.add(node);
+    bindWidgets(node);
+    if (stack || typeof window.LGraphBadge !== "function" || !Array.isArray(node.badges)) return;
     const badge = new window.LGraphBadge({text:"",fgColor:"#cff8ea",bgColor:"#163a34",fontSize:12});
     node.badges.push(()=>{
         // Nodes can be disconnected or only partially configured during graph loading.

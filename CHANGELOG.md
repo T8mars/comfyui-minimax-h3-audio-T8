@@ -1,5 +1,10 @@
 # 更新日志 / Changelog
 
+## 1.120.0 — 2026-12-31
+
+- [Tela 多参考与双采](docs/RELEASE_1.120.0.md)：图片、视频、音频可直连，底模、LoRA、潜放模型从 ComfyUI 列表选择。双采新增倍率模式，按 H3 的 32 像素网格对齐；画布显示采样表对应步数。保留旧 refs、手填名称和固定尺寸。
+- Added two EverWorld Turbo 6+2 workflows with direct references, with and without a LoRA. Local Tela resolves registered ComfyUI model paths. Cloud deployments still require a working engine and access to the selected weights.
+
 ## 1.119.3 — 2026-12-31
 
 - 新增 [EverWorld Omni 1.0 Turbo × Tela 本地 6+2](docs/RELEASE_1.119.3.md) 参考图工作流，提供 ComfyUI 画布和 API JSON。选择自己的参考图后即可使用已配置的本地引擎，原生 01–04 工作流不变。

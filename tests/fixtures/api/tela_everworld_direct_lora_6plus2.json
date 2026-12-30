@@ -1,0 +1,152 @@
+{
+  "1": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "EW_start.jpg"
+    },
+    "_meta": {
+      "title": "01  参考图"
+    }
+  },
+  "3": {
+    "class_type": "MiniMaxH3TelaOptionsT8",
+    "inputs": {
+      "sampler": "lcm",
+      "shift": "",
+      "knots": "1.0,0.972972973,0.923076923,0.8,0.571428571,0.333333333,0.0",
+      "spark": "off",
+      "spark_topk": 0.0,
+      "spark_warmup": -1.0,
+      "step_cache": "off",
+      "spectral": "off",
+      "ref_cache": "inherit",
+      "ref_tokens": "inherit",
+      "upscaler": "",
+      "split": "",
+      "high_size": "",
+      "reset_loras": false,
+      "dit": "int8",
+      "text": "int8",
+      "attn": "inherit",
+      "vae": "fp16"
+    },
+    "_meta": {
+      "title": "02  Turbo 一采 · 6 步"
+    }
+  },
+  "4": {
+    "class_type": "MiniMaxH3TelaVideoT8",
+    "inputs": {
+      "backend": "tela_local",
+      "prompt": "A red kettle from <Picture 1> in the room shown in <Picture 2>. Steam curls from its spout in the morning light. A gentle camera push in, with soft rain audible.",
+      "model": "",
+      "width": 896,
+      "height": 512,
+      "frames": 73,
+      "seed": 2608270801,
+      "steps": 0,
+      "cfg": 1.0,
+      "audio": "generate",
+      "negative": "",
+      "timeout_s": 1800,
+      "reference_image": [
+        "1",
+        0
+      ],
+      "options": [
+        "8",
+        0
+      ],
+      "unet_name": "everworld_omni_1.0_turbo_int8_convrot_r.safetensors",
+      "ref_images.ref_image_0": [
+        "9",
+        0
+      ],
+      "loras": [
+        "2",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "05  EverWorld Omni 1.0 · 本地直跑"
+    }
+  },
+  "5": {
+    "class_type": "SaveVideo",
+    "inputs": {
+      "video": [
+        "4",
+        0
+      ],
+      "filename_prefix": "video/EverWorld/Tela_2refs_6plus2",
+      "format": "mp4",
+      "format.codec": "auto",
+      "codec": "auto"
+    },
+    "_meta": {
+      "title": "06  保存音画 · MP4"
+    }
+  },
+  "7": {
+    "class_type": "MiniMaxH3TelaTwoPassT8",
+    "inputs": {
+      "mode": "refine",
+      "upscaler": "minimax_h3_latent_upscaler_3d_fp16.safetensors",
+      "target_width": 1120,
+      "target_height": 640,
+      "stage2_sampler": "lcm",
+      "split": "4+2",
+      "denoise": 0.571428571,
+      "refine_steps": 2,
+      "split_sigma": 0.0,
+      "stage2_spark_warmup": -1.0,
+      "options": [
+        "3",
+        0
+      ],
+      "size_mode": "scale",
+      "scale": 1.3,
+      "model_name": "minimax_h3_latent_upscaler_3d_fp16.safetensors"
+    },
+    "_meta": {
+      "title": "03  3D 潜放 · 2 步细化"
+    }
+  },
+  "8": {
+    "class_type": "MiniMaxH3TelaResourcesT8",
+    "inputs": {
+      "policy": "off",
+      "vram_mb": 0,
+      "ram_mb": 0,
+      "reserve_mb": 1536,
+      "service_after": "inherit",
+      "idle_seconds": 90,
+      "monitor": false,
+      "options": [
+        "7",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "04  本地资源策略"
+    }
+  },
+  "9": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "EW_end.jpg"
+    },
+    "_meta": {
+      "title": "02  参考图 2 · Picture 2"
+    }
+  },
+  "2": {
+    "class_type": "MiniMaxH3TelaLoRAT8",
+    "inputs": {
+      "lora_name": "minimax_h3_five_view_512_s1500.safetensors",
+      "filename": "",
+      "strength": 0.8,
+      "placement": "fold"
+    }
+  }
+}
