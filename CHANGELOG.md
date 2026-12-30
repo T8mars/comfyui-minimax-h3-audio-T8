@@ -1,5 +1,10 @@
 # 更新日志 / Changelog
 
+## 1.119.2 — 2026-12-31
+
+- [Tela 0.6.3 与参考素材修复](docs/RELEASE_1.119.2.md)：更新 [#562](https://github.com/sfumato-ai/tela/issues/562) 排查提示和服务启动示例，修复短密钥破坏状态字段、取消状态不明及 shift / knots 参数校验。**旧版常驻服务请另行升级并重启**，不丢弃参考、不自动重试。
+- Recommend official Tela 0.6.3 for HTTP references (upstream fix in 0.6.2). Preserve health field names, identify cancellation and validate the submitted schedule before dispatch. Upgrade the running server separately.
+
 ## 1.119.1 — 2026-12-31
 
 - [Context IR 参考语义理解](docs/RELEASE_1.119.1.md)（[#35](https://github.com/T8mars/comfyui-minimax-h3-audio-T8/issues/35)）：更新外部分析默认模型与示例，修复直连 OpenAI 时的温度参数兼容性。旧图可右键迁移；本地校验、上传确认和第三方模型选择不变。

@@ -2,9 +2,11 @@
 
 想继续用现有 T8 节点和补丁，**原工作流不需要改**。想用 Tela，在节点搜索中输入 **H3 Tela**，选择“极速生成”。这是单独的生成路径，不是加在 ComfyUI MODEL 上的补丁。无需把原生采样器和 Tela 串联。
 
+> **遇到 `cannot upgrade shared ledger gate`？** 更新的是 **Tela 服务端引擎**，不是参考图。推荐 [官方 0.6.3](https://github.com/sfumato-ai/tela/releases/tag/v0.6.3)，不要把新 EXE 和旧 DLL 混放。运行“环境检查”时选实际使用的后端。见[常驻服务升级](#可选本机常驻服务)。
+
 ## 本地直跑 · 推荐先用这条路径
 
-1. 安装或更新 T8 后重启 ComfyUI，避免同时加载两个 T8 副本。单独安装 [官方 Tela](https://github.com/sfumato-ai/tela/releases/tag/v0.6.1) 及其运行依赖（含 FFmpeg），按上游许可使用。T8 不附带其二进制、模型或密钥。未配置 Tela 时，原生节点照常可用。
+1. 安装或更新 T8 后重启 ComfyUI，避免同时加载两个 T8 副本。单独安装 [官方 Tela](https://github.com/sfumato-ai/tela/releases/tag/v0.6.3) 及其运行依赖（含 FFmpeg），按上游许可使用。T8 不附带其二进制、模型或密钥。未配置 Tela 时，原生节点照常可用。
 2. 在**启动 ComfyUI 的同一窗口**设置环境变量。下面是 PowerShell 例子，修改为本机真实路径；其他终端及已运行的进程不会自动获得设置。
 
 ```powershell
@@ -29,6 +31,8 @@ $env:T8_TELA_VRAM_MB = '8192'
 | 加速与采样 → options | lcm · shift 12/3 · spark off · step_cache off · spectral off · dit int8 · text int8 · vae fp16 |
 | knots | `1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0` |
 | VAE | minimax_h3_video_vae_fp16.safetensors、minimax_h3_audio_vae_fp32.safetensors |
+
+`shift` 留空继承，或填两个正数（视频/音频，如 `12/3`）。`knots` 必须在 [0, 1] 内严格递减；两个数按单精度读取后相等也会报错。节点不会擅自排序、补点或改步数。
 
 用 `<Picture 1>` 引用第一张图。上表是实测组合，不是模型白名单。7 个采样点构成 6 步，不是零步。自定义 knots 时 steps 留 0；否则 0 表示不覆盖引擎步数。H3 视频帧数按 5+17n 对齐，输入 72 会得到 73，120 会得到 124。单帧是另一个任务，不走视频节点。宽高用 32 的倍数。
 
@@ -90,7 +94,7 @@ $env:T8_TELA_VRAM_MB = '8192'
 - **不要把 6+3 写进 split 配合 6 步表**。split 的两段之和必须与给定总步数相符；refine 才会先完成一采。refine 的 `denoise` 范围为 (0, 1]，调大往往更容易改变内容。只使用所选分支的参数。
 - **二采控制**：`stage2_sampler=inherit` 跟随一采，也可单独指定。split 的切换 σ 设 0 使用原分界，指定其他值会改变后段排表。高级的 `stage2_spark_warmup` 只调预热比例，不会开启 Spark。没有独立的二采模型或种子接口。
 - **怎么看报告**：`requested_two_pass` 是请求，不是逐步计数；自动沿用尾段时二采步数显示 null。直跑报告的 `observed.upscale_from / upscale_to / upscale_ms` 来自引擎日志；引擎明确报告切换采样器时，`observed.stage1_sampler` 和 `observed.stage2_sampler` 才会出现。`result` 来自成片解码。部分 LoRA 权重不匹配、视频 LoRA 缺少声音引导或纯底模低步数可能去噪不足时，会尽量提取引擎警告；没看到提示不等于所有权重均生效。服务模式请同时看服务端日志。
-- **切换后端**：HTTP 需由服务端提供同名放大器和相应功能，量化仍在服务启动时设置。native 选项是透传已有视频，不会拿 ComfyUI 的 LATENT 送进 Tela。上游参数见 [Tela v0.6.1 两阶段放大说明](https://github.com/sfumato-ai/tela/blob/v0.6.1/skills/tela/tasks/upscale.md)。
+- **切换后端**：HTTP 需由服务端提供同名放大器和相应功能，量化仍在服务启动时设置。native 选项是透传已有视频，不会拿 ComfyUI 的 LATENT 送进 Tela。上游参数见 [Tela v0.6.3 两阶段放大说明](https://github.com/sfumato-ai/tela/blob/v0.6.3/skills/tela/tasks/upscale.md)。
 
 **排查步数显示**：先看双采节点上方的配方提示和「潜空间双采」的模式。未参与当前模式的控件变灰，切换模式仍保留原值；由引擎决定的尾段不显示成固定步数。02 用的是 `refine`，分段栏里的 4+2 不参与计算；05 的额外步数为 0，表示使用原表尾段，换表后应重新核对。参见[导演台与双采速查](RELEASE_1.117.1.md)。
 
@@ -103,12 +107,11 @@ $env:T8_TELA_VRAM_MB = '8192'
 
 ## 可选：本机常驻服务
 
-**原版 0.6.1 的 HTTP 服务**在读取图像或视频参考时可能报 `cannot upgrade shared ledger gate`（[上游 #562](https://github.com/sfumato-ai/tela/issues/562)）。本地直跑不经过这段代码。只更新 T8 节点会增加提示，**不会替你修改正在运行的引擎**。
+原版 0.6.1 的 `tela serve` 读取图像或视频参考时会报 `cannot upgrade shared ledger gate`（[上游 #562](https://github.com/sfumato-ai/tela/issues/562)）。上游已在 [0.6.2](https://github.com/sfumato-ai/tela/releases/tag/v0.6.2) 合入 [#595](https://github.com/sfumato-ai/tela/pull/595)。本地直跑不经过这段服务代码。
 
-- 不需要常驻：上面的 `tela_local` 可继续用官方 0.6.1，无需补丁。
-- 需要常驻且使用 Windows x64 cu134：从 [T8 v1.117.1 附件](https://github.com/T8mars/comfyui-minimax-h3-audio-T8/releases/tag/v1.117.1) 下载 **Tela_0.6.1_T8_RefFix1_Windows_x64_cu134.zip**，核对 SHA256SUMS.txt。先解压原版 [tela-windows-x86_64-cu134.zip](https://github.com/sfumato-ai/tela/releases/download/v0.6.1/tela-windows-x86_64-cu134.zip)。将附件内的 `bin/tela-t8.exe` 放在原版 `bin/tela.exe` **旁边**，保留附件许可、原目录的 DLL、assets 和 presets。不要覆盖原文件、混用 cu128 或把 EXE 放进 custom_nodes。另需 FFmpeg 与 ffprobe 在 PATH 中。
-- 这是独立、非官方的 `0.6.1+t8.ref1`，基于 [mangfufu 的 PR #565](https://github.com/sfumato-ai/tela/pull/565) 的 `cefaf78` 构建。源码差异和编译说明随附件提供。请先阅读 [Tela BUSL-1.1 许可及生产使用条件](https://github.com/sfumato-ai/tela/blob/v0.6.1/LICENSE)，不适用本插件的 GPL-3.0-or-later 许可。其他平台可选本地直跑或自行使用包含相应修复的服务。
-- 已有服务：停止旧服务后启动新进程，再做环境检查，确认 `health.version`。仅替换客户端或复制文件而不重启服务不会生效。回退时停止修订版，重新调用原来的 `tela.exe` 即可。原版 0.6.1 带参考请用直跑。
+1. 从 [官方 0.6.3](https://github.com/sfumato-ai/tela/releases/tag/v0.6.3) 选择与平台和驱动匹配的完整压缩包，核对官方校验值，解压到新目录，保留原来的 DLL、assets、presets 目录结构。FFmpeg 和 ffprobe 仍需在 PATH 中。已有旧版 `0.6.1+t8.ref1` 回移修复的用户可以继续使用原安装，不要将旧 `tela-t8.exe` 复制到新版目录。
+2. 待旧服务任务结束，在启动它的窗口停止旧进程。把你原来的启动命令改为新目录的 `bin/tela.exe serve`，保留模型、端口、量化、密钥和参数。只更新 T8 插件、修改 `T8_TELA_EXE` 或重启 ComfyUI 不会替换已运行的服务。
+3. 在 T8 的“环境检查”选择 `tela_service`，确认 `health.version` 为 `0.6.3`、`ready` 和 `authenticated_route_checked` 为真。若仍是 0.6.1，核对端口是否连到旧进程；不要删除 refs 来规避报错。检查只读，实际生成才验证权重和参考解码。
 
 ### 常驻 Pika 六步示例
 
@@ -117,7 +120,7 @@ $env:T8_TELA_VRAM_MB = '8192'
 ```powershell
 # 窗口 A：启动服务。Read-Host -MaskInput 需要 PowerShell 7.1 或更高版本。
 $env:TELA_API_KEY = Read-Host 'Tela API key' -MaskInput
-$exe = 'D:\Tela\bin\tela-t8.exe'
+$exe = 'D:\Tela\bin\tela.exe'
 $models = 'D:\ComfyUI\models'
 $serveArgs = @(
     'serve', '--offline', '--listen', '127.0.0.1:8765',
@@ -140,12 +143,12 @@ $env:T8_TELA_API_KEY = Read-Host 'Same Tela API key' -MaskInput
 # 此处执行你原有的 ComfyUI 启动命令。
 ```
 
-1. 选择 `tela_service` 运行“环境检查”。应看到 `ready=true`、`authenticated_route_checked=true`，使用此附件时版本为 `0.6.1+t8.ref1`。检查通过不等于模型已完成出片。
+1. 选择 `tela_service` 运行“环境检查”。应看到 `ready=true`、`authenticated_route_checked=true`，使用上方新版时 `health.version` 为 `0.6.3`。检查通过不等于模型已完成出片。
 2. 接线仍是 Load Image → 极速生成 → Save Video，另接“加速与采样”。**model 留空、量化四项全选 inherit、不要重复连接 LoRA**，其余沿用上表的尺寸、帧数、knots、LCM、shift 和开关。示例提示：`Use <Picture 1> as the appearance and setting reference. The subject walks along the street. The camera pulls back gently. Soft footsteps.`
 3. 服务会一直运行，空闲后可卸载显存，下次任务再加载。关闭 ComfyUI 不会关闭服务；确认没有任务后，在窗口 A 按 Ctrl+C 停止服务。切换接口前确认没有未完成的任务。
 
-节点只发一次创建请求，轮询本次任务，取回并校验 MP4 后尝试删除该任务。中断时尝试取消，服务拒绝不代表停止成功；检查服务日志和 `job_removed`。T8 不会停止整个服务、丢掉参考图或静默切换版本。实测 Windows cu134：修订版同一进程连续生成两段 896×512、73 帧、带声音的参考图视频，空闲后卸载显存。再次测试还验证了错误素材被拒后，同一服务可重新加载并完成图像和视频混合参考；另在 [v0.5.26](https://github.com/sfumato-ai/tela/releases/tag/v0.5.26) 服务验证过带图带声的六步任务。
+节点只发一次创建请求，轮询本次任务，取回并校验 MP4 后尝试删除该任务。中断时尝试取消，服务拒绝不代表停止成功；检查服务日志和 `job_removed`。T8 不会停止整个服务、丢掉参考图或静默切换版本。验证范围见[本版说明](RELEASE_1.119.2.md)。
 
 本地直跑在直跑渲染前会先读引擎版本。5 分钟内相同程序可复用已成功的只读版本检查，路径或文件状态变化会重查；“环境检查”始终实测。若首次 30 秒版本探测超时且任务还有剩余时间，只重试一次只读的 `--version`（最多 60 秒，计入任务总超时）；成功后在 `engine.version_check_retried` 留下标记。不会重复提交渲染或 HTTP 任务。
 
-若出现坏包、坏帧或音轨不符，节点停止并报错，不用其他视频替代。先检查 FFmpeg、编码器和可用显存，排除其他进程抢占。详见[上游服务说明](https://github.com/sfumato-ai/tela/blob/v0.6.1/skills/tela/tasks/serve.md)。
+若出现坏包、坏帧或音轨不符，节点停止并报错，不用其他视频替代。先检查 FFmpeg、编码器和可用显存，排除其他进程抢占。详见[上游服务说明](https://github.com/sfumato-ai/tela/blob/v0.6.3/skills/tela/tasks/serve.md)。

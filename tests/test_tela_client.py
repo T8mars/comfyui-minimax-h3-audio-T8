@@ -426,3 +426,51 @@ def test_http_deadline_covers_successive_short_reads(monkeypatch):
                 client.deadline = time.monotonic() - 1.
                 with pytest.raises(TimeoutError):
                     client.recv_into(bytearray(1))
+
+
+@pytest.mark.parametrize("version, affected", [("0.6.1", True), ("v0.6.1", True), ("0.6.1+t8.ref1", False),
+                                                ("0.6.2", False), ("0.6.3", False), ("custom", False)])
+def test_server_version_advice_does_not_change_payload_or_block_forks(wire, version, affected):
+    wire.reply("GET", "/health", dict(HEALTH, version=version))
+    wire.reply("POST", JOBS, DONE, 202)
+    wire.reply("GET", CONTENT, b"clip", mime="video/mp4")
+    wire.reply("DELETE", JOB, DELETED)
+    request = {"prompt": "text", "refs": [MEDIA, MEDIA]}
+    _, result = TelaClient().render(request, lambda b: (b, {}))
+    assert json.loads(wire.calls[1][3]) == request
+    assert result["engine_version"] == version
+    assert ("reference_warning" in result) is affected
+    if affected:
+        assert "#562" in result["reference_warning"] and "0.6.3" in result["reference_warning"]
+
+
+def test_realistic_ledger_failure_advises_server_restart_without_reupload(wire):
+    _start(wire)
+    error = {"message": "0.124s cannot upgrade shared ledger gate " + MEDIA}
+    wire.reply("GET", JOB, dict(QUEUED, status="failed", error=error))
+    wire.reply("DELETE", JOB, DELETED)
+    with pytest.raises(TelaError, match="shared ledger gate") as exc:
+        TelaClient(poll=.001).render({"refs": [MEDIA]}, lambda _: pytest.fail("unexpected decode"))
+    message = str(exc.value)
+    assert all(s in message for s in ("#562", "0.6.3", "tela serve", "重启"))
+    assert MEDIA not in message and KEY not in message
+
+
+@pytest.mark.parametrize("key", ["a", "gpu", "version", "ready"])
+def test_key_cannot_rename_public_health_fields(wire, monkeypatch, key):
+    monkeypatch.setenv("T8_TELA_API_KEY", key)
+    wire.reply("GET", "/health", dict(HEALTH, version="0.6.3", gpu="RTX", perf={"private": key}))
+    wire.reply("GET", "/v1/models", {"data": []})
+    view = TelaClient().inspect()
+    assert view["health"]["ready"] is True and view["authenticated_route_checked"]
+    assert view["health"]["version"] == "0.6.3"
+    assert view["health"]["gpu"] == "RTX"
+    assert key not in view["health"]["perf"].values()
+
+
+def test_cancelled_service_job_is_not_a_generic_parse_failure(wire):
+    _start(wire)
+    wire.reply("GET", JOB, dict(QUEUED, status="cancelled"))
+    wire.reply("DELETE", JOB, DELETED)
+    with pytest.raises(TelaError, match="取消"):
+        _render()

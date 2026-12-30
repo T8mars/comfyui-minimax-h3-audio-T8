@@ -17,6 +17,20 @@ from typing import Callable
 log = logging.getLogger(__name__)
 
 
+_REF_UPGRADE = (
+    "Tela #562：原版 0.6.1 的 HTTP 服务读取参考图或视频会发生锁冲突。"
+    "请使用官方 0.6.3（0.6.2 起已修复），停止旧服务，用新版完整目录重启 tela serve，"
+    "检查 health.version；只改 T8_TELA_EXE 不更新服务。也可手动选 tela_local，见 docs/TELA.md。"
+)
+
+
+def _reference_warning(state):
+    # A backport may still identify itself as stock. Do not gate the job on version alone.
+    if state.get("version") in ("0.6.1", "v0.6.1"):
+        return _REF_UPGRADE + "已回移修复的版本可继续使用。"
+    return None
+
+
 class TelaError(RuntimeError):
     """A transport or job error. Never includes request headers or media."""
 
@@ -59,12 +73,13 @@ def _message(body, secret):
     message = details.get("message") if isinstance(details, dict) else details
     if not isinstance(message, str):
         return "未返回错误详情"
+    ledger_failure = "cannot upgrade shared ledger gate" in message.lower()
     if secret:
         message = message.replace(secret, "[redacted]")
     message = re.sub(r"data:[^\s]+|[a-zA-Z0-9+/=]{80,}", "[media]", message, flags=re.IGNORECASE)
     detail = " ".join(message.split())[:400]
-    if "cannot upgrade shared ledger gate" in detail:
-        detail += "；服务读取参考素材时锁冲突。请使用已修复的 Tela 服务（见 docs/TELA.md），或手动选择 tela_local。未自动重试。"
+    if ledger_failure:
+        detail += "；" + _REF_UPGRADE + "未自动重试。"
     return detail
 
 
@@ -78,8 +93,10 @@ def _parse(raw):
     return d
 
 
-def _select(d, names):
-    return {key: d[key] for key in names.split() if key in d}
+def _select(d, names, secret):
+    # Only keys in our static schema are trusted. Redacting those keys as well as
+    # values used to turn "ready" into e.g. "re[redacted]dy" for a short key.
+    return {key: _safe(d[key], secret) for key in names.split() if key in d}
 
 
 _gate_lock = threading.Lock()
@@ -310,26 +327,25 @@ class TelaClient:
         data = self._call("GET", "/health", deadline=deadline)
         if data.get("ok") is not True or not isinstance(data.get("ready"), bool):
             raise TelaError("端口未返回有效的 Tela /health 信息。")
-        return _safe(_select(data, "status ready version abi_version gpu vram_free_mb vram_total_mb "
-                            "vram_loaded idle_unload_seconds jobs_queued jobs_in_progress renders residency perf instance_id started_at pid"), self._key)
+        return _select(data, "status ready version abi_version gpu vram_free_mb vram_total_mb "
+                       "vram_loaded idle_unload_seconds jobs_queued jobs_in_progress renders residency "
+                       "perf instance_id started_at pid", self._key)
 
     def inspect(self):
         end = time.monotonic() + self.timeout
         state = self.health(end)
         result = dict(port=self.port, health=state, models=[], authenticated_route_checked=False)
-        # Warn about stock 0.6.1, but never reject a compatible fork on its version string.
-        if state.get("version") in ("0.6.1", "v0.6.1"):
-            result["reference_warning"] = (
-                "原版 Tela 0.6.1 服务加载参考图或视频可能报锁冲突。"
-                "已回移修复的版本可继续使用；配置说明见 docs/TELA.md。"
-            )
+        warning = _reference_warning(state)
+        if warning:
+            result["reference_warning"] = warning
         if state["ready"]:
             listing = self._call("GET", "/v1/models", deadline=end).get("data")
             if not isinstance(listing, list):
                 raise TelaError("Tela 没有返回可读的模型列表。")
-            result.update(models=[_select(x, "id capabilities upscaler") for x in listing if isinstance(x, dict)],
+            result.update(models=[_select(x, "id capabilities upscaler", self._key)
+                                  for x in listing if isinstance(x, dict)],
                           authenticated_route_checked=True)
-        return _safe(result, self._key)
+        return result
 
     def _delete(self, jid):
         try:
@@ -347,6 +363,9 @@ class TelaClient:
         state = self.health(end)
         if not state["ready"]:
             raise TelaError("Tela 正在加载或停止，尚未就绪，未提交任务。")
+        warning = _reference_warning(state) if payload.get("refs") else None
+        if warning:
+            log.warning("%s", warning)
         raw = _payload_bytes(payload)
         del payload  # Do not retain a second full set of encoded references.
         self._check(end)
@@ -377,6 +396,8 @@ class TelaClient:
                 status = job.get("status")
                 if status == "completed":
                     break
+                if status in ("cancelled", "canceled"):
+                    raise TelaError(f"Tela {jid} 已被服务取消，未自动重试。")
                 if status not in ("queued", "in_progress"):
                     detail = _message(job, self._key)
                     raise TelaError(f"Tela {jid} 未完成: {detail}")
@@ -401,7 +422,9 @@ class TelaClient:
             self._check(end)
             report = dict(backend="tela", job_id=jid, engine_version=state.get("version"),
                           gpu=state.get("gpu"), elapsed_s=round(time.monotonic()-started, 4),
-                          result=info, server=_safe(_select(job, "model size frames width height seconds elapsed_s tela"), self._key))
+                          result=info, server=_select(job, "model size frames width height seconds elapsed_s tela", self._key))
+            if warning:
+                report["reference_warning"] = warning
         finally:
             cleanup_start = time.monotonic()
             phase("cleanup")

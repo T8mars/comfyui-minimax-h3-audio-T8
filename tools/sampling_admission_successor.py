@@ -112,10 +112,10 @@ TELA_PARENT = "5fd1a482effc56f261685fa3f1658c3dc88232bc9de3786b0efbfe39909d4728"
 TELA_SOURCE = {
     "__init__.py": "a1ba5355b04f8b890b54e7c07ea512815f2bc63f4b5287c21946a82b23ac0bff",
     "h3_t8/nodes_tela.py": "e6185b8e604b54d1b63bd077a624ad3cc33ef93ea66941dc2f71da9c80a9ebad",
-    "h3_t8/tela_client.py": "afda04f6d440ce9eac83262c567482352fc75d4a3f88f6ad9137f588957412d4",
+    "h3_t8/tela_client.py": "6e34e4529a3004697aa02b981218a2e6abc30a52917a3fb357688fb9d3b17c5c",
     "h3_t8/tela_local.py": "34bb3059c5cf9101b54a654c8512e11dbe77e9f9c09bf6928117606f50511a21",
     "h3_t8/tela_media.py": "42b34c01fa1dfa9687b2e1b52c57cfb1c9cea39f25631f685e84c0e9fbb1bd49",
-    "h3_t8/tela_plan.py": "49805713e512296a270d8ce12cd759a2b17b390f5ee84f2861c1fda4d4a8c8a4",
+    "h3_t8/tela_plan.py": "a5c9d452f62405c350c6c09ca67b6ad8ad70e2af51bad98d7e6776738beb1482",
     "h3_t8/tela_resources.py": "f305769eb40aa6d322c0149f75ad892938058e23c5ff07bfb1b521c6c0966046",
 }
 

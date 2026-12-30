@@ -1,6 +1,6 @@
 [project]
 name = "minimax-h3-audio-t8"
-version = "1.119.1"
+version = "1.119.2"
 description = "MiniMax H3 joint AV, audio refine, long-video, reference control, motion analysis, temporal restoration, and acceleration nodes for ComfyUI"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -23,7 +23,7 @@ Icon = "https://avatars.githubusercontent.com/u/96167788"
 includes = [
     "h3_t8/moback_vendor/MoBack-Turbo-FP8.sha256",
     "docs/MOBACK.md", "requirements-moback.txt", "h3_t8/moback_vendor/LICENSE", "h3_t8/moback_vendor/moback_core/ops/fastvideo/LICENSE",
-    "docs/RELEASE_1.119.1.md",
+    "docs/RELEASE_1.119.2.md", "docs/RELEASE_1.119.1.md",
     "docs/H3_SAGE_LONG_GUARD.md", "docs/RELEASE_1.119.0.md",
     "docs/EVERWORLD_OMNI.md", "docs/RELEASE_1.118.0.md",
     "docs/TELA.md", "docs/RELEASE_1.117.1.md", "docs/RELEASE_1.117.0.md", "docs/RELEASE_1.116.0.md", "docs/RELEASE_1.115.0.md", "docs/RELEASE_1.114.0.md",

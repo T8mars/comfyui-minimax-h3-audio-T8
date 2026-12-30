@@ -495,3 +495,30 @@ def test_only_report_audio_warning_if_worker_warned(tmp_path):
 def test_dual_rejects_malformed_knots_before_split_index(knots):
     with pytest.raises(ValueError, match="knots"):
         dual(options=Options(knots=knots), split="4+2", split_sigma=.2)
+
+
+@pytest.mark.parametrize("shift", ["0/0", "12/0", "0/3", "12", "12/-1", "12/1e999", "1e-60/2", "１２/３"])
+def test_invalid_shift_not_submitted(shift):
+    with pytest.raises(ValueError, match="shift"):
+        plan(options=Options(shift=shift))
+
+
+@pytest.mark.parametrize("knots", ["1,0.3,0.6,0", "1.01,0.5,0", "1,1,0", "1,0.50000000001,0.5,0",
+                                   "1,0.5,1e999", "1,0.5,0,0", "1,0.2,0.2", "1,0,"])
+def test_invalid_knots_not_submitted(knots):
+    with pytest.raises(ValueError, match="knots"):
+        plan(options=Options(knots=knots))
+
+
+def test_numeric_schedule_keeps_valid_user_precision_and_tail(operator, tmp_path):
+    opt = Options(shift=" 1.2e1 / .5 ", knots=" .95, 6e-1, .3, 0.1 ")
+    recipe = plan(options=opt)
+    cmd = local._command(recipe, tmp_path)
+    for key, expected in (("shift", "1.2e1/.5"), ("knots", ".95,6e-1,.3,0.1")):
+        assert cmd[cmd.index("--" + key) + 1] == recipe.http()[key] == expected
+
+
+def test_split_sigma_not_equal_after_engine_rounding():
+    with pytest.raises(ValueError, match="split_sigma"):
+        plan(options=Options(knots="1,0.5,0.4,0", split="2+1", split_sigma=.49999999999,
+                             upscaler="x", high_size="1120x640"))

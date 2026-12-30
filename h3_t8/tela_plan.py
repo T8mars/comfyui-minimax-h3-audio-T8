@@ -5,6 +5,7 @@ import base64
 import hashlib
 import math
 import re
+from ctypes import c_float
 from dataclasses import dataclass
 
 from . import tela_media
@@ -46,6 +47,22 @@ class Lora:
         if name.lower() in ("none", "off") or self.placement not in ("fold", "branch", "ref"):
             raise ValueError("Invalid LoRA or placement; use the explicit reset option to clear LoRAs")
         return f"{name}:{_number(self.strength, 'strength')}:{self.placement}"
+
+
+def _schedule_values(text, separator, field):
+    # Tela parses these as floats. Check ordering at its precision, but send the
+    # original tokens unchanged (including valid decimals/exponents and tails).
+    parts = [v.strip() for v in text.split(separator)] if isinstance(text, str) else []
+    if len(parts) < 2 or not all(re.fullmatch(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", v)
+                                 for v in parts):
+        raise ValueError(f"{field} 格式错误，请用 {separator} 分隔数字。")
+    values = [c_float(float(v)).value for v in parts]
+    if field == "shift":
+        if len(values) != 2 or not all(math.isfinite(x) and x > 0 for x in values):
+            raise ValueError("shift 需要两个正数，格式为 视频/音频，例如 12/3。")
+    elif not all(1 >= a > b >= 0 for a, b in zip(values, values[1:])):
+        raise ValueError("knots 需要在 [0, 1] 内严格递减，不能有重复值（按引擎单精度判断）。")
+    return separator.join(parts)
 
 
 @dataclass(frozen=True)
@@ -117,7 +134,7 @@ class Options:
                 raise ValueError("切换前后步数之和须与所填采样表或步数一致。完整采样后再细化请选 refine。")
             parts.append(self.split)
             if self.split_sigma:
-                if self.knots and self.split_sigma >= float(self.knots.split(",")[low - 1]):
+                if self.knots and c_float(self.split_sigma).value >= c_float(float(self.knots.split(",")[low - 1])).value:
                     raise ValueError("split_sigma 必须小于切换前一步的 sigma。")
                 parts.append(f"split={self.split_sigma}")
         if self.stage2_sampler != "inherit":
@@ -139,16 +156,11 @@ class Options:
             if value != "inherit":
                 result[key.replace("_", "-")] = value
         if self.shift:
-            if not re.fullmatch(r"\d+(?:\.\d+)?(?:/\d+(?:\.\d+)?)?", self.shift):
-                raise ValueError("shift 例：12/3")
-            result["shift"] = self.shift
+            result["shift"] = _schedule_values(self.shift, "/", "shift")
         if self.knots:
             if steps:
                 raise ValueError("自定义 knots 已确定步数，steps 请设为 0，避免覆盖采样表。")
-            parts = self.knots.split(",")
-            if len(parts) < 2 or not all(re.fullmatch(r"(?:\d+(?:\.\d*)?|\.\d+)", v.strip()) for v in parts):
-                raise ValueError("knots 应为逗号分隔的数字。")
-            result["knots"] = ",".join(v.strip() for v in parts)
+            result["knots"] = _schedule_values(self.knots, ",", "knots")
         if not 0 <= _number(self.spark_topk, "spark_topk") <= 1:
             raise ValueError("spark_topk must be in [0,1]")
         if self.spark_topk:

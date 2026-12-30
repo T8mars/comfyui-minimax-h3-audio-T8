@@ -68,7 +68,7 @@ class CommunityAdmission(unittest.TestCase):
                 self.assertEqual(successor.current_source(self.review, name, before), current)
                 with self.assertRaisesRegex(ValueError, "exact predecessor"):
                     successor.current_source(self.review, name, "0" * 64)
-        for name in ("h3_t8/chunked_two_pass_upscale_advanced.py", "h3_t8/tela_client.py",
+        for name in ("h3_t8/chunked_two_pass_upscale_advanced.py", "h3_t8/tela_client.py", "h3_t8/tela_plan.py",
                      "h3_t8/h3_world_advanced.py", "h3_t8/speech_verification.py"):
             with self.subTest(name=name), self.mutate(name):
                 source = self.root / name
