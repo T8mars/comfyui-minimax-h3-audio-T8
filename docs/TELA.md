@@ -22,6 +22,10 @@ $env:T8_TELA_VRAM_MB = '8192'
 
 3. “环境检查”选 `tela_local` 并运行。这里只确认版本和目录，不代表模型已加载。将 Load Image 接“极速生成”的 reference_image，video 输出接 Save Video。选择文件、输入提示词后排队。需要时用文本显示节点查看 report_json。
 
+### EverWorld Omni 1.0 Turbo · 单参考图 6+2
+
+[拖入画布](../examples/workflows/112-everworld-omni/05_Tela_Turbo_6plus2.json)，选择自己的图片，核对底模名和提示词。使用本地直跑，Turbo 整模不叠加下面的 Pika LoRA。二采用 refine，灰色的 split 不生效。[完整说明](RELEASE_1.119.3.md)
+
 ### 可复现的 Pika Ref2VA 六步例子
 
 | 位置 | 设置 |

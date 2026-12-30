@@ -6,6 +6,15 @@
 | 02_Turbo_6plus2.json | 推荐入口。全任务，默认文生 / All modes, starts from text |
 | 03_MultiRef_6plus2.json | 两张参考图 / Two image references |
 | 04_Compose_6plus2.json | 首帧加另一张参考图 / First frame + one reference |
+| [05_Tela_Turbo_6plus2.json](05_Tela_Turbo_6plus2.json) | Tela 本地直跑，单参考图 6+2 / Local Tela, one reference image |
+
+### 05 · Tela 本地直跑 / Local Tela
+
+请先换成自己的参考图，再核对模型名和提示词。示例不包含测试图。使用已安装的 Tela 0.6.3，无须手动开启常驻服务。LCM 896×512 → 3D 潜放 → 1120×640，73 帧，只保存二采结果。见 [配置及参数](../../../docs/RELEASE_1.119.3.md)。
+
+Select your own image, update the prompt and check local model filenames. Uses Tela locally, without a persistent server. Saves only the final video.
+
+### 01–04 · 原生工作流 / Native workflows
 
 1. 安装 MiniMax H3 Audio T8 v1.118.0 或更新版本，重启 ComfyUI 后把画布 JSON 拖入。选择已下载的 EverWorld Omni Turbo 权重、H3 编码器和音视频 VAE。双采另选 H3 3D 潜空间放大模型。示例中的 `_r` 后缀是本地名称，不要求改名。
 2. 03、04 请将本目录 `input` 内的两张茶壶测试片抽帧放入 `ComfyUI/input`，或者直接选择自己的图片。换图后记得改提示词。文件名冲突时先改名再手动选择，不覆盖你的素材。

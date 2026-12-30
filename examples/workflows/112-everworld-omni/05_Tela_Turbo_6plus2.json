@@ -1,0 +1,413 @@
+{
+  "id": "eb8b37c1-22c9-4b70-a071-1b432846456b",
+  "revision": 0,
+  "last_node_id": 8,
+  "last_link_id": 6,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "LoadImage",
+      "title": "01  参考图",
+      "pos": [
+        0,
+        0
+      ],
+      "size": [
+        510,
+        325
+      ],
+      "order": 0,
+      "flags": {},
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            1
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "links": null,
+          "slot_index": 1
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "LoadImage",
+        "cnr_id": "comfy-core"
+      },
+      "widgets_values": [
+        "codex_prompt_relay_fl2va_first.png",
+        "image"
+      ],
+      "color": "#233344",
+      "bgcolor": "#2c455c"
+    },
+    {
+      "id": 3,
+      "type": "MiniMaxH3TelaOptionsT8",
+      "title": "02  Turbo 一采 · 6 步",
+      "pos": [
+        0,
+        410
+      ],
+      "size": [
+        510,
+        516
+      ],
+      "order": 1,
+      "flags": {},
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "options",
+          "type": "T8_TELA_OPTIONS",
+          "links": [
+            5
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "MiniMaxH3TelaOptionsT8"
+      },
+      "widgets_values": [
+        "lcm",
+        "",
+        "1.0,0.972972973,0.923076923,0.8,0.571428571,0.333333333,0.0",
+        "off",
+        "off",
+        "off",
+        "inherit",
+        "inherit",
+        0.0,
+        -1.0,
+        "",
+        "",
+        "",
+        false,
+        "int8",
+        "int8",
+        "inherit",
+        "fp16"
+      ],
+      "color": "#253934",
+      "bgcolor": "#364c42"
+    },
+    {
+      "id": 7,
+      "type": "MiniMaxH3TelaTwoPassT8",
+      "title": "03  3D 潜放 · 2 步细化",
+      "pos": [
+        590,
+        0
+      ],
+      "size": [
+        512,
+        391
+      ],
+      "order": 2,
+      "flags": {},
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "options",
+          "type": "T8_TELA_OPTIONS",
+          "link": 5
+        }
+      ],
+      "outputs": [
+        {
+          "name": "options",
+          "type": "T8_TELA_OPTIONS",
+          "links": [
+            6
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "MiniMaxH3TelaTwoPassT8"
+      },
+      "widgets_values": [
+        "refine",
+        "minimax_h3_latent_upscaler_3d_fp16.safetensors",
+        1120,
+        640,
+        "lcm",
+        "4+2",
+        0.571428571,
+        2,
+        0.0,
+        -1.0
+      ],
+      "color": "#523919",
+      "bgcolor": "#644724"
+    },
+    {
+      "id": 8,
+      "type": "MiniMaxH3TelaResourcesT8",
+      "title": "04  本地资源策略",
+      "pos": [
+        590,
+        485
+      ],
+      "size": [
+        512,
+        336
+      ],
+      "order": 3,
+      "flags": {},
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "options",
+          "type": "T8_TELA_OPTIONS",
+          "link": 6
+        }
+      ],
+      "outputs": [
+        {
+          "name": "options",
+          "type": "T8_TELA_OPTIONS",
+          "links": [
+            3
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "MiniMaxH3TelaResourcesT8"
+      },
+      "widgets_values": [
+        "off",
+        0,
+        0,
+        1536,
+        "inherit",
+        90,
+        false
+      ],
+      "color": "#523919",
+      "bgcolor": "#644724"
+    },
+    {
+      "id": 4,
+      "type": "MiniMaxH3TelaVideoT8",
+      "title": "05  EverWorld Omni 1.0 · 本地直跑",
+      "pos": [
+        1180,
+        0
+      ],
+      "size": [
+        550,
+        928
+      ],
+      "order": 4,
+      "flags": {},
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "reference_image",
+          "type": "IMAGE",
+          "link": 1
+        },
+        {
+          "name": "first_frame",
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "name": "last_frame",
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "name": "refs",
+          "type": "T8_TELA_REFERENCES",
+          "link": null
+        },
+        {
+          "name": "loras",
+          "type": "T8_TELA_LORAS",
+          "link": null
+        },
+        {
+          "name": "options",
+          "type": "T8_TELA_OPTIONS",
+          "link": 3
+        },
+        {
+          "name": "native_video",
+          "type": "VIDEO",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "links": [
+            4
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "report_json",
+          "type": "STRING",
+          "links": null,
+          "slot_index": 1
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "MiniMaxH3TelaVideoT8"
+      },
+      "widgets_values": [
+        "tela_local",
+        "Use <Picture 1> as the appearance and setting reference. In one continuous cinematic shot, the woman in a red coat turns away from the camera and walks along the wet city street. The camera pulls back gently. Keep the same street, outfit and lighting. Soft footsteps and quiet street ambience. No speech, music or captions.",
+        "everworld_omni_1.0_turbo_int8_convrot_r.safetensors",
+        896,
+        512,
+        73,
+        2608270801,
+        "fixed",
+        0,
+        1.0,
+        "generate",
+        "",
+        1800
+      ],
+      "color": "#243b39",
+      "bgcolor": "#315452"
+    },
+    {
+      "id": 5,
+      "type": "SaveVideo",
+      "title": "06  保存音画 · MP4",
+      "pos": [
+        1805,
+        0
+      ],
+      "size": [
+        520,
+        520
+      ],
+      "order": 5,
+      "flags": {},
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "link": 4
+        }
+      ],
+      "outputs": [
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "links": null,
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "SaveVideo",
+        "cnr_id": "comfy-core"
+      },
+      "widgets_values": [
+        "video/EverWorld/Tela_EverWorld_6plus2",
+        "mp4",
+        "auto",
+        "auto"
+      ],
+      "color": "#263443",
+      "bgcolor": "#34495e"
+    },
+    {
+      "id": 6,
+      "type": "MarkdownNote",
+      "title": "使用说明 · 6+2",
+      "pos": [
+        1805,
+        605
+      ],
+      "size": [
+        520,
+        325
+      ],
+      "order": 6,
+      "mode": 0,
+      "flags": {},
+      "properties": {
+        "Node name for S&R": "MarkdownNote"
+      },
+      "inputs": [],
+      "outputs": [],
+      "widgets_values": [
+        "**EverWorld Omni 1.0 Turbo · 参考图双采**\n\n1. 选择参考图，按图片修改提示词。保留 <Picture 1> 引用。\n2. 使用本地直跑 tela_local，无需启动服务。需已配置 Tela 0.6.3 和对应的模型文件。Turbo 整模无需叠加加速 LoRA。\n3. 一采 LCM，steps=0 读取 7 个 Sigma 点（6 步）。二采使用 refine 模式、3D 潜放与 2 步细化；split 仅分段模式生效。\n4. 默认 73 帧，896×512 → 1120×640。输出在 output/video/EverWorld。"
+      ],
+      "color": "#403420",
+      "bgcolor": "#51412b"
+    }
+  ],
+  "links": [
+    [
+      1,
+      1,
+      0,
+      4,
+      0,
+      "IMAGE"
+    ],
+    [
+      3,
+      8,
+      0,
+      4,
+      5,
+      "T8_TELA_OPTIONS"
+    ],
+    [
+      4,
+      4,
+      0,
+      5,
+      0,
+      "VIDEO"
+    ],
+    [
+      5,
+      3,
+      0,
+      7,
+      0,
+      "T8_TELA_OPTIONS"
+    ],
+    [
+      6,
+      7,
+      0,
+      8,
+      0,
+      "T8_TELA_OPTIONS"
+    ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.61,
+      "offset": [
+        124,
+        235
+      ]
+    },
+    "workflow_title": "T8 Tela · EverWorld Omni 1.0 Turbo · 6+2"
+  },
+  "version": 0.4
+}

@@ -12,6 +12,7 @@
 | `04_Compose_6plus2.json` | 固定首帧并加参考。可继续接尾帧、声音和更多参考。 |
 
 工作流位置 `examples/workflows/112-everworld-omni`。03 / 04 示例使用测试片抽帧 `EW_start.jpg`、`EW_end.jpg`；从示例目录的 `input` 文件夹复制到 `ComfyUI/input`，也可直接在 Load Image 中选自己的图片。无须提示词增强器、Prompt Relay、外部 API、额外推理服务、Sol-Attn 或 RelayVSR。后两者可按需另接，RelayVSR 后处理不算 H3 二采。
+另有 [05 · Tela 本地 6+2](../examples/workflows/112-everworld-omni/05_Tela_Turbo_6plus2.json)，使用一张自己的参考图。默认 896×512 → 1120×640，73 帧。见 [Tela 设置及参数](RELEASE_1.119.3.md)。以下参数和全任务说明仅适用于原生 01–04。
 
 ## 模型
 

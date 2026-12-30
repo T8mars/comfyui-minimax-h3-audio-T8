@@ -1,5 +1,10 @@
 # 更新日志 / Changelog
 
+## 1.119.3 — 2026-12-31
+
+- 新增 [EverWorld Omni 1.0 Turbo × Tela 本地 6+2](docs/RELEASE_1.119.3.md) 参考图工作流，提供 ComfyUI 画布和 API JSON。选择自己的参考图后即可使用已配置的本地引擎，原生 01–04 工作流不变。
+- Add a single-reference Tela workflow for EverWorld Omni Turbo: six LCM steps, 3D latent upscale and two refinement steps. No persistent service required.
+
 ## 1.119.2 — 2026-12-31
 
 - [Tela 0.6.3 与参考素材修复](docs/RELEASE_1.119.2.md)：更新 [#562](https://github.com/sfumato-ai/tela/issues/562) 排查提示和服务启动示例，修复短密钥破坏状态字段、取消状态不明及 shift / knots 参数校验。**旧版常驻服务请另行升级并重启**，不丢弃参考、不自动重试。
