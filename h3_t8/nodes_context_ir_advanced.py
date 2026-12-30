@@ -3,6 +3,8 @@ from __future__ import annotations
 from comfy_api.latest import io
 
 from .context_ir_advanced import (
+    DEFAULT_PROVIDER_MODEL,
+    OPENAI_CHAT_ENDPOINT,
     PROVIDER_MODES,
     build_context_ir,
     canonical_json,
@@ -46,10 +48,10 @@ class MiniMaxH3ContextIRProviderT8Advanced(io.ComfyNode):
                 io.String.Input("audio_transcript", multiline=True, default="", optional=True),
                 io.String.Input(
                     "endpoint",
-                    default="https://api.openai.com/v1/chat/completions",
+                    default=OPENAI_CHAT_ENDPOINT,
                     advanced=True,
                 ),
-                io.String.Input("provider_model", default="gpt-4.1-mini", advanced=True),
+                io.String.Input("provider_model", default=DEFAULT_PROVIDER_MODEL, advanced=True),
                 io.String.Input("api_key_env", default="OPENAI_API_KEY", advanced=True),
                 io.Boolean.Input("confirm_external_upload", default=False),
                 io.Int.Input("maximum_visual_frames", default=8, min=1, max=32, advanced=True),
@@ -80,8 +82,8 @@ class MiniMaxH3ContextIRProviderT8Advanced(io.ComfyNode):
         creative_brief,
         exact_dialogue="",
         audio_transcript="",
-        endpoint="https://api.openai.com/v1/chat/completions",
-        provider_model="gpt-4.1-mini",
+        endpoint=OPENAI_CHAT_ENDPOINT,
+        provider_model=DEFAULT_PROVIDER_MODEL,
         api_key_env="OPENAI_API_KEY",
         confirm_external_upload=False,
         maximum_visual_frames=8,

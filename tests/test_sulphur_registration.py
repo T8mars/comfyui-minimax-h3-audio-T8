@@ -29,9 +29,15 @@ def test_all_804_actual_preceding_release_node_schemas_are_unchanged(tmp_path):
         assert_compatible(left, right)
 
 
-def test_every_preceding_saved_workflow_byte_is_preserved():
-    # New examples and documentation are allowed; the actual preceding
-    # workflow JSONs must all retain their original bytes and paths.
-    changed = subprocess.check_output(['git','diff','--name-only','--no-renames','--diff-filter=MDT',
-                                       BASELINE,'--',':(glob)examples/workflows/**/*.json'],cwd=ROOT,text=True)
-    assert not changed.splitlines()
+def test_preceding_workflows_preserved_except_reviewed_context_ir_model_id():
+    # Issue #35: compare to the immutable predecessor, allowing exactly one
+    # model string replacement. Never ignore an entire workflow or node.
+    context_ir = "examples/workflows/11-studio-production/2026-08-13_H3_Context_IR_Provider_Advanced.json"
+    changed = subprocess.check_output(
+        ["git", "diff", "--name-only", "--no-renames", "--diff-filter=MDT",
+         BASELINE, "--", ":(glob)examples/workflows/**/*.json"], cwd=ROOT, text=True,
+    )
+    assert changed.splitlines() == [context_ir]
+    old = subprocess.check_output(["git", "show", f"{BASELINE}:{context_ir}"], cwd=ROOT)
+    assert old.count(b'"gpt-4.1-mini"') == 1
+    assert (ROOT / context_ir).read_bytes() == old.replace(b'"gpt-4.1-mini"', b'"gpt-6-luna"')

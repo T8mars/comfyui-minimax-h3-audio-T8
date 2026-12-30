@@ -61,7 +61,8 @@ METADATA = {
          'MODEL串联到原采样器。预览实际x0开头或抽查首中尾、指定接缝，仅近似观察运动，不是最终画质／声音。不会增加扩散步；有少量解码开销。LOW/HIGH来自实际阶段；普通采样标为未识别。取消仅作用于本面板绑定的请求，不清队列、不结束服务。缺少预览模型时原采样继续。模型下载：https://huggingface.co/t8star/Taeh3-Comfy；保留models/vae_approx目录。'),
     ],
 }
-for _owner in ('MiniMaxH3AVSigmaSameNFERedistributionT8Advanced',
+for _owner in ('MiniMaxH3ContextIRProviderT8Advanced',
+               'MiniMaxH3AVSigmaSameNFERedistributionT8Advanced',
                'MiniMaxH3AVSigmaTailSubdivisionT8Advanced'):
     METADATA[_owner] = [REVIEWED_FIELDS[_owner]]
 

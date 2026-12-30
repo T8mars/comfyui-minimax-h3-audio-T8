@@ -8,7 +8,7 @@
       "exact_dialogue": "We leave now.",
       "audio_transcript": "",
       "endpoint": "https://api.openai.com/v1/chat/completions",
-      "provider_model": "gpt-4.1-mini",
+      "provider_model": "gpt-6-luna",
       "api_key_env": "OPENAI_API_KEY",
       "confirm_external_upload": false,
       "maximum_visual_frames": 8,

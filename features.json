@@ -5872,6 +5872,8 @@
     "default_contract": "validate_local performs schema validation only, uses no network and uploads no media",
     "external_provider_contract": [
       "requires openai_compatible_visual plus confirm_external_upload=true",
+      "new nodes use gpt-6-luna; reasoning_effort=none is scoped to this model on the official OpenAI Chat Completions endpoint",
+      "saved provider_model choices are preserved; legacy OpenAI defaults can be migrated explicitly in the node menu",
       "reads the API key only from an uppercase environment-variable name and never serializes the value",
       "sends at most 32 explicitly sampled/downscaled JPEG frames plus a user-supplied transcript; raw audio is never uploaded",
       "clear-text HTTP is accepted only for loopback providers"

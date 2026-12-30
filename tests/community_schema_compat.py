@@ -87,6 +87,9 @@ COMPOSE_DESCRIPTION_SUFFIX = (
 # Exact old/new pairs, not a blanket exemption for descriptions or defaults.
 # The marker-specific entry always supplies an image; plain Relay stays T2VA.
 REVIEWED_FIELDS = {
+    "MiniMaxH3ContextIRProviderT8Advanced": (
+        ("input", "required", "provider_model", 1, "default"), "gpt-4.1-mini", "gpt-6-luna",
+    ),
     "MiniMaxH3VisualMarkerRelayConditioningEXPT8": (
         ("input", "required", "task_type", 1, "default"), "T2VA", "auto",
     ),

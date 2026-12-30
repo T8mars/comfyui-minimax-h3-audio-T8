@@ -1,5 +1,10 @@
 # 更新日志 / Changelog
 
+## 1.119.1 — 2026-12-31
+
+- [Context IR 参考语义理解](docs/RELEASE_1.119.1.md)（[#35](https://github.com/T8mars/comfyui-minimax-h3-audio-T8/issues/35)）：更新外部分析默认模型与示例，修复直连 OpenAI 时的温度参数兼容性。旧图可右键迁移；本地校验、上传确认和第三方模型选择不变。
+- Updated the optional Context IR provider to use gpt-6-luna for new nodes. Added an explicit migration action for saved OpenAI workflows without changing upload consent or retrying requests.
+
 ## 1.119.0 — 2026-12-30
 
 - [KJ H3 Sage 长视频防灰](docs/RELEASE_1.119.0.md)：主包新增可选 MODEL 节点，针对长序列跨步读取的索引回绕；只保护接入的分支，不改全局算子。附单采 6 步、共享双采 6+2、独立双采 4+4 及非默认压力图。

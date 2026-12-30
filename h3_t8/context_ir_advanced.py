@@ -3,9 +3,11 @@ from __future__ import annotations
 import base64
 from io import BytesIO
 import json
+import logging
 import os
 import re
 from typing import Any, Mapping
+from urllib.error import HTTPError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
@@ -14,6 +16,14 @@ import torch
 
 CONTEXT_IR_SCHEMA = "t8.video_context_ir.v1"
 PROVIDER_MODES = ("validate_local", "openai_compatible_visual")
+OPENAI_CHAT_ENDPOINT = "https://api.openai.com/v1/chat/completions"
+DEFAULT_PROVIDER_MODEL = "gpt-6-luna"
+_LEGACY_OPENAI_MODELS = {"gpt-4.1-mini", "gpt-4.1-mini-2025-04-14"}
+_MIGRATION_HINT = (
+    "OpenAI retires gpt-4.1-mini on 2027-01-14. Set provider_model to gpt-6-luna "
+    "or another available vision model and save the workflow. "
+    "旧图可右键节点改用 gpt-6-luna，再保存。未自动换模型。"
+)
 ALLOWED_CONTEXT_KEYS = (
     "scene",
     "action",
@@ -228,6 +238,16 @@ def _endpoint(value: str) -> tuple[str, str]:
     return endpoint, host
 
 
+def _is_openai_chat(endpoint: str) -> bool:
+    parsed = urlparse(endpoint)
+    return (
+        parsed.scheme == "https"
+        and parsed.netloc.lower() in {"api.openai.com", "api.openai.com:443"}
+        and parsed.path in {"/v1/chat/completions", "/v1/chat/completions/"}
+        and not parsed.params
+    )
+
+
 def _call_openai_compatible(
     *,
     endpoint: str,
@@ -258,18 +278,20 @@ def _call_openai_compatible(
         {"type": "image_url", "image_url": {"url": value, "detail": "low"}}
         for value in images
     )
-    body = json.dumps(
-        {
-            "model": model,
-            "temperature": 0,
-            "response_format": {"type": "json_object"},
-            "messages": [
-                {"role": "system", "content": instructions},
-                {"role": "user", "content": content},
-            ],
-        },
-        ensure_ascii=False,
-    ).encode("utf-8")
+    payload = {
+        "model": model,
+        "temperature": 0,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": instructions},
+            {"role": "user", "content": content},
+        ],
+    }
+    # Luna accepts the existing temperature only without reasoning. A compatible
+    # server may use the same model name but reject OpenAI-only options.
+    if model == "gpt-6-luna" and _is_openai_chat(endpoint):
+        payload["reasoning_effort"] = "none"
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     request = Request(
         endpoint,
         data=body,
@@ -361,17 +383,26 @@ def build_context_ir(
         maximum_edge=int(maximum_image_edge),
         jpeg_quality=int(jpeg_quality),
     )
-    response_text = _call_openai_compatible(
-        endpoint=resolved_endpoint,
-        api_key=api_key,
-        model=model,
-        brief=brief,
-        audio_transcript=transcript,
-        exact_dialogue=dialogue,
-        images=images,
-        timeout_seconds=float(timeout_seconds),
-        maximum_response_bytes=int(maximum_response_bytes),
-    )
+    legacy = model in _LEGACY_OPENAI_MODELS and _is_openai_chat(resolved_endpoint)
+    if legacy:
+        logging.getLogger(__name__).warning("%s", _MIGRATION_HINT)
+    try:
+        response_text = _call_openai_compatible(
+            endpoint=resolved_endpoint,
+            api_key=api_key,
+            model=model,
+            brief=brief,
+            audio_transcript=transcript,
+            exact_dialogue=dialogue,
+            images=images,
+            timeout_seconds=float(timeout_seconds),
+            maximum_response_bytes=int(maximum_response_bytes),
+        )
+    except HTTPError as error:
+        # Do not retry a billable request, upload again, or silently swap a saved model.
+        if legacy and error.code in (404, 410):
+            raise ValueError(f"OpenAI HTTP {error.code}. {_MIGRATION_HINT}") from error
+        raise
     payload = _parse_json_object(response_text, "provider response")
     result = validate_context_ir(
         payload,
@@ -401,6 +432,8 @@ def build_context_ir(
             "Remote output cannot change local media paths, graph topology or sampling controls.",
         ],
     }
+    if legacy:
+        report["warnings"] = [_MIGRATION_HINT]
     return result, report
 
 

@@ -55,7 +55,7 @@
         "{\"context\":{\"scene\":\"A rain-soaked railway platform\",\"camera\":\"slow push-in\",\"lighting\":\"cold dawn light\",\"continuity\":\"keep the red umbrella\"}}",
         "A commuter waits for the first train.",
         "https://api.openai.com/v1/chat/completions",
-        "gpt-4.1-mini",
+        "gpt-6-luna",
         "OPENAI_API_KEY",
         false,
         8,
